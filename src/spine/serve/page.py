@@ -124,6 +124,32 @@ button:hover{opacity:.9}
 .prop .decide{display:flex;gap:.4rem}
 .prop .decide .yes{background:var(--ok);border-color:var(--ok);color:#fff}
 .prop .decide .no{background:var(--surface);color:var(--muted);border:1px solid var(--rule)}
+.days{display:flex;flex-direction:column;gap:.9rem}
+.daygroup{display:flex;flex-direction:column;gap:.35rem}
+.dayhead{display:flex;gap:.6rem;align-items:baseline;
+  border-bottom:1px solid var(--rule);padding-bottom:.25rem}
+.dayname{font-family:var(--mono);font-size:.82rem;font-weight:600;letter-spacing:-.01em}
+.daygroup.is-overdue .dayname{color:var(--problem)}
+.daygroup.is-today .dayname{color:var(--accent)}
+.daycount{font-family:var(--mono);font-size:.7rem;color:var(--faint);
+  font-variant-numeric:tabular-nums}
+.dayempty{font-size:.78rem;color:var(--faint);padding-left:.2rem}
+.trow{display:flex;gap:.6rem;align-items:center;padding:.4rem .5rem;
+  background:var(--sunk);border-radius:2px}
+.trow.is-done{opacity:.5}
+.trow.is-done .ttitle{text-decoration:line-through}
+.tbox{width:1rem;height:1rem;flex-shrink:0;margin:0;accent-color:var(--accent);cursor:pointer}
+.ttitle{flex:1;font-size:.875rem;min-width:10rem}
+.tproj{font-family:var(--mono);font-size:.68rem;color:var(--accent);
+  border:1px solid var(--rule);border-radius:999px;padding:.05em .5em;white-space:nowrap}
+.tmove{padding:.15rem .45rem;font-size:.68rem;font-weight:500;
+  background:transparent;color:var(--faint);border:1px solid transparent}
+.tmove:hover{color:var(--ink);border-color:var(--rule)}
+.todoform input#todo-title{min-width:18rem}
+.todoform input#todo-due{flex:0 0 9rem;min-width:0}
+.todoform select#todo-project{flex:0 0 11rem}
+.daytotals{font-family:var(--mono);font-size:.75rem;color:var(--muted)}
+.daytotals .late{color:var(--problem);font-weight:600}
 footer{border-top:1px solid var(--rule);padding-top:1.2rem;font-size:.8rem;color:var(--faint)}
 code{font-family:var(--mono);font-size:.85em;background:var(--sunk);padding:.1em .35em;border-radius:2px}
 """
@@ -187,12 +213,13 @@ function planBlock(plan){
   return box;
 }
 
-function projectCard(p){
+function projectCard(p,todoCount){
   const card=el('section','card '+p.worst_severity);
   const head=el('div','cardhead');
   const left=el('div');
   left.append(el('h2',null,p.name),el('div','slug',p.slug+'  ·  '+p.docs_dir));
   head.append(left);
+  if(todoCount)head.append(el('span','tproj',todoCount+' of my todos'));
   card.append(head);
   const m=el('div','metrics');
   m.append(metric('docs',p.doc_count),metric('entries',p.entry_count),
@@ -208,6 +235,79 @@ function projectCard(p){
   return card;
 }
 
+const EMPTY_DAY_TEXT='clear';
+
+function todoRow(t){
+  const row=el('div','trow'+(t.completed_at?' is-done':''));
+  const box=document.createElement('input');
+  box.type='checkbox';box.className='tbox';box.checked=!!t.completed_at;
+  box.setAttribute('aria-label',(t.completed_at?'Reopen ':'Complete ')+t.title);
+  box.addEventListener('change',()=>
+    postForm('/api/todo/state',{id:t.todo_id,action:t.completed_at?'reopen':'done'})
+      .then(()=>loadTodos()).catch(e=>alert(e.message)));
+  row.append(box,el('span','ttitle',t.title));
+  if(t.project_slug)row.append(el('span','tproj',t.project_slug));
+  const move=document.createElement('button');
+  move.type='button';move.className='tmove';move.textContent='move';
+  move.setAttribute('aria-label','Move '+t.title+' to another day');
+  move.addEventListener('click',()=>{
+    const when=prompt('Move "'+t.title+'" to (date, today, tomorrow, fri, none):',t.due||'');
+    if(when===null)return;
+    postForm('/api/todo/defer',{id:t.todo_id,due:when}).then(r=>r.json()).then(j=>{
+      if(j.error){alert(j.error);return}
+      loadTodos();
+    }).catch(e=>alert(e.message));
+  });
+  row.append(move);
+  return row;
+}
+
+function dayGroup(g,today){
+  const box=el('div','daygroup'+(g.key==='overdue'?' is-overdue':'')+
+    (g.day===today?' is-today':''));
+  const head=el('div','dayhead');
+  head.append(el('span','dayname',g.label));
+  if(g.todos.length)head.append(el('span','daycount',g.todos.length+''));
+  box.append(head);
+  if(!g.todos.length){box.append(el('div','dayempty',EMPTY_DAY_TEXT));return box}
+  g.todos.forEach(t=>box.append(todoRow(t)));
+  return box;
+}
+
+function shouldShowGroup(g){
+  return g.todos.length>0||g.show_when_empty;
+}
+
+async function loadTodos(){
+  const host=document.getElementById('days');
+  const totals=document.getElementById('daytotals');
+  host.textContent='';totals.textContent='';
+  try{
+    const r=await fetch('/api/todos');const j=await r.json();
+    if(j.error){host.append(el('p','err',j.error));return}
+    (j.groups||[]).filter(shouldShowGroup).forEach(g=>host.append(dayGroup(g,j.today)));
+    const late=el('span','late',j.overdue_count+' overdue');
+    totals.append(late,document.createTextNode('  ·  '+j.due_today_count+' due today'));
+    todoAttention=j.attention_count||0;
+    updateTitle();
+  }catch(e){host.append(el('p','err','Could not reach the server: '+e.message))}
+}
+
+async function addTodo(ev){
+  ev.preventDefault();
+  const title=document.getElementById('todo-title');
+  const due=document.getElementById('todo-due');
+  const project=document.getElementById('todo-project');
+  try{
+    const r=await postForm('/api/todo/add',
+      {title:title.value,due:due.value,project:project.value});
+    const j=await r.json();
+    if(j.error){alert(j.error);return}
+    title.value='';due.value='';
+    loadTodos();
+  }catch(e){alert('Could not add: '+e.message)}
+}
+
 function pickRow(d,isCut){
   const li=el('li','pickrow'+(isCut?' cut':''));
   li.append(el('span','doc',d.doc_id),el('span','grp',d.read_when),
@@ -215,18 +315,29 @@ function pickRow(d,isCut){
   return li;
 }
 
+function addProjectOption(select,slug){
+  const option=document.createElement('option');
+  option.value=slug;option.textContent=slug;select.append(option);
+}
+
 async function loadProjects(){
   const host=document.getElementById('projects');
   host.textContent='';
   try{
-    const r=await fetch('/api/projects');const j=await r.json();
+    const [r,t]=await Promise.all([fetch('/api/projects'),
+                                   fetch('/api/todos').then(x=>x.json()).catch(()=>({}))]);
+    const j=await r.json();
     if(j.error){host.append(el('p','err',j.error));return}
     if(!j.projects.length){host.append(el('p','err',
       'No projects registered. Run: spine registry add <slug> --docs-dir <path>'));return}
+    const counts=t.project_counts||{};
     const sel=document.getElementById('project');sel.textContent='';
+    const todoSel=document.getElementById('todo-project');todoSel.textContent='';
+    addProjectOption(todoSel,'');
     j.projects.forEach(p=>{
-      host.append(projectCard(p));
-      const o=document.createElement('option');o.value=p.slug;o.textContent=p.slug;sel.append(o);
+      host.append(projectCard(p,counts[p.slug]||0));
+      addProjectOption(sel,p.slug);
+      addProjectOption(todoSel,p.slug);
     });
   }catch(e){host.append(el('p','err','Could not reach the server: '+e.message))}
 }
@@ -262,12 +373,20 @@ async function refreshPendingTotal(){
   }catch(e){}
 }
 
+let todoAttention=0,decisionsPending=0;
+
+function updateTitle(){
+  const total=todoAttention+decisionsPending;
+  document.title=total?'('+total+') spine':'spine';
+}
+
 function setPendingCount(n){
+  decisionsPending=n;
+  updateTitle();
   const badge=document.getElementById('pending');
   if(!badge)return;
   badge.textContent=n===1?'1 decision waiting on you':n+' decisions waiting on you';
   badge.hidden=n===0;
-  document.title=n?'('+n+') spine':'spine';
 }
 
 async function loadDecisions(){
@@ -395,6 +514,8 @@ async function runPick(ev){
 }
 
 document.getElementById('pickform').addEventListener('submit',runPick);
+document.getElementById('todoform').addEventListener('submit',addTodo);
+loadTodos();
 loadProjects();
 loadSessions();
 loadProposals();
@@ -418,9 +539,24 @@ def render_page() -> str:
   <header>
     <p class="eyebrow">project context</p>
     <h1>spine</h1>
-    <p class="sub">Corpus health per project, and what would be loaded for a task.</p>
+    <p class="sub">What is due today, where each project stands, and what spine would load.</p>
     <a id="pending" class="pending" href="#proposals-card" hidden></a>
   </header>
+
+  <section class="card" id="todos-card">
+    <div>
+      <p class="eyebrow">my days</p>
+      <h2>Todo</h2>
+    </div>
+    <form id="todoform" class="todoform">
+      <input id="todo-title" placeholder="what needs doing" aria-label="Todo">
+      <input id="todo-due" placeholder="today / fri / 9/25" aria-label="Due">
+      <select id="todo-project" aria-label="Project"></select>
+      <button type="submit">Add</button>
+    </form>
+    <div class="days" id="days"><p class="quiet">Loading...</p></div>
+    <p class="daytotals" id="daytotals"></p>
+  </section>
 
   <div id="projects"></div>
 

@@ -233,3 +233,30 @@ ONBOARDING_STALE_ENTRY_DAYS = 30
 ONBOARDING_MAX_REPORTED_DOCS = 8
 PLAN_HISTORY_DB_FILE_NAME = "plan_history.sqlite3"
 PLAN_HISTORY_MAX_POINTS = 60
+
+TODOS_DB_FILE_NAME = "todos.sqlite3"
+TODO_MAX_STORED = 500
+TODO_UPCOMING_HORIZON_DAYS = 14
+TODO_CALENDAR_DAYS = 3
+TODO_DATE_FORMAT = "%Y-%m-%d"
+TODO_DAY_LABEL_FORMAT = "%a %d %b"
+TODO_SHORT_DATE_SEPARATOR = "/"
+TODO_WEEKDAY_PREFIX_LENGTH = 3
+DAYS_PER_WEEK = 7
+TODO_RELATIVE_DAY_WORDS: dict[str, int] = {
+    "yesterday": -1,
+    "today": 0,
+    "tonight": 0,
+    "tomorrow": 1,
+}
+TODO_WEEKDAY_WORDS: dict[str, int] = {
+    "mon": 0,
+    "tue": 1,
+    "wed": 2,
+    "thu": 3,
+    "fri": 4,
+    "sat": 5,
+    "sun": 6,
+}
+TODO_UNDATED_WORDS = frozenset({"none", "someday", "later", "-"})
+TODO_MAX_TITLE_CHARS = 200

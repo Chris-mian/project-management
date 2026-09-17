@@ -279,3 +279,103 @@ def test_the_badge_counts_proposals_and_decisions_together() -> None:
     assert "refreshPendingTotal" in page
     assert "(p.proposals||[]).length+(d.decisions||[]).length" in page
     assert "decisions waiting on you" in page
+
+
+def test_the_todos_route_answers_json(running_server: ThreadingHTTPServer) -> None:
+    status, payload = _get(server=running_server, path="/api/todos")
+    assert status == 200
+    assert "groups" in payload
+
+
+def test_adding_a_todo_over_post_succeeds(running_server: ThreadingHTTPServer) -> None:
+    status, payload = _post(
+        server=running_server,
+        path="/api/todo/add",
+        fields={"title": "enterprise RBAC doc", "due": "today", "project": ""},
+    )
+    assert status == 200
+    assert payload.get("ok") is True
+
+
+def test_adding_a_todo_with_an_unreadable_due_date_is_an_error(
+    running_server: ThreadingHTTPServer,
+) -> None:
+    status, payload = _post(
+        server=running_server,
+        path="/api/todo/add",
+        fields={"title": "x", "due": "whenever-ish", "project": ""},
+    )
+    assert status == 200
+    assert ERROR_FIELD in payload
+
+
+def test_a_todo_added_over_post_appears_in_the_day_view(
+    running_server: ThreadingHTTPServer,
+) -> None:
+    _post(
+        server=running_server,
+        path="/api/todo/add",
+        fields={"title": "legal review", "due": "today", "project": ""},
+    )
+    _, payload = _get(server=running_server, path="/api/todos")
+    titles = [todo["title"] for group in payload["groups"] for todo in group["todos"]]
+    assert "legal review" in titles
+
+
+def test_completing_a_todo_over_post_succeeds(running_server: ThreadingHTTPServer) -> None:
+    _, added = _post(
+        server=running_server,
+        path="/api/todo/add",
+        fields={"title": "ship it", "due": "today", "project": ""},
+    )
+    status, payload = _post(
+        server=running_server,
+        path="/api/todo/state",
+        fields={"id": added["todo"]["todo_id"], "action": "done"},
+    )
+    assert status == 200
+    assert payload.get("ok") is True
+
+
+def test_an_unknown_todo_action_is_an_error(running_server: ThreadingHTTPServer) -> None:
+    status, payload = _post(
+        server=running_server, path="/api/todo/state", fields={"id": "1", "action": "incinerate"}
+    )
+    assert status == 200
+    assert ERROR_FIELD in payload
+
+
+def test_deferring_an_unknown_todo_is_an_error(running_server: ThreadingHTTPServer) -> None:
+    status, payload = _post(
+        server=running_server, path="/api/todo/defer", fields={"id": "404", "due": "today"}
+    )
+    assert status == 200
+    assert ERROR_FIELD in payload
+
+
+def test_adding_a_todo_over_get_is_refused(running_server: ThreadingHTTPServer) -> None:
+    assert _status_of_get(server=running_server, path="/api/todo/add?title=x&due=today") == 405
+
+
+def test_changing_todo_state_over_get_is_refused(running_server: ThreadingHTTPServer) -> None:
+    assert _status_of_get(server=running_server, path="/api/todo/state?id=1&action=done") == 405
+
+
+def test_deferring_over_get_is_refused(running_server: ThreadingHTTPServer) -> None:
+    assert _status_of_get(server=running_server, path="/api/todo/defer?id=1&due=today") == 405
+
+
+def test_every_mutating_path_has_a_dispatch_branch() -> None:
+    """A path in MUTATING_PATHS with no branch would silently fall through."""
+    from spine.serve.server import MUTATING_PATHS, _mutate
+
+    for path in MUTATING_PATHS:
+        payload = _mutate(path=path, params={})
+        assert "no handler" not in str(payload.get(ERROR_FIELD, "")), path
+
+
+def test_the_page_carries_the_day_view() -> None:
+    page = render_page()
+    assert 'id="todos-card"' in page
+    assert 'id="days"' in page
+    assert 'id="todoform"' in page

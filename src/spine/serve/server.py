@@ -24,6 +24,10 @@ from .api import (
     proposals_payload,
     sessions_payload,
     steer_payload,
+    todo_add_payload,
+    todo_defer_payload,
+    todo_state_payload,
+    todos_payload,
 )
 from .page import render_page
 
@@ -37,7 +41,13 @@ DECIDE_PATH = "/api/decide"
 COLLISIONS_PATH = "/api/collisions"
 DECISIONS_PATH = "/api/decisions"
 ACK_PATH = "/api/ack"
-MUTATING_PATHS = frozenset({STEER_PATH, DECIDE_PATH, ACK_PATH})
+TODOS_PATH = "/api/todos"
+TODO_ADD_PATH = "/api/todo/add"
+TODO_STATE_PATH = "/api/todo/state"
+TODO_DEFER_PATH = "/api/todo/defer"
+MUTATING_PATHS = frozenset(
+    {STEER_PATH, DECIDE_PATH, ACK_PATH, TODO_ADD_PATH, TODO_STATE_PATH, TODO_DEFER_PATH}
+)
 ID_PARAM = "id"
 ACCEPT_PARAM = "accept"
 ACCEPT_TRUE = "true"
@@ -46,6 +56,8 @@ ACTION_PARAM = "action"
 BODY_PARAM = "body"
 PROJECT_PARAM = "project"
 TASK_PARAM = "task"
+TITLE_PARAM = "title"
+DUE_PARAM = "due"
 
 HTTP_OK = 200
 HTTP_NOT_FOUND = 404
@@ -129,6 +141,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if parsed.path == DECISIONS_PATH:
             self._send_json(status=HTTP_OK, payload=decisions_payload())
             return
+        if parsed.path == TODOS_PATH:
+            self._send_json(status=HTTP_OK, payload=todos_payload())
+            return
         if parsed.path in MUTATING_PATHS:
             self._send_json(
                 status=HTTP_METHOD_NOT_ALLOWED,
@@ -145,34 +160,50 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return {**parse_qs(urlparse(self.path).query), **parse_qs(body)}
 
     def do_POST(self) -> None:
-        """Only the two routes that change state, so a GET can never mutate."""
+        """Only the routes in MUTATING_PATHS change state, so a GET can never mutate."""
         path = urlparse(self.path).path
         if path not in MUTATING_PATHS:
             self._send_json(status=HTTP_NOT_FOUND, payload={ERROR_FIELD: f"no route {path}"})
             return
-        params = self._request_params()
-        if path == ACK_PATH:
-            self._send_json(
-                status=HTTP_OK, payload=ack_payload(entry_id=(params.get(ID_PARAM) or [""])[0])
-            )
-            return
-        if path == STEER_PATH:
-            self._send_json(
-                status=HTTP_OK,
-                payload=steer_payload(
-                    session_id=(params.get(SESSION_PARAM) or [""])[0],
-                    action=(params.get(ACTION_PARAM) or [""])[0],
-                    body=(params.get(BODY_PARAM) or [""])[0],
-                ),
-            )
-            return
-        self._send_json(
-            status=HTTP_OK,
-            payload=decide_payload(
-                proposal_id=(params.get(ID_PARAM) or [""])[0],
-                accept=(params.get(ACCEPT_PARAM) or [""])[0] == ACCEPT_TRUE,
-            ),
+        self._send_json(status=HTTP_OK, payload=_mutate(path=path, params=self._request_params()))
+
+
+def _first(*, params: dict[str, list[str]], name: str) -> str:
+    return (params.get(name) or [""])[0]
+
+
+def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
+    """Dispatch one state-changing request. Every MUTATING_PATHS entry needs a branch."""
+    if path == ACK_PATH:
+        return ack_payload(entry_id=_first(params=params, name=ID_PARAM))
+    if path == STEER_PATH:
+        return steer_payload(
+            session_id=_first(params=params, name=SESSION_PARAM),
+            action=_first(params=params, name=ACTION_PARAM),
+            body=_first(params=params, name=BODY_PARAM),
         )
+    if path == TODO_ADD_PATH:
+        return todo_add_payload(
+            title=_first(params=params, name=TITLE_PARAM),
+            due=_first(params=params, name=DUE_PARAM),
+            project_slug=_first(params=params, name=PROJECT_PARAM),
+        )
+    if path == TODO_STATE_PATH:
+        return todo_state_payload(
+            todo_id=_first(params=params, name=ID_PARAM),
+            action=_first(params=params, name=ACTION_PARAM),
+        )
+    if path == TODO_DEFER_PATH:
+        return todo_defer_payload(
+            todo_id=_first(params=params, name=ID_PARAM),
+            due=_first(params=params, name=DUE_PARAM),
+        )
+    if path == DECIDE_PATH:
+        return decide_payload(
+            proposal_id=_first(params=params, name=ID_PARAM),
+            accept=_first(params=params, name=ACCEPT_PARAM) == ACCEPT_TRUE,
+        )
+    return {ERROR_FIELD: f"no handler for {path}"}
 
 
 def build_server(*, host: str = DASHBOARD_HOST, port: int = DASHBOARD_PORT) -> ThreadingHTTPServer:

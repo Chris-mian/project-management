@@ -11,9 +11,13 @@ SESSIONS_FIELD = "sessions"
 PROPOSALS_FIELD = "proposals"
 COLLISIONS_FIELD = "collisions"
 DECISIONS_FIELD = "decisions"
+GROUPS_FIELD = "groups"
+PROJECT_COUNTS_FIELD = "project_counts"
 OK_FIELD = "ok"
 HEALTH_UNAVAILABLE = "health analysis is unavailable"
 EMPTY_TASK_MESSAGE = "describe a task to see what spine would load"
+TODOS_UNAVAILABLE = "todos are unavailable"
+EMPTY_TITLE_MESSAGE = "a todo needs a title"
 
 
 def _doc_entry(*, doc: Doc) -> dict[str, object]:
@@ -137,6 +141,71 @@ def ack_payload(*, entry_id: str) -> dict[str, object]:
     if DecisionStore().acknowledge(entry_id=entry_id):
         return {"ok": True, "entry_id": entry_id}
     return {ERROR_FIELD: f"no unacknowledged decision {entry_id!r}"}
+
+
+def todos_payload() -> dict[str, object]:
+    """The day view: overdue, a group per day to the horizon, undated, done today."""
+    try:
+        from ..todo import build_day_view, open_counts_by_project
+    except ImportError as cause:
+        return {GROUPS_FIELD: [], ERROR_FIELD: f"{TODOS_UNAVAILABLE}: {cause}"}
+    try:
+        view = build_day_view()
+        counts = open_counts_by_project()
+    except Exception as cause:
+        return {GROUPS_FIELD: [], ERROR_FIELD: f"{TODOS_UNAVAILABLE}: {cause}"}
+    return {**view.as_dict(), PROJECT_COUNTS_FIELD: counts}
+
+
+def todo_add_payload(*, title: str, due: str, project_slug: str) -> dict[str, object]:
+    """Capture a todo from the dashboard, reading the due date a human typed."""
+    try:
+        from ..todo import TodoStore, UnparseableDueDateError, parse_due
+    except ImportError as cause:
+        return {ERROR_FIELD: f"{TODOS_UNAVAILABLE}: {cause}"}
+    if not title.strip():
+        return {ERROR_FIELD: EMPTY_TITLE_MESSAGE}
+    try:
+        due_date = parse_due(text=due) if due.strip() else None
+    except UnparseableDueDateError as bad:
+        return {ERROR_FIELD: str(bad)}
+    added = TodoStore().add(
+        title=title.strip(), due=due_date, project_slug=project_slug.strip() or None
+    )
+    return {OK_FIELD: True, "todo": added.as_dict()}
+
+
+def todo_state_payload(*, todo_id: str, action: str) -> dict[str, object]:
+    """Complete, reopen, or drop one todo."""
+    try:
+        from ..todo import TodoStore
+    except ImportError as cause:
+        return {ERROR_FIELD: f"{TODOS_UNAVAILABLE}: {cause}"}
+    if not todo_id.strip():
+        return {ERROR_FIELD: "name a todo"}
+    store = TodoStore()
+    verbs = {"done": store.complete, "reopen": store.reopen, "drop": store.drop}
+    apply_action = verbs.get(action)
+    if apply_action is None:
+        return {ERROR_FIELD: f"unknown action {action!r}"}
+    if not apply_action(todo_id=todo_id):
+        return {ERROR_FIELD: f"no todo {todo_id!r}"}
+    return {OK_FIELD: True, "todo_id": todo_id}
+
+
+def todo_defer_payload(*, todo_id: str, due: str) -> dict[str, object]:
+    """Move one todo to another day, or to no day at all."""
+    try:
+        from ..todo import TodoStore, UnparseableDueDateError, parse_due
+    except ImportError as cause:
+        return {ERROR_FIELD: f"{TODOS_UNAVAILABLE}: {cause}"}
+    try:
+        due_date = parse_due(text=due) if due.strip() else None
+    except UnparseableDueDateError as bad:
+        return {ERROR_FIELD: str(bad)}
+    if not TodoStore().defer(todo_id=todo_id, due=due_date):
+        return {ERROR_FIELD: f"no todo {todo_id!r}"}
+    return {OK_FIELD: True, "todo_id": todo_id, "due": due_date}
 
 
 def proposals_payload() -> dict[str, object]:

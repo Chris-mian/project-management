@@ -18,13 +18,16 @@ spine registry add --slug my-project --name "My Project" --docs-dir ~/dev/docs/m
 ```
 
 **2. Open the dashboard and leave it open.** This is the only interface you need day to day. It
-shows corpus health per project, what would be loaded for a given task, sessions running right
-now with pause/stop/redirect controls, and any document edits waiting on a yes or no. The header
-shows a count when something needs you.
+shows your todos by day, corpus health per project, what would be loaded for a given task,
+sessions running right now with pause/stop/redirect controls, and any document edits waiting on a
+yes or no. The header shows a count when something needs you.
 
 ```sh
 spine serve      # http://127.0.0.1:8791
 ```
+
+Run it from a launchd agent so it is always there, and drive it from the menu bar rather than a
+browser tab — see Always on.
 
 **3. Decide the proposals it queues.** When work ships that no document mentions, spine drafts the
 edit and waits. Accept or reject in the dashboard; accepting appends to the document.
@@ -32,6 +35,56 @@ edit and waits. Accept or reject in the dashboard; accepting appends to the docu
 That is the whole manual surface. In particular you do not run the indexer, the fact observer, or
 the proposal drafter — `spine refresh` does all three for every project, and it runs on a
 schedule (see Scheduling).
+
+### Todos, by day
+
+Project plan state comes out of documents. Dated todos do not — they are the things you owe that
+no document tracks, so they get their own store and their own card at the top of the dashboard.
+
+```sh
+spine todo add "enterprise RBAC doc" --due today
+spine todo add "RBAC backend" --due fri --project rbac
+spine todo day                                  # overdue, then a group per day
+spine todo done --id 3
+spine todo defer --id 4 --due 9/25
+```
+
+`--due` reads an ISO date, `M/D`, `today`, `tonight`, `tomorrow`, `yesterday`, or a weekday name
+(`fri` means the next Friday, never today). `none` / `someday` / `later` / omitting it means no
+date. Anything else is rejected rather than silently filed as undated, so a real deadline cannot
+disappear into the bottom of the list.
+
+The day view leads with **Overdue**, then one group per day out to two weeks, then **Later** for
+dated work past that, **No date**, and **Done today**. Days inside the next three keep their
+heading even when clear — a free Friday is worth seeing. `--project` ties a todo to a registered
+project, and each project card then shows how many of your todos point at it.
+
+### Always on
+
+`spine serve` under launchd, plus a menu-bar app that shows the count of overdue-and-due-today and
+opens the dashboard in a popover.
+
+```sh
+cp launchd/com.chrisliu.spine-serve.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.chrisliu.spine-serve.plist
+
+app/SpineBar/build.sh                            # needs only swiftc, no Xcode project
+cp -R app/SpineBar/build/SpineBar.app ~/Applications/
+cp launchd/com.chrisliu.spinebar.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.chrisliu.spinebar.plist
+```
+
+Left-click the menu-bar item for the dashboard, right-click for open-in-browser, refresh, and
+quit. The badge shows a dot instead of a number when the server is not answering. Both plists
+name absolute paths and are worth editing before use.
+
+The launchd agent runs the *installed* `spine`, which `uv tool install` snapshots rather than
+symlinks — so after changing this repo, reinstall before the service picks the change up:
+
+```sh
+uv tool install --force --with anthropic .
+launchctl kickstart -k gui/$(id -u)/com.chrisliu.spine-serve
+```
 
 ### Where a task sits in the plan
 
@@ -118,6 +171,7 @@ Each is independently replaceable. Depend on `ports.py`, never on a sibling's co
 | — | `spine.critique` | style gate and the unattended critique-and-revise loop |
 | — | `spine.refresh` | one sweep: observe, index, propose, for every project |
 | — | `spine.plan` | milestones, work items, and open questions read from plan prose |
+| — | `spine.todo` | dated todos, bucketed into the day groups the dashboard renders |
 
 Shared contracts: `model.py` (types), `ports.py` (interfaces), `constants.py` (every limit and
 well-known name), `paths.py` (state locations).
@@ -138,6 +192,7 @@ Everything derived lives under `$SPINE_HOME` (defaults to `$XDG_STATE_HOME/spine
 | `proposals.sqlite3` | proposed edits and how each was decided |
 | `decisions.sqlite3` | logged decisions and whether they were acknowledged |
 | `plan_history.sqlite3` | one row per change in a project's plan state |
+| `todos.sqlite3` | dated todos and their open or settled state |
 
 Documents themselves stay in each project's own directory, outside any repo, so they survive
 branch switches and concurrent agents.
