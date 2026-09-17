@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from ..constants import TODO_MAX_STORED, TODOS_DB_FILE_NAME
+from ..constants import TODO_DB_BUSY_TIMEOUT_SECONDS, TODO_MAX_STORED, TODOS_DB_FILE_NAME
 from ..paths import ensure_spine_home, spine_home
 from .dates import local_day_of, now_iso
 from .model import Todo
@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS todos (
 """
 OPEN_PREDICATE = "completed_at IS NULL AND dropped_at IS NULL"
 DUE_FIRST_ORDER = "ORDER BY due IS NULL, due, todo_id"
+NEWEST_COMPLETED_ORDER = "ORDER BY completed_at DESC, todo_id"
 
 
 def todos_db_path() -> Path:
@@ -39,7 +40,8 @@ class TodoStore:
             connection.execute(SCHEMA_SQL)
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self._db_path)
+        """Waits rather than failing when the dashboard and a shell write at once."""
+        connection = sqlite3.connect(self._db_path, timeout=TODO_DB_BUSY_TIMEOUT_SECONDS)
         connection.row_factory = sqlite3.Row
         return connection
 
@@ -60,12 +62,16 @@ class TodoStore:
             created_at=created_at,
         )
 
-    def _select(self, *, where: str = "", parameters: tuple[str, ...] = ()) -> tuple[Todo, ...]:
+    def _select(
+        self,
+        *,
+        where: str = "",
+        parameters: tuple[str, ...] = (),
+        order: str = DUE_FIRST_ORDER,
+    ) -> tuple[Todo, ...]:
         clause = f"WHERE {where} " if where else ""
         with self._connect() as connection:
-            rows = connection.execute(
-                f"SELECT * FROM todos {clause}{DUE_FIRST_ORDER}", parameters
-            ).fetchall()
+            rows = connection.execute(f"SELECT * FROM todos {clause}{order}", parameters).fetchall()
         return tuple(_row_to_todo(row=row) for row in rows[:TODO_MAX_STORED])
 
     def open_todos(self, *, project_slug: str | None = None) -> tuple[Todo, ...]:
@@ -81,8 +87,9 @@ class TodoStore:
 
         Timestamps are stored in UTC, so the day is compared after conversion to
         local time rather than in SQL, which would split an evening's work in two.
+        Newest first, so the row cap can never hide a todo completed today.
         """
-        completed = self._select(where="completed_at IS NOT NULL")
+        completed = self._select(where="completed_at IS NOT NULL", order=NEWEST_COMPLETED_ORDER)
         return tuple(
             todo
             for todo in completed

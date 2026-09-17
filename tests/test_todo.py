@@ -9,6 +9,8 @@ import pytest
 from spine.constants import (
     SPINE_HOME_ENV_VAR,
     TODO_CALENDAR_DAYS,
+    TODO_MAX_STORED,
+    TODO_MAX_TITLE_CHARS,
     TODO_UPCOMING_HORIZON_DAYS,
 )
 from spine.serve.api import (
@@ -320,3 +322,26 @@ class TestPayloads:
 
     def test_deferring_rejects_an_unknown_todo(self) -> None:
         assert ERROR_FIELD in todo_defer_payload(todo_id="404", due="today")
+
+    def test_a_title_from_the_dashboard_is_capped(self) -> None:
+        """The CLI caps titles; the HTTP route has to cap them too."""
+        payload = todo_add_payload(title="x" * (TODO_MAX_TITLE_CHARS * 2), due="", project_slug="")
+        assert len(payload["todo"]["title"]) == TODO_MAX_TITLE_CHARS
+
+
+class TestRowCap:
+    def test_todays_completions_survive_the_row_cap(self, store: TodoStore) -> None:
+        """Completed rows are read newest-first, so the cap cannot hide today's."""
+        from spine.todo.dates import local_day_of
+
+        for index in range(TODO_MAX_STORED + 5):
+            added = store.add(title=f"done {index}", due=None)
+            store.complete(todo_id=added.todo_id)
+        last = store.add(title="done last", due=None)
+        store.complete(todo_id=last.todo_id)
+        stored = store.get(todo_id=last.todo_id)
+        titles = [
+            todo.title
+            for todo in store.completed_on(day=local_day_of(timestamp=stored.completed_at))
+        ]
+        assert "done last" in titles

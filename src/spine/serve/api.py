@@ -160,6 +160,7 @@ def todos_payload() -> dict[str, object]:
 def todo_add_payload(*, title: str, due: str, project_slug: str) -> dict[str, object]:
     """Capture a todo from the dashboard, reading the due date a human typed."""
     try:
+        from ..constants import TODO_MAX_TITLE_CHARS
         from ..todo import TodoStore, UnparseableDueDateError, parse_due
     except ImportError as cause:
         return {ERROR_FIELD: f"{TODOS_UNAVAILABLE}: {cause}"}
@@ -170,7 +171,9 @@ def todo_add_payload(*, title: str, due: str, project_slug: str) -> dict[str, ob
     except UnparseableDueDateError as bad:
         return {ERROR_FIELD: str(bad)}
     added = TodoStore().add(
-        title=title.strip(), due=due_date, project_slug=project_slug.strip() or None
+        title=title.strip()[:TODO_MAX_TITLE_CHARS],
+        due=due_date,
+        project_slug=project_slug.strip() or None,
     )
     return {OK_FIELD: True, "todo": added.as_dict()}
 
