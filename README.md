@@ -109,10 +109,20 @@ sync. Three conventions are recognised, and a project can use any mix:
 | `- [ ]` / `- [x]` under a milestone | work items, open or done |
 | a table with a `Status` column (`**SHIPPED**`, `**PARTIAL**`, `**NOT BUILT**`) | work items with stated status |
 | an `## Open questions` heading | the questions blocking the project |
+| `- ~~a question~~ the answer` | an answered question, excluded from the open count |
+
+Strike a question through once it is decided. The dashboard counts only the ones still open, so
+`needs you` on a card means what it says.
 
 Each document is read as its own plan; they are never merged, because two documents describe two
 different plans and merging them invents milestones nobody wrote. The richest one — the one
 stating the most decided status — is what a session is told about.
+
+The card leads with a one-line read — `44% done, on Phase 1 checklist (shadow mode)` — then the
+progress bar, the stage, which way the last two readings moved, anything blocked, and the first
+few open questions shortened to the thing being decided (hover for the full prose). Document
+counts, tallies, and corpus findings sit behind a **Corpus health** disclosure, because they
+answer a different question than "where is this project".
 
 ```sh
 spine plan show --project my-project      # current milestone, progress, open work

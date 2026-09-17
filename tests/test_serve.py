@@ -381,6 +381,34 @@ def test_the_page_carries_the_day_view() -> None:
     assert 'id="todoform"' in page
 
 
+def test_open_questions_carry_no_bare_question_mark_marker() -> None:
+    """A lone "?" before prose reads as a failed character, not a bullet."""
+    assert "'? '" not in render_page()
+
+
+def test_the_project_card_leads_with_a_plain_language_headline() -> None:
+    page = render_page()
+    assert "pheadline" in page
+    assert "s.headline" in page
+
+
+def test_the_project_card_names_what_needs_a_decision() -> None:
+    page = render_page()
+    assert "needs a decision from you" in page
+    assert "function decisionRows(" in page
+
+
+def test_a_capped_question_count_renders_as_a_floor() -> None:
+    """At the upstream cap the number is a minimum, so it must not read as exact."""
+    assert "at_question_cap?'+':''" in render_page()
+
+
+def test_corpus_detail_is_collapsed_behind_a_disclosure() -> None:
+    page = render_page()
+    assert "function corpusDetails(" in page
+    assert "Corpus health" in page
+
+
 def test_no_loader_empties_its_container_before_fetching() -> None:
     """Emptying then refilling across an await collapses the page and scrolls to top."""
     assert "textContent=''" not in render_page()

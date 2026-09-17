@@ -97,19 +97,33 @@ button:hover{opacity:.9}
   border-left:3px solid var(--problem);margin-bottom:.4rem}
 .cpath{font-family:var(--mono);font-size:.8rem;font-weight:600}
 .cwho{font-size:.75rem;color:var(--muted)}
-.plan{background:var(--sunk);border-radius:2px;padding:.75rem .9rem;
-  display:flex;flex-direction:column;gap:.4rem}
+.plan{background:var(--sunk);border-radius:2px;padding:.9rem 1rem;
+  display:flex;flex-direction:column;gap:.5rem}
 .plan .eyebrow{margin:0}
-.pmile{font-family:var(--mono);font-size:.85rem;font-weight:600;
-  display:flex;gap:.6rem;align-items:baseline;flex-wrap:wrap}
-.ptarget{font-size:.7rem;color:var(--warn);border:1px solid var(--warn);
-  border-radius:999px;padding:.05em .5em;font-weight:500}
-.pbar{height:4px;background:var(--rule);border-radius:999px;overflow:hidden}
+.pheadline{font-size:1.05rem;font-weight:600;letter-spacing:-.01em;line-height:1.35}
+.pbar{height:6px;background:var(--rule);border-radius:999px;overflow:hidden}
 .pfill{height:100%;background:var(--ok)}
 .pcount{font-family:var(--mono);font-size:.72rem;color:var(--muted);
   font-variant-numeric:tabular-nums}
-.pblocked{font-size:.8rem;color:var(--problem)}
-.pq{font-size:.78rem;color:var(--muted)}
+.pblocked{font-size:.82rem;color:var(--problem);font-weight:500}
+.chips{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}
+.chip{font-family:var(--mono);font-size:.7rem;color:var(--muted);
+  border:1px solid var(--rule);border-radius:999px;padding:.15em .6em;white-space:nowrap}
+.chip.needs{color:var(--warn);border-color:var(--warn);background:var(--warn-soft);
+  font-weight:600}
+.decisions{display:flex;flex-direction:column;gap:.25rem;margin-top:.25rem}
+.decision{display:flex;gap:.5rem;align-items:baseline;font-size:.85rem;cursor:help}
+.dbullet{color:var(--faint);flex-shrink:0}
+.dhead{line-height:1.4}
+.dmore{font-size:.75rem;color:var(--faint);padding-left:1rem}
+.corpus{border-top:1px solid var(--rule);padding-top:.7rem}
+.corpus>summary{font-family:var(--mono);font-size:.72rem;text-transform:uppercase;
+  letter-spacing:.09em;color:var(--faint);cursor:pointer;list-style:none}
+.corpus>summary::-webkit-details-marker{display:none}
+.corpus>summary::before{content:'▸ ';color:var(--faint)}
+.corpus[open]>summary::before{content:'▾ '}
+.corpus>summary:hover{color:var(--ink)}
+.corpus>*+*{margin-top:.9rem}
 .spark{display:flex;align-items:center;gap:.6rem;color:var(--accent)}
 .spark svg{width:200px;height:28px;flex-shrink:0}
 .sparklabel{font-family:var(--mono);font-size:.7rem;color:var(--muted);
@@ -207,48 +221,78 @@ function burndown(points){
   return wrap;
 }
 
+function decisionRows(decisions,total,capped){
+  const box=el('div','decisions');
+  box.append(el('p','eyebrow','needs a decision from you ('+total+(capped?'+':'')+')'));
+  decisions.forEach(d=>{
+    const row=el('div','decision');
+    row.append(el('span','dbullet','·'),el('span','dhead',d.headline));
+    row.title=d.detail;
+    box.append(row);
+  });
+  if(total>decisions.length){
+    box.append(el('div','dmore','+ '+(total-decisions.length)+' more'));
+  }
+  return box;
+}
+
 function planBlock(plan){
+  const s=plan.summary||{};
   const box=el('div','plan');
   box.append(el('p','eyebrow','where this sits'));
-  if(plan.current_milestone){
-    const m=(plan.milestones||[]).find(x=>x.title===plan.current_milestone)||{};
-    const pos=m.ordinal!==undefined?' ('+(m.ordinal+1)+' of '+plan.milestones.length+')':'';
-    const line=el('div','pmile',plan.current_milestone+pos);
-    if(m.target)line.append(el('span','ptarget','target '+m.target));
-    box.append(line);
-  }
+  box.append(el('div','pheadline',s.headline||''));
   if(plan.item_count){
-    const done=plan.done_count||0;
     const bar=el('div','pbar');
-    const fill=el('div','pfill');fill.style.width=Math.round(done/plan.item_count*100)+'%';
+    const fill=el('div','pfill');fill.style.width=(s.percent||0)+'%';
     bar.append(fill);
-    box.append(bar,el('div','pcount',done+' of '+plan.item_count+' tracked items done'));
+    box.append(bar);
   }
+  const facts=[s.progress_text,s.stage].filter(Boolean);
+  if(s.trend)facts.push(s.trend);
+  box.append(el('div','pcount',facts.join('  ·  ')));
+  (s.blocked_titles||[]).slice(0,2).forEach(t=>box.append(el('div','pblocked','Blocked: '+t)));
+  const decisions=s.decisions||[];
+  const openCount=(plan.open_questions||[]).length;
+  if(decisions.length)box.append(decisionRows(decisions,openCount,s.at_question_cap));
   if((plan.history||[]).length>1)box.append(burndown(plan.history));
-  (plan.blocked||[]).slice(0,2).forEach(b=>box.append(el('div','pblocked','blocked: '+b.title)));
-  (plan.open_questions||[]).slice(0,3).forEach(q=>box.append(el('div','pq','? '+q)));
   return box;
+}
+
+function corpusDetails(p){
+  const wrap=document.createElement('details');
+  wrap.className='corpus';
+  const head=document.createElement('summary');
+  head.textContent='Corpus health';
+  wrap.append(head);
+  const m=el('div','metrics');
+  m.append(metric('docs',p.doc_count),metric('entries',p.entry_count),
+    metric('links',p.link_count),metric('lines',p.total_lines));
+  wrap.append(m);
+  const t=el('div','tallies');
+  Object.entries(p.read_when_counts).forEach(([k,v])=>t.append(el('span','tally',k+' '+v)));
+  Object.entries(p.kind_counts).forEach(([k,v])=>t.append(el('span','tally',k+' '+v)));
+  wrap.append(t);
+  if(p.findings.length){const ul=el('ul','findings');
+    p.findings.forEach(f=>ul.append(findingRow(f)));wrap.append(ul)}
+  return wrap;
 }
 
 function projectCard(p,todoCount){
   const card=el('section','card '+p.worst_severity);
   const head=el('div','cardhead');
   const left=el('div');
-  left.append(el('h2',null,p.name),el('div','slug',p.slug+'  ·  '+p.docs_dir));
+  left.append(el('h2',null,p.name),el('div','slug',p.slug));
   head.append(left);
-  if(todoCount)head.append(el('span','tproj',todoCount+' of my todos'));
+  const chips=el('div','chips');
+  const s=(p.plan&&p.plan.summary)||{};
+  const needsYou=s.needs_you||0;
+  if(needsYou)chips.append(el('span','chip needs',
+    needsYou+(s.at_question_cap?'+':'')+' need you'));
+  if(todoCount)chips.append(el('span','chip',todoCount+' of my todos'));
+  head.append(chips);
   card.append(head);
-  const m=el('div','metrics');
-  m.append(metric('docs',p.doc_count),metric('entries',p.entry_count),
-    metric('links',p.link_count),metric('lines',p.total_lines));
-  card.append(m);
   if(p.plan&&(p.plan.current_milestone||p.plan.item_count))card.append(planBlock(p.plan));
-  const t=el('div','tallies');
-  Object.entries(p.read_when_counts).forEach(([k,v])=>t.append(el('span','tally',k+' '+v)));
-  Object.entries(p.kind_counts).forEach(([k,v])=>t.append(el('span','tally',k+' '+v)));
-  card.append(t);
-  if(p.findings.length){const ul=el('ul','findings');
-    p.findings.forEach(f=>ul.append(findingRow(f)));card.append(ul)}
+  card.append(corpusDetails(p));
   return card;
 }
 

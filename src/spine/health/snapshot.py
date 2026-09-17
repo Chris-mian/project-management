@@ -50,20 +50,31 @@ def _drift(*, project: Project) -> tuple[Finding, ...]:
 
 
 def _plan_summary(*, docs, project: Project) -> dict[str, object]:
-    """Where the project stands, for the dashboard card."""
-    from ..plan import open_questions_across, primary_plan
+    """Where the project stands, for the dashboard card.
+
+    Carries both the raw plan state and a `summary` block written for a reader who
+    is not in the code; answered questions are excluded from the open list.
+    """
+    from ..plan import build_summary, open_questions_across, primary_plan, still_open
     from ..plan.history import PlanHistoryStore
 
     state = primary_plan(docs=docs, project_slug=project.slug)
     summary = state.as_dict()
     try:
-        summary["history"] = [
+        history = tuple(
             point.as_dict() for point in PlanHistoryStore().series(project_slug=project.slug)
-        ]
+        )
     except Exception:  # noqa: BLE001 - a missing history must not blank the card
-        summary["history"] = []
-    summary["open_questions"] = list(open_questions_across(docs=docs))
+        history = ()
+    asked = open_questions_across(docs=docs)
+    unanswered = still_open(questions=asked)
+    summary["history"] = list(history)
+    summary["open_questions"] = list(unanswered)
+    summary["answered_question_count"] = len(asked) - len(unanswered)
     summary["blocked"] = [item.as_dict() for item in state.blocked]
+    summary["summary"] = build_summary(
+        state=state, open_questions=asked, history=history
+    ).as_dict()
     return summary
 
 
