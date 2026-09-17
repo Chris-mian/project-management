@@ -198,3 +198,20 @@ class TestSummary:
             "blocked_titles",
         ):
             assert field in summary.as_dict()
+
+
+class TestStageWhenFinished:
+    def test_all_milestones_settled_reads_as_complete_not_unnamed(self) -> None:
+        """Both cases give current_milestone None; they must not read the same."""
+        from spine.plan.summary import ALL_STAGES_DONE_TEXT
+
+        milestone = Milestone(title="Phase 1", ordinal=0, doc_id=DOC_ID, line=1)
+        state = _state(
+            items=(_item(title="a", status=ItemStatus.DONE, milestone="Phase 1"),),
+            milestones=(milestone,),
+        )
+        assert build_summary(state=state).stage == ALL_STAGES_DONE_TEXT
+
+    def test_no_milestones_at_all_still_says_none_named(self) -> None:
+        state = _state(items=(_item(title="a", status=ItemStatus.DONE),))
+        assert build_summary(state=state).stage == NO_STAGE_TEXT

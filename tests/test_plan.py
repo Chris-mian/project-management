@@ -311,3 +311,54 @@ def test_unticked_boxes_do_not_raise_richness() -> None:
 def test_unreadable_rows_do_not_raise_richness() -> None:
     body = "# D\n\n| item | Status |\n|---|---|\n| a |  |\n| b |  |\n"
     assert plan_richness(state=plan_in(doc=_doc(body=body))) == 0
+
+
+PR_LEDGER_DOC = """# Ledger
+
+| PR | what | state |
+|---|---|---|
+| #100 | bound every unbounded source | merged |
+| ~~#101~~ | lifecycle rule via custom resource | **CLOSED — rejected** |
+| #102 | operator command | merged |
+| — | admin console fields | merged |
+"""
+
+ORDINAL_LEDGER_DOC = """# Ledger
+
+| # | PR | what | Status |
+|---|---|---|---|
+| 1 | #200 | close the search hydration leak | MERGED |
+| — | #201 | deny hidden clips on download | MERGED |
+"""
+
+
+def test_a_reference_column_is_not_a_work_item_title() -> None:
+    """`PR | what | state` describes the work in `what`; `PR` is only a pointer."""
+    titles = [item.title for item in plan_in(doc=_doc(body=PR_LEDGER_DOC)).items]
+    assert "bound every unbounded source" in titles
+    assert "#100" not in titles
+
+
+def test_a_struck_through_row_is_neither_remaining_nor_done() -> None:
+    titles = [item.title for item in plan_in(doc=_doc(body=PR_LEDGER_DOC)).items]
+    assert "lifecycle rule via custom resource" not in titles
+
+
+def test_a_placeholder_title_is_not_a_work_item() -> None:
+    """A dash in the reference column must not become an item titled "—"."""
+    titles = [item.title for item in plan_in(doc=_doc(body=PR_LEDGER_DOC)).items]
+    assert "—" not in titles
+    assert "admin console fields" in titles
+
+
+def test_the_ledger_counts_only_real_rows() -> None:
+    state = plan_in(doc=_doc(body=PR_LEDGER_DOC))
+    assert (state.done_count, len(state.items)) == (3, 3)
+
+
+def test_an_ordinal_column_is_skipped_before_a_reference_column() -> None:
+    titles = [item.title for item in plan_in(doc=_doc(body=ORDINAL_LEDGER_DOC)).items]
+    assert titles == [
+        "close the search hydration leak",
+        "deny hidden clips on download",
+    ]

@@ -239,6 +239,10 @@ PLAN_RESOLVED_QUESTION_MARK = "~~"
 PLAN_DECISION_HEADLINE_CHARS = 72
 PLAN_DECISION_SEPARATORS = (":", " — ", " – ", " - ", ". ", "? ")
 PLAN_MAX_DECISIONS_SHOWN = 3
+PLAN_PLACEHOLDER_TITLES = frozenset({"-", "–", "—", "n/a", "na", "tbd", "?"})
+PLAN_REFERENCE_COLUMN_NAMES = frozenset(
+    {"pr", "prs", "id", "ids", "ref", "refs", "link", "links", "issue", "ticket", "no", "num"}
+)
 
 TODOS_DB_FILE_NAME = "todos.sqlite3"
 TODO_MAX_STORED = 500

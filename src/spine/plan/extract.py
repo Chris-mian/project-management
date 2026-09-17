@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from ..constants import (
     PLAN_DONE_WEIGHT,
     PLAN_MAX_OPEN_QUESTIONS,
+    PLAN_PLACEHOLDER_TITLES,
+    PLAN_RESOLVED_QUESTION_MARK,
 )
 from ..model import Doc
 from .headings import (
@@ -46,8 +48,14 @@ class _Cursor:
 
 
 def _clean_title(*, text: str) -> str:
+    """The title a row or bullet states, or empty when the cell is a placeholder.
+
+    A dash or `n/a` in a title column is a spacer in someone's table, not a piece
+    of work, and counting it inflates the item total the dashboard reports.
+    """
     without_reference = TRAILING_REFERENCE_PATTERN.sub("", text)
-    return EMPHASIS_PATTERN.sub("", without_reference).strip()
+    stripped = EMPHASIS_PATTERN.sub("", without_reference).strip()
+    return "" if stripped.lower() in PLAN_PLACEHOLDER_TITLES else stripped
 
 
 def _checkbox_item(*, line: str, doc: Doc, number: int, cursor: _Cursor) -> WorkItem | None:
@@ -64,11 +72,27 @@ def _checkbox_item(*, line: str, doc: Doc, number: int, cursor: _Cursor) -> Work
     )
 
 
+def _is_struck_through(*, text: str) -> bool:
+    stripped = text.strip()
+    return (
+        stripped.startswith(PLAN_RESOLVED_QUESTION_MARK)
+        and stripped.endswith(PLAN_RESOLVED_QUESTION_MARK)
+        and len(stripped) > 2 * len(PLAN_RESOLVED_QUESTION_MARK)
+    )
+
+
 def _table_item(*, line: str, doc: Doc, number: int, cursor: _Cursor) -> WorkItem | None:
+    """One work item from a table row, or None when the row is not work.
+
+    A struck-through title marks a row that was closed or superseded, so it is
+    neither remaining work nor something that got done.
+    """
     if cursor.headers is None or cursor.status_at is None:
         return None
     cells = cells_in(line=line)
     if len(cells) <= cursor.status_at:
+        return None
+    if any(_is_struck_through(text=cell) for cell in cells[: cursor.status_at]):
         return None
     title_at = title_column(headers=cursor.headers, status_at=cursor.status_at)
     evidence_at = evidence_column(headers=cursor.headers)
@@ -144,7 +168,9 @@ def plan_in(*, doc: Doc) -> PlanState:
         if cursor.is_in_questions:
             bullet = BULLET_PATTERN.match(line)
             if bullet is not None:
-                questions.append(_clean_title(text=bullet.group(1)))
+                question = _clean_title(text=bullet.group(1))
+                if question:
+                    questions.append(question)
 
     return PlanState(
         project_slug=doc.project_slug,

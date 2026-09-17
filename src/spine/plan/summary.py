@@ -16,6 +16,7 @@ from .model import PlanState
 
 NO_PLAN_HEADLINE = "No plan documents yet"
 NO_STAGE_TEXT = "No milestone named yet"
+ALL_STAGES_DONE_TEXT = "All milestones complete"
 ELLIPSIS = "…"
 
 TREND_MOVING = "moving"
@@ -77,9 +78,10 @@ def trend_from(*, history: tuple[dict[str, object], ...]) -> str:
 
 
 def _stage_text(*, state: PlanState) -> str:
+    """The stage line, distinguishing "no milestones" from "all of them done"."""
     current = state.current_milestone
     if current is None:
-        return NO_STAGE_TEXT
+        return ALL_STAGES_DONE_TEXT if state.milestones else NO_STAGE_TEXT
     position = f"{current.ordinal + 1} of {len(state.milestones)}"
     target = f", target {current.target}" if current.target else ""
     return f"{current.title} ({position}{target})"

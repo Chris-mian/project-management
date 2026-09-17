@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from ..constants import PLAN_EVIDENCE_COLUMN_NAMES, PLAN_STATUS_COLUMN_NAMES
+from ..constants import (
+    PLAN_EVIDENCE_COLUMN_NAMES,
+    PLAN_REFERENCE_COLUMN_NAMES,
+    PLAN_STATUS_COLUMN_NAMES,
+)
 from .status import normalise
 
 ROW_PREFIX = "|"
@@ -41,15 +45,21 @@ def evidence_column(*, headers: tuple[str, ...]) -> int | None:
     return _index_of(headers=headers, names=PLAN_EVIDENCE_COLUMN_NAMES)
 
 
-def title_column(*, headers: tuple[str, ...], status_at: int) -> int:
-    """The first column that is neither an index nor the status.
+def _describes_work(*, header: str) -> bool:
+    cleaned = normalise(text=header)
+    return len(cleaned) > 1 and cleaned not in PLAN_REFERENCE_COLUMN_NAMES
 
-    Tables here open with a narrow `#` column, so the widest earlier header is a
-    better title than "1".
+
+def title_column(*, headers: tuple[str, ...], status_at: int) -> int:
+    """The first column that names the work, not an index, reference, or status.
+
+    A `PR` or `id` column holds a pointer, so in a `PR | what | state` ledger the
+    title belongs to `what`; falling back to a reference column only when the
+    table offers nothing more descriptive.
     """
-    candidates = [
-        position
-        for position in range(len(headers))
-        if position != status_at and len(normalise(text=headers[position])) > 1
-    ]
-    return candidates[0] if candidates else 0
+    positions = [position for position in range(len(headers)) if position != status_at]
+    described = [position for position in positions if _describes_work(header=headers[position])]
+    if described:
+        return described[0]
+    named = [position for position in positions if len(normalise(text=headers[position])) > 1]
+    return named[0] if named else 0
