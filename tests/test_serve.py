@@ -379,3 +379,24 @@ def test_the_page_carries_the_day_view() -> None:
     assert 'id="todos-card"' in page
     assert 'id="days"' in page
     assert 'id="todoform"' in page
+
+
+def test_no_loader_empties_its_container_before_fetching() -> None:
+    """Emptying then refilling across an await collapses the page and scrolls to top."""
+    assert "textContent=''" not in render_page()
+
+
+def test_content_is_swapped_in_one_operation() -> None:
+    page = render_page()
+    assert "replaceChildren" in page
+    assert "function swapIn(" in page
+
+
+def test_actions_hold_the_scroll_position() -> None:
+    """Accepting a proposal or ticking a todo must not bounce the reader up the page."""
+    page = render_page()
+    assert "async function keepingScroll(" in page
+    assert "window.scrollTo(0,before)" in page
+    for handler in ("decide", "steer", "addTodo"):
+        assert handler in page
+    assert page.count("keepingScroll(") >= 6

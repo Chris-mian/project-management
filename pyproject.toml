@@ -1,6 +1,6 @@
 [project]
 name = "spine"
-version = "0.1.0"
+version = "0.2.0"
 description = "Carries project context across agent sessions so the goal, the plan, and the standing rules arrive on their own."
 readme = "README.md"
 requires-python = ">=3.12"

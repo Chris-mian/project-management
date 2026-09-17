@@ -79,11 +79,22 @@ quit. The badge shows a dot instead of a number when the server is not answering
 name absolute paths and are worth editing before use.
 
 The launchd agent runs the *installed* `spine`, which `uv tool install` snapshots rather than
-symlinks — so after changing this repo, reinstall before the service picks the change up:
+symlinks. Install it editable so the service always runs what is in the checkout and there is no
+deploy step to forget:
 
 ```sh
-uv tool install --force --with anthropic .
+uv tool install --editable --force --with anthropic .
 launchctl kickstart -k gui/$(id -u)/com.chrisliu.spine-serve
+```
+
+**If you install non-editable, bump the version when you change anything.** `uv tool install
+--force` reuses a cached wheel when the version string is unchanged, so it reports success, exits
+0, and leaves the old code in place — the service then serves a stale page with no error anywhere.
+Check what actually landed rather than trusting the installer:
+
+```sh
+grep -c <a-symbol-you-just-added> \
+  ~/.local/share/uv/tools/spine/lib/python*/site-packages/spine/serve/page.py
 ```
 
 ### Where a task sits in the plan

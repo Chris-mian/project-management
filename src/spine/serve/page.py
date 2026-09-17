@@ -158,6 +158,23 @@ _SCRIPT = """
 const el=(t,c,x)=>{const n=document.createElement(t);if(c)n.className=c;
   if(x!==undefined)n.textContent=x;return n};
 
+// Swap a container's contents in one operation. Emptying it first and filling it
+// after an await collapses the page to zero height, which pins the scroll to the
+// top and drops the reader back up the page after every click.
+function swapIn(host,nodes){
+  const holder=document.createDocumentFragment();
+  (Array.isArray(nodes)?nodes:[nodes]).filter(Boolean).forEach(n=>holder.append(n));
+  host.replaceChildren(holder);
+}
+
+// Re-rendering still changes heights, so hold the scroll offset across a reload.
+async function keepingScroll(reload){
+  const before=window.scrollY;
+  await reload();
+  if(window.scrollY===before)return;
+  requestAnimationFrame(()=>window.scrollTo(0,before));
+}
+
 function metric(k,v){const m=el('div','metric');m.append(el('span','v',String(v)),
   el('span','k',k));return m}
 
@@ -242,9 +259,10 @@ function todoRow(t){
   const box=document.createElement('input');
   box.type='checkbox';box.className='tbox';box.checked=!!t.completed_at;
   box.setAttribute('aria-label',(t.completed_at?'Reopen ':'Complete ')+t.title);
-  box.addEventListener('change',()=>
-    postForm('/api/todo/state',{id:t.todo_id,action:t.completed_at?'reopen':'done'})
-      .then(()=>loadTodos()).catch(e=>alert(e.message)));
+  box.addEventListener('change',()=>keepingScroll(async()=>{
+    await postForm('/api/todo/state',{id:t.todo_id,action:t.completed_at?'reopen':'done'});
+    await loadTodos();
+  }).catch(e=>alert(e.message)));
   row.append(box,el('span','ttitle',t.title));
   if(t.project_slug)row.append(el('span','tproj',t.project_slug));
   const move=document.createElement('button');
@@ -253,9 +271,10 @@ function todoRow(t){
   move.addEventListener('click',()=>{
     const when=prompt('Move "'+t.title+'" to (date, today, tomorrow, fri, none):',t.due||'');
     if(when===null)return;
-    postForm('/api/todo/defer',{id:t.todo_id,due:when}).then(r=>r.json()).then(j=>{
+    keepingScroll(async()=>{
+      const j=await postForm('/api/todo/defer',{id:t.todo_id,due:when}).then(r=>r.json());
       if(j.error){alert(j.error);return}
-      loadTodos();
+      await loadTodos();
     }).catch(e=>alert(e.message));
   });
   row.append(move);
@@ -281,16 +300,15 @@ function shouldShowGroup(g){
 async function loadTodos(){
   const host=document.getElementById('days');
   const totals=document.getElementById('daytotals');
-  host.textContent='';totals.textContent='';
   try{
     const r=await fetch('/api/todos');const j=await r.json();
-    if(j.error){host.append(el('p','err',j.error));return}
-    (j.groups||[]).filter(shouldShowGroup).forEach(g=>host.append(dayGroup(g,j.today)));
+    if(j.error){swapIn(host,el('p','err',j.error));return}
+    swapIn(host,(j.groups||[]).filter(shouldShowGroup).map(g=>dayGroup(g,j.today)));
     const late=el('span','late',j.overdue_count+' overdue');
-    totals.append(late,document.createTextNode('  ·  '+j.due_today_count+' due today'));
+    swapIn(totals,[late,el('span',null,'  ·  '+j.due_today_count+' due today')]);
     todoAttention=j.attention_count||0;
     updateTitle();
-  }catch(e){host.append(el('p','err','Could not reach the server: '+e.message))}
+  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
 }
 
 async function addTodo(ev){
@@ -304,7 +322,8 @@ async function addTodo(ev){
     const j=await r.json();
     if(j.error){alert(j.error);return}
     title.value='';due.value='';
-    loadTodos();
+    await keepingScroll(()=>loadTodos());
+    title.focus();
   }catch(e){alert('Could not add: '+e.message)}
 }
 
@@ -315,31 +334,31 @@ function pickRow(d,isCut){
   return li;
 }
 
-function addProjectOption(select,slug){
+function projectOption(slug){
   const option=document.createElement('option');
-  option.value=slug;option.textContent=slug;select.append(option);
+  option.value=slug;option.textContent=slug;return option;
 }
 
 async function loadProjects(){
   const host=document.getElementById('projects');
-  host.textContent='';
   try{
     const [r,t]=await Promise.all([fetch('/api/projects'),
                                    fetch('/api/todos').then(x=>x.json()).catch(()=>({}))]);
     const j=await r.json();
-    if(j.error){host.append(el('p','err',j.error));return}
-    if(!j.projects.length){host.append(el('p','err',
+    if(j.error){swapIn(host,el('p','err',j.error));return}
+    if(!j.projects.length){swapIn(host,el('p','err',
       'No projects registered. Run: spine registry add <slug> --docs-dir <path>'));return}
     const counts=t.project_counts||{};
-    const sel=document.getElementById('project');sel.textContent='';
-    const todoSel=document.getElementById('todo-project');todoSel.textContent='';
-    addProjectOption(todoSel,'');
-    j.projects.forEach(p=>{
-      host.append(projectCard(p,counts[p.slug]||0));
-      addProjectOption(sel,p.slug);
-      addProjectOption(todoSel,p.slug);
-    });
-  }catch(e){host.append(el('p','err','Could not reach the server: '+e.message))}
+    const sel=document.getElementById('project');
+    const todoSel=document.getElementById('todo-project');
+    const keptProject=sel.value,keptTodoProject=todoSel.value;
+    const slugs=j.projects.map(p=>p.slug);
+    swapIn(sel,slugs.map(projectOption));
+    swapIn(todoSel,[projectOption(''),...slugs.map(projectOption)]);
+    swapIn(host,j.projects.map(p=>projectCard(p,counts[p.slug]||0)));
+    if(keptProject)sel.value=keptProject;
+    if(keptTodoProject)todoSel.value=keptTodoProject;
+  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
 }
 
 async function decide(id,accept){
@@ -347,7 +366,7 @@ async function decide(id,accept){
     const r=await fetch('/api/decide',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'id='+encodeURIComponent(id)+'&accept='+(accept?'true':'false')});
     const j=await r.json();
     if(j.error){alert(j.error);return}
-    loadProposals();loadProjects();
+    await keepingScroll(()=>Promise.all([loadProposals(),loadProjects()]));
   }catch(e){alert('Could not decide: '+e.message)}
 }
 
@@ -389,56 +408,61 @@ function setPendingCount(n){
   badge.hidden=n===0;
 }
 
+function decisionRow(d){
+  const row=el('div','drow');
+  row.append(el('span','dtitle',d.title),el('span','dproj',d.project_slug));
+  const b=document.createElement('button');b.type='button';b.className='ackbtn';
+  b.textContent='Got it';
+  b.addEventListener('click',()=>keepingScroll(async()=>{
+    await postForm('/api/ack',{id:d.entry_id});
+    await loadDecisions();
+    refreshPendingTotal();
+  }));
+  row.append(b);
+  return row;
+}
+
 async function loadDecisions(){
-  const host=document.getElementById('decisions');host.textContent='';
+  const host=document.getElementById('decisions');
   try{
     const r=await fetch('/api/decisions');const j=await r.json();
-    if(j.error){host.append(el('p','err',j.error));return}
-    if(!j.decisions.length){host.append(el('p','quiet','Nothing logged since you last looked.'));return}
-    j.decisions.forEach(d=>{
-      const row=el('div','drow');
-      row.append(el('span','dtitle',d.title),el('span','dproj',d.project_slug));
-      const b=document.createElement('button');b.type='button';b.className='ackbtn';
-      b.textContent='Got it';
-      b.addEventListener('click',async()=>{
-        await postForm('/api/ack',{id:d.entry_id});loadDecisions();refreshPendingTotal();
-      });
-      row.append(b);host.append(row);
-    });
-  }catch(e){host.append(el('p','err','Could not reach the server: '+e.message))}
+    if(j.error){swapIn(host,el('p','err',j.error));return}
+    if(!j.decisions.length){
+      swapIn(host,el('p','quiet','Nothing logged since you last looked.'));return}
+    swapIn(host,j.decisions.map(decisionRow));
+  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
 }
 
 async function loadCollisions(){
   const host=document.getElementById('collisions');
   const card=document.getElementById('collisions-card');
-  host.textContent='';
   try{
     const r=await fetch('/api/collisions');const j=await r.json();
     const rows=j.collisions||[];
     card.hidden=!rows.length;
-    rows.forEach(c=>{
+    swapIn(host,rows.map(c=>{
       const row=el('div','crow');
       row.append(el('div','cpath',c.path),
         el('div','cwho',c.left_session_id+' and '+c.right_session_id+' · '+c.project_slug));
-      host.append(row);
-    });
-  }catch(e){card.hidden=false;host.append(el('p','err',e.message))}
+      return row;
+    }));
+  }catch(e){card.hidden=false;swapIn(host,el('p','err',e.message))}
 }
 
 async function loadProposals(){
-  const host=document.getElementById('proposals');host.textContent='';
+  const host=document.getElementById('proposals');
   try{
     const r=await fetch('/api/proposals');const j=await r.json();
-    if(j.error){host.append(el('p','err',j.error));return}
+    if(j.error){swapIn(host,el('p','err',j.error));return}
     refreshPendingTotal();
     if(!j.proposals.length){
-      host.append(el('p','quiet','Nothing waiting. Proposals appear after: spine facts observe, then spine propose generate.'));
+      swapIn(host,el('p','quiet','Nothing waiting. Proposals appear after: spine facts observe, then spine propose generate.'));
       return;
     }
-    j.proposals.forEach(p=>host.append(proposalCard(p)));
+    swapIn(host,j.proposals.map(proposalCard));
   }catch(e){
     setPendingCount(0);
-    host.append(el('p','err','Could not reach the server: '+e.message));
+    swapIn(host,el('p','err','Could not reach the server: '+e.message));
   }
 }
 
@@ -453,7 +477,7 @@ async function steer(id,action){
     const r=await postForm('/api/steer',{session:id,action:action});
     const j=await r.json();
     if(j.error){alert(j.error);return}
-    loadSessions();
+    await keepingScroll(()=>loadSessions());
   }catch(e){alert('Could not steer: '+e.message)}
 }
 
@@ -469,8 +493,10 @@ function sessionRow(s){
         if(action==='redirect'){
           const body=prompt('Redirect '+s.session_id+' to:');
           if(!body)return;
-          postForm('/api/steer',{session:s.session_id,action:'redirect',body:body})
-            .then(()=>loadSessions()).catch(e=>alert(e.message));
+          keepingScroll(async()=>{
+            await postForm('/api/steer',{session:s.session_id,action:'redirect',body:body});
+            await loadSessions();
+          }).catch(e=>alert(e.message));
           return;
         }
         steer(s.session_id,action);
@@ -482,35 +508,34 @@ function sessionRow(s){
 }
 
 async function loadSessions(){
-  const host=document.getElementById('sessions');host.textContent='';
+  const host=document.getElementById('sessions');
   try{
     const r=await fetch('/api/sessions');const j=await r.json();
-    if(j.error){host.append(el('p','err',j.error));return}
+    if(j.error){swapIn(host,el('p','err',j.error));return}
     if(!j.sessions.length){
-      host.append(el('p','quiet','No sessions have reported. A session declares itself with: spine live declare --intent "..."'));
+      swapIn(host,el('p','quiet','No sessions have reported. A session declares itself with: spine live declare --intent "..."'));
       return;
     }
-    j.sessions.forEach(s=>host.append(sessionRow(s)));
-  }catch(e){host.append(el('p','err','Could not reach the server: '+e.message))}
+    swapIn(host,j.sessions.map(sessionRow));
+  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
 }
 
 async function runPick(ev){
   ev.preventDefault();
-  const out=document.getElementById('pickout');out.textContent='';
+  const out=document.getElementById('pickout');
   const slug=document.getElementById('project').value;
   const task=document.getElementById('task').value;
   try{
     const r=await fetch('/api/pick?project='+encodeURIComponent(slug)+
       '&task='+encodeURIComponent(task));
     const j=await r.json();
-    if(j.error){out.append(el('p','err',j.error));return}
-    out.append(el('p','reason',j.chosen.length+' selected · '+j.total_lines+
-      ' lines · '+j.reason));
+    if(j.error){swapIn(out,el('p','err',j.error));return}
     const ul=el('ul','picklist');
     j.chosen.forEach(d=>ul.append(pickRow(d,false)));
     j.dropped.forEach(d=>ul.append(pickRow(d,true)));
-    out.append(ul);
-  }catch(e){out.append(el('p','err','Selection failed: '+e.message))}
+    swapIn(out,[el('p','reason',j.chosen.length+' selected · '+j.total_lines+
+      ' lines · '+j.reason),ul]);
+  }catch(e){swapIn(out,el('p','err','Selection failed: '+e.message))}
 }
 
 document.getElementById('pickform').addEventListener('submit',runPick);
