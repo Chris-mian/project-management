@@ -345,3 +345,71 @@ class TestRowCap:
             for todo in store.completed_on(day=local_day_of(timestamp=stored.completed_at))
         ]
         assert "done last" in titles
+
+
+class TestPriority:
+    def test_a_new_todo_defaults_to_p2(self, store: TodoStore) -> None:
+        assert store.add(title="x", due=None).priority == "P2"
+
+    def test_priority_round_trips_through_the_store(self, store: TodoStore) -> None:
+        added = store.add(title="x", due=None, priority="P0")
+        assert store.get(todo_id=added.todo_id).priority == "P0"
+
+    def test_prioritize_changes_one_todo(self, store: TodoStore) -> None:
+        added = store.add(title="x", due=None)
+        assert store.prioritize(todo_id=added.todo_id, priority="P1")
+        assert store.get(todo_id=added.todo_id).priority == "P1"
+
+    def test_prioritize_rejects_an_unknown_todo(self, store: TodoStore) -> None:
+        assert not store.prioritize(todo_id="404", priority="P1")
+
+    def test_a_store_from_before_priorities_is_upgraded_in_place(self, tmp_path: Path) -> None:
+        import sqlite3
+
+        legacy = tmp_path / "legacy.sqlite3"
+        with sqlite3.connect(legacy) as connection:
+            connection.execute(
+                "CREATE TABLE todos (todo_id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,"
+                " due TEXT, project_slug TEXT, created_at TEXT NOT NULL, completed_at TEXT,"
+                " dropped_at TEXT)"
+            )
+            connection.execute(
+                "INSERT INTO todos (title, created_at) VALUES ('old', '2026-09-01T00:00:00Z')"
+            )
+        upgraded = TodoStore(db_path=legacy)
+        (old,) = upgraded.open_todos()
+        assert old.priority == "P2"
+        assert upgraded.prioritize(todo_id=old.todo_id, priority="P0")
+
+    @pytest.mark.parametrize(
+        ("typed", "expected"), [("p0", "P0"), ("1", "P1"), ("", "P2"), (" P3 ", "P3")]
+    )
+    def test_parse_priority_reads_what_a_human_types(self, typed: str, expected: str) -> None:
+        from spine.todo.model import parse_priority
+
+        assert parse_priority(text=typed) == expected
+
+    def test_parse_priority_rejects_anything_else(self) -> None:
+        from spine.todo.model import UnknownPriorityError, parse_priority
+
+        with pytest.raises(UnknownPriorityError):
+            parse_priority(text="urgent")
+
+    def test_the_dashboard_payload_lists_open_todos_with_priority(self) -> None:
+        todo_add_payload(title="ship it", due="", project_slug="", priority="P0")
+        payload = todos_payload()
+        assert payload["priorities"] == ["P0", "P1", "P2", "P3"]
+        assert [(t["title"], t["priority"]) for t in payload["open_todos"]] == [("ship it", "P0")]
+
+    def test_adding_with_a_bad_priority_is_an_error(self) -> None:
+        payload = todo_add_payload(title="x", due="", project_slug="", priority="P9")
+        assert ERROR_FIELD in payload
+
+    def test_the_priority_payload_changes_a_todo(self) -> None:
+        from spine.serve.api import todo_priority_payload
+
+        added = todo_add_payload(title="x", due="", project_slug="")
+        todo_id = added["todo"]["todo_id"]
+        assert todo_priority_payload(todo_id=todo_id, priority="P1")[OK_FIELD] is True
+        assert todos_payload()["open_todos"][0]["priority"] == "P1"
+        assert ERROR_FIELD in todo_priority_payload(todo_id="404", priority="P1")

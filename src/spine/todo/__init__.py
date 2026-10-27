@@ -8,7 +8,7 @@ import sys
 from ..cli import EXIT_OK
 from ..constants import TODO_MAX_TITLE_CHARS
 from .dates import UnparseableDueDateError, parse_due
-from .model import Todo, TodoBucket
+from .model import Todo, TodoBucket, UnknownPriorityError, parse_priority
 from .store import TodoStore, todos_db_path
 from .view import DayGroup, DayView, build_day_view, open_counts_by_project
 
@@ -18,10 +18,12 @@ __all__ = [
     "Todo",
     "TodoBucket",
     "TodoStore",
+    "UnknownPriorityError",
     "UnparseableDueDateError",
     "build_day_view",
     "open_counts_by_project",
     "parse_due",
+    "parse_priority",
     "register_subcommand",
     "todos_db_path",
 ]
@@ -29,6 +31,7 @@ __all__ = [
 EXIT_UNKNOWN_TODO = 4
 EXIT_BAD_DUE_DATE = 5
 EXIT_EMPTY_TITLE = 6
+EXIT_BAD_PRIORITY = 7
 FIELD_SEPARATOR = "\t"
 NO_DUE_DATE_PLACEHOLDER = "—"
 
@@ -43,8 +46,15 @@ def _handle_add(args: argparse.Namespace) -> int:
     except UnparseableDueDateError as bad:
         print(str(bad), file=sys.stderr)
         return EXIT_BAD_DUE_DATE
-    added = TodoStore().add(title=title, due=due, project_slug=args.project)
-    print(f"{added.todo_id}\t{added.due or NO_DUE_DATE_PLACEHOLDER}\t{added.title}")
+    try:
+        priority = parse_priority(text=args.priority)
+    except UnknownPriorityError as bad:
+        print(str(bad), file=sys.stderr)
+        return EXIT_BAD_PRIORITY
+    added = TodoStore().add(title=title, due=due, project_slug=args.project, priority=priority)
+    print(
+        f"{added.todo_id}\t{added.priority}\t{added.due or NO_DUE_DATE_PLACEHOLDER}\t{added.title}"
+    )
     return EXIT_OK
 
 
@@ -55,7 +65,10 @@ def _print_group(*, group: DayGroup) -> None:
     for todo in group.todos:
         marker = "x" if todo.is_done else " "
         project = f" [{todo.project_slug}]" if todo.project_slug else ""
-        print(f"  [{marker}] {todo.todo_id}{FIELD_SEPARATOR}{todo.title}{project}")
+        print(
+            f"  [{marker}] {todo.todo_id}{FIELD_SEPARATOR}{todo.priority}{FIELD_SEPARATOR}"
+            f"{todo.title}{project}"
+        )
 
 
 def _handle_day(args: argparse.Namespace) -> int:
@@ -72,6 +85,7 @@ def _handle_list(args: argparse.Namespace) -> int:
             FIELD_SEPARATOR.join(
                 (
                     todo.todo_id,
+                    todo.priority,
                     todo.due or NO_DUE_DATE_PLACEHOLDER,
                     todo.project_slug or NO_DUE_DATE_PLACEHOLDER,
                     todo.title,
@@ -111,11 +125,22 @@ def _handle_defer(args: argparse.Namespace) -> int:
     return _report(changed=changed, todo_id=args.id, verb=f"moved to {due or 'no date'}")
 
 
+def _handle_priority(args: argparse.Namespace) -> int:
+    try:
+        priority = parse_priority(text=args.level)
+    except UnknownPriorityError as bad:
+        print(str(bad), file=sys.stderr)
+        return EXIT_BAD_PRIORITY
+    changed = TodoStore().prioritize(todo_id=args.id, priority=priority)
+    return _report(changed=changed, todo_id=args.id, verb=f"set {priority} on")
+
+
 def _register_add(verbs: argparse._SubParsersAction) -> None:
     adder = verbs.add_parser("add", help="Capture a todo, optionally due on a day.")
     adder.add_argument("title", nargs="+")
     adder.add_argument("--due", default=None, help="ISO date, M/D, today, tomorrow, or a weekday.")
     adder.add_argument("--project", default=None, help="Registered project slug.")
+    adder.add_argument("--priority", default=None, help="P0 (most urgent) to P3; default P2.")
     adder.set_defaults(handler=_handle_add)
 
 
@@ -143,6 +168,11 @@ def _register_writes(verbs: argparse._SubParsersAction) -> None:
     deferrer.add_argument("--id", required=True)
     deferrer.add_argument("--due", required=True)
     deferrer.set_defaults(handler=_handle_defer)
+
+    prioritizer = verbs.add_parser("priority", help="Set a todo's priority, P0 to P3.")
+    prioritizer.add_argument("--id", required=True)
+    prioritizer.add_argument("--level", required=True)
+    prioritizer.set_defaults(handler=_handle_priority)
 
 
 def register_subcommand(subparsers: argparse._SubParsersAction) -> None:

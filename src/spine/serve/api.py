@@ -13,6 +13,8 @@ COLLISIONS_FIELD = "collisions"
 DECISIONS_FIELD = "decisions"
 GROUPS_FIELD = "groups"
 PROJECT_COUNTS_FIELD = "project_counts"
+OPEN_TODOS_FIELD = "open_todos"
+PRIORITIES_FIELD = "priorities"
 OK_FIELD = "ok"
 HEALTH_UNAVAILABLE = "health analysis is unavailable"
 EMPTY_TASK_MESSAGE = "describe a task to see what spine would load"
@@ -150,32 +152,68 @@ def todos_payload() -> dict[str, object]:
     except ImportError as cause:
         return {GROUPS_FIELD: [], ERROR_FIELD: f"{TODOS_UNAVAILABLE}: {cause}"}
     try:
+        from ..constants import TODO_PRIORITIES
+        from ..todo import TodoStore
+
         view = build_day_view()
         counts = open_counts_by_project()
+        open_todos = TodoStore().open_todos()
     except Exception as cause:
         return {GROUPS_FIELD: [], ERROR_FIELD: f"{TODOS_UNAVAILABLE}: {cause}"}
-    return {**view.as_dict(), PROJECT_COUNTS_FIELD: counts}
+    return {
+        **view.as_dict(),
+        PROJECT_COUNTS_FIELD: counts,
+        OPEN_TODOS_FIELD: [todo.as_dict() for todo in open_todos],
+        PRIORITIES_FIELD: list(TODO_PRIORITIES),
+    }
 
 
-def todo_add_payload(*, title: str, due: str, project_slug: str) -> dict[str, object]:
+def todo_add_payload(
+    *, title: str, due: str, project_slug: str, priority: str = ""
+) -> dict[str, object]:
     """Capture a todo from the dashboard, reading the due date a human typed."""
     try:
         from ..constants import TODO_MAX_TITLE_CHARS
-        from ..todo import TodoStore, UnparseableDueDateError, parse_due
+        from ..todo import (
+            TodoStore,
+            UnknownPriorityError,
+            UnparseableDueDateError,
+            parse_due,
+            parse_priority,
+        )
     except ImportError as cause:
         return {ERROR_FIELD: f"{TODOS_UNAVAILABLE}: {cause}"}
     if not title.strip():
         return {ERROR_FIELD: EMPTY_TITLE_MESSAGE}
     try:
         due_date = parse_due(text=due) if due.strip() else None
-    except UnparseableDueDateError as bad:
+        level = parse_priority(text=priority)
+    except (UnparseableDueDateError, UnknownPriorityError) as bad:
         return {ERROR_FIELD: str(bad)}
     added = TodoStore().add(
         title=title.strip()[:TODO_MAX_TITLE_CHARS],
         due=due_date,
         project_slug=project_slug.strip() or None,
+        priority=level,
     )
     return {OK_FIELD: True, "todo": added.as_dict()}
+
+
+def todo_priority_payload(*, todo_id: str, priority: str) -> dict[str, object]:
+    """Change one todo's priority."""
+    try:
+        from ..todo import TodoStore, UnknownPriorityError, parse_priority
+    except ImportError as cause:
+        return {ERROR_FIELD: f"{TODOS_UNAVAILABLE}: {cause}"}
+    if not todo_id.strip():
+        return {ERROR_FIELD: "name a todo"}
+    try:
+        level = parse_priority(text=priority)
+    except UnknownPriorityError as bad:
+        return {ERROR_FIELD: str(bad)}
+    if not TodoStore().prioritize(todo_id=todo_id, priority=level):
+        return {ERROR_FIELD: f"no todo {todo_id!r}"}
+    return {OK_FIELD: True, "todo_id": todo_id, "priority": level}
 
 
 def todo_state_payload(*, todo_id: str, action: str) -> dict[str, object]:

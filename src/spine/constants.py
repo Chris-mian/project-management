@@ -377,3 +377,6 @@ TODO_WEEKDAY_WORDS: dict[str, int] = {
 }
 TODO_UNDATED_WORDS = frozenset({"none", "someday", "later", "-"})
 TODO_MAX_TITLE_CHARS = 200
+# Most urgent first; the dashboard's priority view renders in this order.
+TODO_PRIORITIES: tuple[str, ...] = ("P0", "P1", "P2", "P3")
+TODO_DEFAULT_PRIORITY = "P2"

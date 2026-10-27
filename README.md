@@ -51,7 +51,15 @@ spine todo add "RBAC backend" --due fri --project rbac
 spine todo day                                  # overdue, then a group per day
 spine todo done --id 3
 spine todo defer --id 4 --due 9/25
+spine todo add "Platinum launch readiness" --due 11/10 --priority P0
+spine todo priority --id 4 --level P1
 ```
+
+Every todo has a priority, `P0` (most urgent) to `P3`; it defaults to `P2`, and stores created
+before priorities existed are upgraded in place with every old row read as `P2`. The dashboard's
+Todo card arranges the same open todos four ways: **All** (one list, most urgent first),
+**By project**, **By date** (the day view below), and **By priority**. The choice is remembered
+per browser.
 
 `--due` reads an ISO date, `M/D`, `today`, `tonight`, `tomorrow`, `yesterday`, or a weekday name
 (`fri` means the next Friday, never today). `none` / `someday` / `later` / omitting it means no

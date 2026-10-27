@@ -162,6 +162,19 @@ button:hover{opacity:.9}
 .todoform input#todo-title{min-width:18rem}
 .todoform input#todo-due{flex:0 0 9rem;min-width:0}
 .todoform select#todo-project{flex:0 0 11rem}
+.todoform select#todo-priority{flex:0 0 5rem}
+.tviews{display:flex;gap:0;border-bottom:1px solid var(--rule);flex-wrap:wrap}
+.tviews button{background:transparent;color:var(--muted);border:0;border-bottom:2px solid transparent;
+  border-radius:0;padding:.35rem .8rem;font-family:var(--mono);font-size:.75rem;font-weight:500}
+.tviews button[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--accent)}
+.tpri{font-family:var(--mono);font-size:.68rem;font-weight:600;padding:.05rem .2rem;
+  border:1px solid var(--rule);border-radius:2px;background:var(--surface);color:var(--muted)}
+.tpri.P0{color:var(--problem);border-color:var(--problem)}
+.tpri.P1{color:var(--warn);border-color:var(--warn)}
+.tdue{font-family:var(--mono);font-size:.68rem;color:var(--faint);white-space:nowrap}
+.tdue.late{color:var(--problem)}
+.daygroup.is-p0 .dayname{color:var(--problem)}
+.daygroup.is-p1 .dayname{color:var(--warn)}
 .daytotals{font-family:var(--mono);font-size:.75rem;color:var(--muted)}
 .daytotals .late{color:var(--problem);font-weight:600}
 footer{border-top:1px solid var(--rule);padding-top:1.2rem;font-size:.8rem;color:var(--faint)}
@@ -307,8 +320,22 @@ function todoRow(t){
     await postForm('/api/todo/state',{id:t.todo_id,action:t.completed_at?'reopen':'done'});
     await loadTodos();
   }).catch(e=>alert(e.message)));
-  row.append(box,el('span','ttitle',t.title));
-  if(t.project_slug)row.append(el('span','tproj',t.project_slug));
+  const pri=document.createElement('select');
+  pri.className='tpri '+(t.priority||'P2');
+  pri.setAttribute('aria-label','Priority of '+t.title);
+  (todoData.priorities||PRIORITIES).forEach(p=>{const o=el('option',null,p);o.value=p;pri.append(o)});
+  pri.value=t.priority||'P2';
+  pri.addEventListener('change',()=>keepingScroll(async()=>{
+    const j=await postForm('/api/todo/priority',{id:t.todo_id,priority:pri.value}).then(r=>r.json());
+    if(j.error){alert(j.error);return}
+    await loadTodos();
+  }).catch(e=>alert(e.message)));
+  row.append(box,pri,el('span','ttitle',t.title));
+  if(todoView!=='date'&&t.due){
+    const late=!t.completed_at&&t.due<todoData.today;
+    row.append(el('span','tdue'+(late?' late':''),(late?'late · ':'')+t.due));
+  }
+  if(t.project_slug&&todoView!=='project')row.append(el('span','tproj',t.project_slug));
   const move=document.createElement('button');
   move.type='button';move.className='tmove';move.textContent='move';
   move.setAttribute('aria-label','Move '+t.title+' to another day');
@@ -327,7 +354,7 @@ function todoRow(t){
 
 function dayGroup(g,today){
   const box=el('div','daygroup'+(g.key==='overdue'?' is-overdue':'')+
-    (g.day===today?' is-today':''));
+    (g.day&&g.day===today?' is-today':'')+(g.extra?' '+g.extra:''));
   const head=el('div','dayhead');
   head.append(el('span','dayname',g.label));
   if(g.todos.length)head.append(el('span','daycount',g.todos.length+''));
@@ -341,13 +368,64 @@ function shouldShowGroup(g){
   return g.todos.length>0||g.show_when_empty;
 }
 
+// The same open todos, arranged four ways. 'date' is the server's day view as-is;
+// the other three regroup open_todos in the page, so switching costs no request.
+const PRIORITIES=['P0','P1','P2','P3'];
+const PRIORITY_NAMES={P0:'P0 · now',P1:'P1 · this week',P2:'P2 · normal',P3:'P3 · someday'};
+const TODO_VIEWS=['all','project','date','priority'];
+const NO_PROJECT='no project';
+const VIEW_KEY='spine.todoView';
+let todoData={},todoView='date';
+try{const v=localStorage.getItem(VIEW_KEY);if(TODO_VIEWS.includes(v))todoView=v}catch(e){}
+
+const priRank=t=>{const i=PRIORITIES.indexOf(t.priority);return i<0?2:i};
+function byUrgency(a,b){
+  return priRank(a)-priRank(b)||(a.due||'9999').localeCompare(b.due||'9999')||
+    Number(a.todo_id)-Number(b.todo_id);
+}
+
+function viewGroups(j){
+  const open=(j.open_todos||[]).slice().sort(byUrgency);
+  if(todoView==='date')return (j.groups||[]).filter(shouldShowGroup);
+  if(todoView==='all')return [{key:'all',label:'Everything open',todos:open,show_when_empty:true}];
+  if(todoView==='priority'){
+    return PRIORITIES.map(p=>({key:p,label:PRIORITY_NAMES[p],extra:'is-'+p.toLowerCase(),
+      todos:open.filter(t=>(t.priority||'P2')===p),show_when_empty:p==='P0'}))
+      .filter(shouldShowGroup);
+  }
+  const byProject=new Map();
+  open.forEach(t=>{const k=t.project_slug||NO_PROJECT;
+    if(!byProject.has(k))byProject.set(k,[]);byProject.get(k).push(t)});
+  return [...byProject.entries()]
+    .sort(([a,x],[b,y])=>(a===NO_PROJECT)-(b===NO_PROJECT)||byUrgency(x[0],y[0]))
+    .map(([k,todos])=>({key:k,label:k,todos,
+      extra:'is-'+(todos[0].priority||'P2').toLowerCase()}));
+}
+
+function renderTodos(){
+  const host=document.getElementById('days');
+  document.querySelectorAll('#tviews [data-view]').forEach(b=>
+    b.setAttribute('aria-selected',String(b.dataset.view===todoView)));
+  const groups=viewGroups(todoData);
+  if(!groups.length){swapIn(host,el('p','quiet','Nothing open.'));return}
+  swapIn(host,groups.map(g=>dayGroup(g,todoData.today)));
+}
+
+function setTodoView(v){
+  if(!TODO_VIEWS.includes(v))return;
+  todoView=v;
+  try{localStorage.setItem(VIEW_KEY,v)}catch(e){}
+  renderTodos();
+}
+
 async function loadTodos(){
   const host=document.getElementById('days');
   const totals=document.getElementById('daytotals');
   try{
     const r=await fetch('/api/todos');const j=await r.json();
     if(j.error){swapIn(host,el('p','err',j.error));return}
-    swapIn(host,(j.groups||[]).filter(shouldShowGroup).map(g=>dayGroup(g,j.today)));
+    todoData=j;
+    renderTodos();
     const late=el('span','late',j.overdue_count+' overdue');
     swapIn(totals,[late,el('span',null,'  ·  '+j.due_today_count+' due today')]);
     todoAttention=j.attention_count||0;
@@ -360,12 +438,13 @@ async function addTodo(ev){
   const title=document.getElementById('todo-title');
   const due=document.getElementById('todo-due');
   const project=document.getElementById('todo-project');
+  const priority=document.getElementById('todo-priority');
   try{
     const r=await postForm('/api/todo/add',
-      {title:title.value,due:due.value,project:project.value});
+      {title:title.value,due:due.value,project:project.value,priority:priority.value});
     const j=await r.json();
     if(j.error){alert(j.error);return}
-    title.value='';due.value='';
+    title.value='';due.value='';priority.value='P2';
     await keepingScroll(()=>loadTodos());
     title.focus();
   }catch(e){alert('Could not add: '+e.message)}
@@ -584,6 +663,9 @@ async function runPick(ev){
 
 document.getElementById('pickform').addEventListener('submit',runPick);
 document.getElementById('todoform').addEventListener('submit',addTodo);
+document.getElementById('tviews').addEventListener('click',ev=>{
+  const b=ev.target.closest('[data-view]');if(b)setTodoView(b.dataset.view);
+});
 loadTodos();
 loadProjects();
 loadSessions();
@@ -621,8 +703,17 @@ def render_page() -> str:
       <input id="todo-title" placeholder="what needs doing" aria-label="Todo">
       <input id="todo-due" placeholder="today / fri / 9/25" aria-label="Due">
       <select id="todo-project" aria-label="Project"></select>
+      <select id="todo-priority" aria-label="Priority">
+        <option>P0</option><option>P1</option><option selected>P2</option><option>P3</option>
+      </select>
       <button type="submit">Add</button>
     </form>
+    <div class="tviews" id="tviews" role="tablist" aria-label="Arrange todos">
+      <button type="button" role="tab" data-view="all" aria-selected="false">All</button>
+      <button type="button" role="tab" data-view="project" aria-selected="false">By project</button>
+      <button type="button" role="tab" data-view="date" aria-selected="true">By date</button>
+      <button type="button" role="tab" data-view="priority" aria-selected="false">By priority</button>
+    </div>
     <div class="days" id="days"><p class="quiet">Loading...</p></div>
     <p class="daytotals" id="daytotals"></p>
   </section>

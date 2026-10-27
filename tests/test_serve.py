@@ -372,6 +372,30 @@ def test_deferring_an_unknown_todo_is_an_error(running_server: ThreadingHTTPServ
     assert ERROR_FIELD in payload
 
 
+def test_setting_a_todo_priority_over_post_succeeds(running_server: ThreadingHTTPServer) -> None:
+    _, added = _post(
+        server=running_server, path="/api/todo/add", fields={"title": "x", "due": "", "project": ""}
+    )
+    status, payload = _post(
+        server=running_server,
+        path="/api/todo/priority",
+        fields={"id": added["todo"]["todo_id"], "priority": "P0"},
+    )
+    assert status == 200
+    assert payload["priority"] == "P0"
+
+
+def test_setting_a_todo_priority_over_get_is_refused(running_server: ThreadingHTTPServer) -> None:
+    assert _status_of_get(server=running_server, path="/api/todo/priority?id=1&priority=P0") == 405
+
+
+def test_the_page_offers_four_todo_views() -> None:
+    page = render_page()
+    for view in ("all", "project", "date", "priority"):
+        assert f'data-view="{view}"' in page
+    assert 'id="todo-priority"' in page
+
+
 def test_adding_a_todo_over_get_is_refused(running_server: ThreadingHTTPServer) -> None:
     assert _status_of_get(server=running_server, path="/api/todo/add?title=x&due=today") == 405
 

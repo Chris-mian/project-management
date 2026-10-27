@@ -5,8 +5,26 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from ..constants import TODO_UPCOMING_HORIZON_DAYS
+from ..constants import TODO_DEFAULT_PRIORITY, TODO_PRIORITIES, TODO_UPCOMING_HORIZON_DAYS
 from .dates import days_between
+
+
+class UnknownPriorityError(ValueError):
+    """A priority outside TODO_PRIORITIES."""
+
+
+def parse_priority(*, text: str | None) -> str:
+    """Read P0..P3 (or 0..3), case-insensitive; empty means the default."""
+    cleaned = (text or "").strip().upper()
+    if not cleaned:
+        return TODO_DEFAULT_PRIORITY
+    if cleaned.isdigit():
+        cleaned = f"P{cleaned}"
+    if cleaned not in TODO_PRIORITIES:
+        raise UnknownPriorityError(
+            f"priority must be one of {', '.join(TODO_PRIORITIES)}, not {text!r}"
+        )
+    return cleaned
 
 
 class TodoBucket(StrEnum):
@@ -32,6 +50,7 @@ class Todo:
     created_at: str
     completed_at: str | None = None
     dropped_at: str | None = None
+    priority: str = TODO_DEFAULT_PRIORITY
 
     @property
     def is_done(self) -> bool:
@@ -77,4 +96,5 @@ class Todo:
             "created_at": self.created_at,
             "completed_at": self.completed_at,
             "dropped_at": self.dropped_at,
+            "priority": self.priority,
         }

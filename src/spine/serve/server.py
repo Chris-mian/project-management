@@ -26,6 +26,7 @@ from .api import (
     steer_payload,
     todo_add_payload,
     todo_defer_payload,
+    todo_priority_payload,
     todo_state_payload,
     todos_payload,
 )
@@ -45,8 +46,17 @@ TODOS_PATH = "/api/todos"
 TODO_ADD_PATH = "/api/todo/add"
 TODO_STATE_PATH = "/api/todo/state"
 TODO_DEFER_PATH = "/api/todo/defer"
+TODO_PRIORITY_PATH = "/api/todo/priority"
 MUTATING_PATHS = frozenset(
-    {STEER_PATH, DECIDE_PATH, ACK_PATH, TODO_ADD_PATH, TODO_STATE_PATH, TODO_DEFER_PATH}
+    {
+        STEER_PATH,
+        DECIDE_PATH,
+        ACK_PATH,
+        TODO_ADD_PATH,
+        TODO_STATE_PATH,
+        TODO_DEFER_PATH,
+        TODO_PRIORITY_PATH,
+    }
 )
 ID_PARAM = "id"
 ACCEPT_PARAM = "accept"
@@ -58,6 +68,7 @@ PROJECT_PARAM = "project"
 TASK_PARAM = "task"
 TITLE_PARAM = "title"
 DUE_PARAM = "due"
+PRIORITY_PARAM = "priority"
 
 HTTP_OK = 200
 HTTP_NOT_FOUND = 404
@@ -187,6 +198,12 @@ def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
             title=_first(params=params, name=TITLE_PARAM),
             due=_first(params=params, name=DUE_PARAM),
             project_slug=_first(params=params, name=PROJECT_PARAM),
+            priority=_first(params=params, name=PRIORITY_PARAM),
+        )
+    if path == TODO_PRIORITY_PATH:
+        return todo_priority_payload(
+            todo_id=_first(params=params, name=ID_PARAM),
+            priority=_first(params=params, name=PRIORITY_PARAM),
         )
     if path == TODO_STATE_PATH:
         return todo_state_payload(
