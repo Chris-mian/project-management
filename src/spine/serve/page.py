@@ -97,19 +97,33 @@ button:hover{opacity:.9}
   border-left:3px solid var(--problem);margin-bottom:.4rem}
 .cpath{font-family:var(--mono);font-size:.8rem;font-weight:600}
 .cwho{font-size:.75rem;color:var(--muted)}
-.plan{background:var(--sunk);border-radius:2px;padding:.75rem .9rem;
-  display:flex;flex-direction:column;gap:.4rem}
+.plan{background:var(--sunk);border-radius:2px;padding:.9rem 1rem;
+  display:flex;flex-direction:column;gap:.5rem}
 .plan .eyebrow{margin:0}
-.pmile{font-family:var(--mono);font-size:.85rem;font-weight:600;
-  display:flex;gap:.6rem;align-items:baseline;flex-wrap:wrap}
-.ptarget{font-size:.7rem;color:var(--warn);border:1px solid var(--warn);
-  border-radius:999px;padding:.05em .5em;font-weight:500}
-.pbar{height:4px;background:var(--rule);border-radius:999px;overflow:hidden}
+.pheadline{font-size:1.05rem;font-weight:600;letter-spacing:-.01em;line-height:1.35}
+.pbar{height:6px;background:var(--rule);border-radius:999px;overflow:hidden}
 .pfill{height:100%;background:var(--ok)}
 .pcount{font-family:var(--mono);font-size:.72rem;color:var(--muted);
   font-variant-numeric:tabular-nums}
-.pblocked{font-size:.8rem;color:var(--problem)}
-.pq{font-size:.78rem;color:var(--muted)}
+.pblocked{font-size:.82rem;color:var(--problem);font-weight:500}
+.chips{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}
+.chip{font-family:var(--mono);font-size:.7rem;color:var(--muted);
+  border:1px solid var(--rule);border-radius:999px;padding:.15em .6em;white-space:nowrap}
+.chip.needs{color:var(--warn);border-color:var(--warn);background:var(--warn-soft);
+  font-weight:600}
+.decisions{display:flex;flex-direction:column;gap:.25rem;margin-top:.25rem}
+.decision{display:flex;gap:.5rem;align-items:baseline;font-size:.85rem;cursor:help}
+.dbullet{color:var(--faint);flex-shrink:0}
+.dhead{line-height:1.4}
+.dmore{font-size:.75rem;color:var(--faint);padding-left:1rem}
+.corpus{border-top:1px solid var(--rule);padding-top:.7rem}
+.corpus>summary{font-family:var(--mono);font-size:.72rem;text-transform:uppercase;
+  letter-spacing:.09em;color:var(--faint);cursor:pointer;list-style:none}
+.corpus>summary::-webkit-details-marker{display:none}
+.corpus>summary::before{content:'▸ ';color:var(--faint)}
+.corpus[open]>summary::before{content:'▾ '}
+.corpus>summary:hover{color:var(--ink)}
+.corpus>*+*{margin-top:.9rem}
 .spark{display:flex;align-items:center;gap:.6rem;color:var(--accent)}
 .spark svg{width:200px;height:28px;flex-shrink:0}
 .sparklabel{font-family:var(--mono);font-size:.7rem;color:var(--muted);
@@ -124,6 +138,32 @@ button:hover{opacity:.9}
 .prop .decide{display:flex;gap:.4rem}
 .prop .decide .yes{background:var(--ok);border-color:var(--ok);color:#fff}
 .prop .decide .no{background:var(--surface);color:var(--muted);border:1px solid var(--rule)}
+.days{display:flex;flex-direction:column;gap:.9rem}
+.daygroup{display:flex;flex-direction:column;gap:.35rem}
+.dayhead{display:flex;gap:.6rem;align-items:baseline;
+  border-bottom:1px solid var(--rule);padding-bottom:.25rem}
+.dayname{font-family:var(--mono);font-size:.82rem;font-weight:600;letter-spacing:-.01em}
+.daygroup.is-overdue .dayname{color:var(--problem)}
+.daygroup.is-today .dayname{color:var(--accent)}
+.daycount{font-family:var(--mono);font-size:.7rem;color:var(--faint);
+  font-variant-numeric:tabular-nums}
+.dayempty{font-size:.78rem;color:var(--faint);padding-left:.2rem}
+.trow{display:flex;gap:.6rem;align-items:center;padding:.4rem .5rem;
+  background:var(--sunk);border-radius:2px}
+.trow.is-done{opacity:.5}
+.trow.is-done .ttitle{text-decoration:line-through}
+.tbox{width:1rem;height:1rem;flex-shrink:0;margin:0;accent-color:var(--accent);cursor:pointer}
+.ttitle{flex:1;font-size:.875rem;min-width:10rem}
+.tproj{font-family:var(--mono);font-size:.68rem;color:var(--accent);
+  border:1px solid var(--rule);border-radius:999px;padding:.05em .5em;white-space:nowrap}
+.tmove{padding:.15rem .45rem;font-size:.68rem;font-weight:500;
+  background:transparent;color:var(--faint);border:1px solid transparent}
+.tmove:hover{color:var(--ink);border-color:var(--rule)}
+.todoform input#todo-title{min-width:18rem}
+.todoform input#todo-due{flex:0 0 9rem;min-width:0}
+.todoform select#todo-project{flex:0 0 11rem}
+.daytotals{font-family:var(--mono);font-size:.75rem;color:var(--muted)}
+.daytotals .late{color:var(--problem);font-weight:600}
 footer{border-top:1px solid var(--rule);padding-top:1.2rem;font-size:.8rem;color:var(--faint)}
 code{font-family:var(--mono);font-size:.85em;background:var(--sunk);padding:.1em .35em;border-radius:2px}
 """
@@ -131,6 +171,23 @@ code{font-family:var(--mono);font-size:.85em;background:var(--sunk);padding:.1em
 _SCRIPT = """
 const el=(t,c,x)=>{const n=document.createElement(t);if(c)n.className=c;
   if(x!==undefined)n.textContent=x;return n};
+
+// Swap a container's contents in one operation. Emptying it first and filling it
+// after an await collapses the page to zero height, which pins the scroll to the
+// top and drops the reader back up the page after every click.
+function swapIn(host,nodes){
+  const holder=document.createDocumentFragment();
+  (Array.isArray(nodes)?nodes:[nodes]).filter(Boolean).forEach(n=>holder.append(n));
+  host.replaceChildren(holder);
+}
+
+// Re-rendering still changes heights, so hold the scroll offset across a reload.
+async function keepingScroll(reload){
+  const before=window.scrollY;
+  await reload();
+  if(window.scrollY===before)return;
+  requestAnimationFrame(()=>window.scrollTo(0,before));
+}
 
 function metric(k,v){const m=el('div','metric');m.append(el('span','v',String(v)),
   el('span','k',k));return m}
@@ -164,48 +221,154 @@ function burndown(points){
   return wrap;
 }
 
-function planBlock(plan){
-  const box=el('div','plan');
-  box.append(el('p','eyebrow','where this sits'));
-  if(plan.current_milestone){
-    const m=(plan.milestones||[]).find(x=>x.title===plan.current_milestone)||{};
-    const pos=m.ordinal!==undefined?' ('+(m.ordinal+1)+' of '+plan.milestones.length+')':'';
-    const line=el('div','pmile',plan.current_milestone+pos);
-    if(m.target)line.append(el('span','ptarget','target '+m.target));
-    box.append(line);
+function decisionRows(decisions,total,capped){
+  const box=el('div','decisions');
+  box.append(el('p','eyebrow','needs a decision from you ('+total+(capped?'+':'')+')'));
+  decisions.forEach(d=>{
+    const row=el('div','decision');
+    row.append(el('span','dbullet','·'),el('span','dhead',d.headline));
+    row.title=d.detail;
+    box.append(row);
+  });
+  if(total>decisions.length){
+    box.append(el('div','dmore','+ '+(total-decisions.length)+' more'));
   }
-  if(plan.item_count){
-    const done=plan.done_count||0;
-    const bar=el('div','pbar');
-    const fill=el('div','pfill');fill.style.width=Math.round(done/plan.item_count*100)+'%';
-    bar.append(fill);
-    box.append(bar,el('div','pcount',done+' of '+plan.item_count+' tracked items done'));
-  }
-  if((plan.history||[]).length>1)box.append(burndown(plan.history));
-  (plan.blocked||[]).slice(0,2).forEach(b=>box.append(el('div','pblocked','blocked: '+b.title)));
-  (plan.open_questions||[]).slice(0,3).forEach(q=>box.append(el('div','pq','? '+q)));
   return box;
 }
 
-function projectCard(p){
-  const card=el('section','card '+p.worst_severity);
-  const head=el('div','cardhead');
-  const left=el('div');
-  left.append(el('h2',null,p.name),el('div','slug',p.slug+'  ·  '+p.docs_dir));
-  head.append(left);
-  card.append(head);
+function planBlock(plan){
+  const s=plan.summary||{};
+  const box=el('div','plan');
+  box.append(el('p','eyebrow','where this sits'));
+  box.append(el('div','pheadline',s.headline||''));
+  if(plan.item_count){
+    const bar=el('div','pbar');
+    const fill=el('div','pfill');fill.style.width=(s.percent||0)+'%';
+    bar.append(fill);
+    box.append(bar);
+  }
+  const facts=[s.progress_text,s.stage].filter(Boolean);
+  if(s.trend)facts.push(s.trend);
+  box.append(el('div','pcount',facts.join('  ·  ')));
+  (s.blocked_titles||[]).slice(0,2).forEach(t=>box.append(el('div','pblocked','Blocked: '+t)));
+  const decisions=s.decisions||[];
+  const openCount=(plan.open_questions||[]).length;
+  if(decisions.length)box.append(decisionRows(decisions,openCount,s.at_question_cap));
+  if((plan.history||[]).length>1)box.append(burndown(plan.history));
+  return box;
+}
+
+function corpusDetails(p){
+  const wrap=document.createElement('details');
+  wrap.className='corpus';
+  const head=document.createElement('summary');
+  head.textContent='Corpus health';
+  wrap.append(head);
   const m=el('div','metrics');
   m.append(metric('docs',p.doc_count),metric('entries',p.entry_count),
     metric('links',p.link_count),metric('lines',p.total_lines));
-  card.append(m);
-  if(p.plan&&(p.plan.current_milestone||p.plan.item_count))card.append(planBlock(p.plan));
+  wrap.append(m);
   const t=el('div','tallies');
   Object.entries(p.read_when_counts).forEach(([k,v])=>t.append(el('span','tally',k+' '+v)));
   Object.entries(p.kind_counts).forEach(([k,v])=>t.append(el('span','tally',k+' '+v)));
-  card.append(t);
+  wrap.append(t);
   if(p.findings.length){const ul=el('ul','findings');
-    p.findings.forEach(f=>ul.append(findingRow(f)));card.append(ul)}
+    p.findings.forEach(f=>ul.append(findingRow(f)));wrap.append(ul)}
+  return wrap;
+}
+
+function projectCard(p,todoCount){
+  const card=el('section','card '+p.worst_severity);
+  const head=el('div','cardhead');
+  const left=el('div');
+  left.append(el('h2',null,p.name),el('div','slug',p.slug));
+  head.append(left);
+  const chips=el('div','chips');
+  const s=(p.plan&&p.plan.summary)||{};
+  const needsYou=s.needs_you||0;
+  if(needsYou)chips.append(el('span','chip needs',
+    needsYou+(s.at_question_cap?'+':'')+' need you'));
+  if(todoCount)chips.append(el('span','chip',todoCount+' of my todos'));
+  head.append(chips);
+  card.append(head);
+  if(p.plan&&(p.plan.current_milestone||p.plan.item_count))card.append(planBlock(p.plan));
+  card.append(corpusDetails(p));
   return card;
+}
+
+const EMPTY_DAY_TEXT='clear';
+
+function todoRow(t){
+  const row=el('div','trow'+(t.completed_at?' is-done':''));
+  const box=document.createElement('input');
+  box.type='checkbox';box.className='tbox';box.checked=!!t.completed_at;
+  box.setAttribute('aria-label',(t.completed_at?'Reopen ':'Complete ')+t.title);
+  box.addEventListener('change',()=>keepingScroll(async()=>{
+    await postForm('/api/todo/state',{id:t.todo_id,action:t.completed_at?'reopen':'done'});
+    await loadTodos();
+  }).catch(e=>alert(e.message)));
+  row.append(box,el('span','ttitle',t.title));
+  if(t.project_slug)row.append(el('span','tproj',t.project_slug));
+  const move=document.createElement('button');
+  move.type='button';move.className='tmove';move.textContent='move';
+  move.setAttribute('aria-label','Move '+t.title+' to another day');
+  move.addEventListener('click',()=>{
+    const when=prompt('Move "'+t.title+'" to (date, today, tomorrow, fri, none):',t.due||'');
+    if(when===null)return;
+    keepingScroll(async()=>{
+      const j=await postForm('/api/todo/defer',{id:t.todo_id,due:when}).then(r=>r.json());
+      if(j.error){alert(j.error);return}
+      await loadTodos();
+    }).catch(e=>alert(e.message));
+  });
+  row.append(move);
+  return row;
+}
+
+function dayGroup(g,today){
+  const box=el('div','daygroup'+(g.key==='overdue'?' is-overdue':'')+
+    (g.day===today?' is-today':''));
+  const head=el('div','dayhead');
+  head.append(el('span','dayname',g.label));
+  if(g.todos.length)head.append(el('span','daycount',g.todos.length+''));
+  box.append(head);
+  if(!g.todos.length){box.append(el('div','dayempty',EMPTY_DAY_TEXT));return box}
+  g.todos.forEach(t=>box.append(todoRow(t)));
+  return box;
+}
+
+function shouldShowGroup(g){
+  return g.todos.length>0||g.show_when_empty;
+}
+
+async function loadTodos(){
+  const host=document.getElementById('days');
+  const totals=document.getElementById('daytotals');
+  try{
+    const r=await fetch('/api/todos');const j=await r.json();
+    if(j.error){swapIn(host,el('p','err',j.error));return}
+    swapIn(host,(j.groups||[]).filter(shouldShowGroup).map(g=>dayGroup(g,j.today)));
+    const late=el('span','late',j.overdue_count+' overdue');
+    swapIn(totals,[late,el('span',null,'  ·  '+j.due_today_count+' due today')]);
+    todoAttention=j.attention_count||0;
+    updateTitle();
+  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
+}
+
+async function addTodo(ev){
+  ev.preventDefault();
+  const title=document.getElementById('todo-title');
+  const due=document.getElementById('todo-due');
+  const project=document.getElementById('todo-project');
+  try{
+    const r=await postForm('/api/todo/add',
+      {title:title.value,due:due.value,project:project.value});
+    const j=await r.json();
+    if(j.error){alert(j.error);return}
+    title.value='';due.value='';
+    await keepingScroll(()=>loadTodos());
+    title.focus();
+  }catch(e){alert('Could not add: '+e.message)}
 }
 
 function pickRow(d,isCut){
@@ -215,20 +378,31 @@ function pickRow(d,isCut){
   return li;
 }
 
+function projectOption(slug){
+  const option=document.createElement('option');
+  option.value=slug;option.textContent=slug;return option;
+}
+
 async function loadProjects(){
   const host=document.getElementById('projects');
-  host.textContent='';
   try{
-    const r=await fetch('/api/projects');const j=await r.json();
-    if(j.error){host.append(el('p','err',j.error));return}
-    if(!j.projects.length){host.append(el('p','err',
+    const [r,t]=await Promise.all([fetch('/api/projects'),
+                                   fetch('/api/todos').then(x=>x.json()).catch(()=>({}))]);
+    const j=await r.json();
+    if(j.error){swapIn(host,el('p','err',j.error));return}
+    if(!j.projects.length){swapIn(host,el('p','err',
       'No projects registered. Run: spine registry add <slug> --docs-dir <path>'));return}
-    const sel=document.getElementById('project');sel.textContent='';
-    j.projects.forEach(p=>{
-      host.append(projectCard(p));
-      const o=document.createElement('option');o.value=p.slug;o.textContent=p.slug;sel.append(o);
-    });
-  }catch(e){host.append(el('p','err','Could not reach the server: '+e.message))}
+    const counts=t.project_counts||{};
+    const sel=document.getElementById('project');
+    const todoSel=document.getElementById('todo-project');
+    const keptProject=sel.value,keptTodoProject=todoSel.value;
+    const slugs=j.projects.map(p=>p.slug);
+    swapIn(sel,slugs.map(projectOption));
+    swapIn(todoSel,[projectOption(''),...slugs.map(projectOption)]);
+    swapIn(host,j.projects.map(p=>projectCard(p,counts[p.slug]||0)));
+    if(keptProject)sel.value=keptProject;
+    if(keptTodoProject)todoSel.value=keptTodoProject;
+  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
 }
 
 async function decide(id,accept){
@@ -236,7 +410,7 @@ async function decide(id,accept){
     const r=await fetch('/api/decide',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'id='+encodeURIComponent(id)+'&accept='+(accept?'true':'false')});
     const j=await r.json();
     if(j.error){alert(j.error);return}
-    loadProposals();loadProjects();
+    await keepingScroll(()=>Promise.all([loadProposals(),loadProjects()]));
   }catch(e){alert('Could not decide: '+e.message)}
 }
 
@@ -262,64 +436,77 @@ async function refreshPendingTotal(){
   }catch(e){}
 }
 
+let todoAttention=0,decisionsPending=0;
+
+function updateTitle(){
+  const total=todoAttention+decisionsPending;
+  document.title=total?'('+total+') spine':'spine';
+}
+
 function setPendingCount(n){
+  decisionsPending=n;
+  updateTitle();
   const badge=document.getElementById('pending');
   if(!badge)return;
   badge.textContent=n===1?'1 decision waiting on you':n+' decisions waiting on you';
   badge.hidden=n===0;
-  document.title=n?'('+n+') spine':'spine';
+}
+
+function decisionRow(d){
+  const row=el('div','drow');
+  row.append(el('span','dtitle',d.title),el('span','dproj',d.project_slug));
+  const b=document.createElement('button');b.type='button';b.className='ackbtn';
+  b.textContent='Got it';
+  b.addEventListener('click',()=>keepingScroll(async()=>{
+    await postForm('/api/ack',{id:d.entry_id});
+    await loadDecisions();
+    refreshPendingTotal();
+  }));
+  row.append(b);
+  return row;
 }
 
 async function loadDecisions(){
-  const host=document.getElementById('decisions');host.textContent='';
+  const host=document.getElementById('decisions');
   try{
     const r=await fetch('/api/decisions');const j=await r.json();
-    if(j.error){host.append(el('p','err',j.error));return}
-    if(!j.decisions.length){host.append(el('p','quiet','Nothing logged since you last looked.'));return}
-    j.decisions.forEach(d=>{
-      const row=el('div','drow');
-      row.append(el('span','dtitle',d.title),el('span','dproj',d.project_slug));
-      const b=document.createElement('button');b.type='button';b.className='ackbtn';
-      b.textContent='Got it';
-      b.addEventListener('click',async()=>{
-        await postForm('/api/ack',{id:d.entry_id});loadDecisions();refreshPendingTotal();
-      });
-      row.append(b);host.append(row);
-    });
-  }catch(e){host.append(el('p','err','Could not reach the server: '+e.message))}
+    if(j.error){swapIn(host,el('p','err',j.error));return}
+    if(!j.decisions.length){
+      swapIn(host,el('p','quiet','Nothing logged since you last looked.'));return}
+    swapIn(host,j.decisions.map(decisionRow));
+  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
 }
 
 async function loadCollisions(){
   const host=document.getElementById('collisions');
   const card=document.getElementById('collisions-card');
-  host.textContent='';
   try{
     const r=await fetch('/api/collisions');const j=await r.json();
     const rows=j.collisions||[];
     card.hidden=!rows.length;
-    rows.forEach(c=>{
+    swapIn(host,rows.map(c=>{
       const row=el('div','crow');
       row.append(el('div','cpath',c.path),
         el('div','cwho',c.left_session_id+' and '+c.right_session_id+' · '+c.project_slug));
-      host.append(row);
-    });
-  }catch(e){card.hidden=false;host.append(el('p','err',e.message))}
+      return row;
+    }));
+  }catch(e){card.hidden=false;swapIn(host,el('p','err',e.message))}
 }
 
 async function loadProposals(){
-  const host=document.getElementById('proposals');host.textContent='';
+  const host=document.getElementById('proposals');
   try{
     const r=await fetch('/api/proposals');const j=await r.json();
-    if(j.error){host.append(el('p','err',j.error));return}
+    if(j.error){swapIn(host,el('p','err',j.error));return}
     refreshPendingTotal();
     if(!j.proposals.length){
-      host.append(el('p','quiet','Nothing waiting. Proposals appear after: spine facts observe, then spine propose generate.'));
+      swapIn(host,el('p','quiet','Nothing waiting. Proposals appear after: spine facts observe, then spine propose generate.'));
       return;
     }
-    j.proposals.forEach(p=>host.append(proposalCard(p)));
+    swapIn(host,j.proposals.map(proposalCard));
   }catch(e){
     setPendingCount(0);
-    host.append(el('p','err','Could not reach the server: '+e.message));
+    swapIn(host,el('p','err','Could not reach the server: '+e.message));
   }
 }
 
@@ -334,7 +521,7 @@ async function steer(id,action){
     const r=await postForm('/api/steer',{session:id,action:action});
     const j=await r.json();
     if(j.error){alert(j.error);return}
-    loadSessions();
+    await keepingScroll(()=>loadSessions());
   }catch(e){alert('Could not steer: '+e.message)}
 }
 
@@ -350,8 +537,10 @@ function sessionRow(s){
         if(action==='redirect'){
           const body=prompt('Redirect '+s.session_id+' to:');
           if(!body)return;
-          postForm('/api/steer',{session:s.session_id,action:'redirect',body:body})
-            .then(()=>loadSessions()).catch(e=>alert(e.message));
+          keepingScroll(async()=>{
+            await postForm('/api/steer',{session:s.session_id,action:'redirect',body:body});
+            await loadSessions();
+          }).catch(e=>alert(e.message));
           return;
         }
         steer(s.session_id,action);
@@ -363,38 +552,39 @@ function sessionRow(s){
 }
 
 async function loadSessions(){
-  const host=document.getElementById('sessions');host.textContent='';
+  const host=document.getElementById('sessions');
   try{
     const r=await fetch('/api/sessions');const j=await r.json();
-    if(j.error){host.append(el('p','err',j.error));return}
+    if(j.error){swapIn(host,el('p','err',j.error));return}
     if(!j.sessions.length){
-      host.append(el('p','quiet','No sessions have reported. A session declares itself with: spine live declare --intent "..."'));
+      swapIn(host,el('p','quiet','No sessions have reported. A session declares itself with: spine live declare --intent "..."'));
       return;
     }
-    j.sessions.forEach(s=>host.append(sessionRow(s)));
-  }catch(e){host.append(el('p','err','Could not reach the server: '+e.message))}
+    swapIn(host,j.sessions.map(sessionRow));
+  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
 }
 
 async function runPick(ev){
   ev.preventDefault();
-  const out=document.getElementById('pickout');out.textContent='';
+  const out=document.getElementById('pickout');
   const slug=document.getElementById('project').value;
   const task=document.getElementById('task').value;
   try{
     const r=await fetch('/api/pick?project='+encodeURIComponent(slug)+
       '&task='+encodeURIComponent(task));
     const j=await r.json();
-    if(j.error){out.append(el('p','err',j.error));return}
-    out.append(el('p','reason',j.chosen.length+' selected · '+j.total_lines+
-      ' lines · '+j.reason));
+    if(j.error){swapIn(out,el('p','err',j.error));return}
     const ul=el('ul','picklist');
     j.chosen.forEach(d=>ul.append(pickRow(d,false)));
     j.dropped.forEach(d=>ul.append(pickRow(d,true)));
-    out.append(ul);
-  }catch(e){out.append(el('p','err','Selection failed: '+e.message))}
+    swapIn(out,[el('p','reason',j.chosen.length+' selected · '+j.total_lines+
+      ' lines · '+j.reason),ul]);
+  }catch(e){swapIn(out,el('p','err','Selection failed: '+e.message))}
 }
 
 document.getElementById('pickform').addEventListener('submit',runPick);
+document.getElementById('todoform').addEventListener('submit',addTodo);
+loadTodos();
 loadProjects();
 loadSessions();
 loadProposals();
@@ -418,9 +608,24 @@ def render_page() -> str:
   <header>
     <p class="eyebrow">project context</p>
     <h1>spine</h1>
-    <p class="sub">Corpus health per project, and what would be loaded for a task.</p>
+    <p class="sub">What is due today, where each project stands, and what spine would load.</p>
     <a id="pending" class="pending" href="#proposals-card" hidden></a>
   </header>
+
+  <section class="card" id="todos-card">
+    <div>
+      <p class="eyebrow">my days</p>
+      <h2>Todo</h2>
+    </div>
+    <form id="todoform" class="todoform">
+      <input id="todo-title" placeholder="what needs doing" aria-label="Todo">
+      <input id="todo-due" placeholder="today / fri / 9/25" aria-label="Due">
+      <select id="todo-project" aria-label="Project"></select>
+      <button type="submit">Add</button>
+    </form>
+    <div class="days" id="days"><p class="quiet">Loading...</p></div>
+    <p class="daytotals" id="daytotals"></p>
+  </section>
 
   <div id="projects"></div>
 

@@ -14,18 +14,23 @@ from .extract import (
     project_plans,
 )
 from .model import ItemStatus, Milestone, PlanState, WorkItem
+from .summary import Decision, PlanSummary, build_summary, still_open
 
 __all__ = [
+    "Decision",
     "ItemStatus",
     "Milestone",
     "PlanState",
+    "PlanSummary",
     "WorkItem",
+    "build_summary",
     "open_questions_across",
     "plan_in",
     "plan_richness",
     "primary_plan",
     "project_plans",
     "register_subcommand",
+    "still_open",
 ]
 
 EXIT_UNKNOWN_PROJECT = 4

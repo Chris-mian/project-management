@@ -7,7 +7,7 @@ import sys
 
 from ..cli import EXIT_OK
 from ..constants import DASHBOARD_HOST, DASHBOARD_PORT
-from .api import pick_payload, projects_payload
+from .api import pick_payload, projects_payload, todos_payload
 from .page import render_page
 from .server import PortInUseError, build_server, is_dashboard_at, serve_forever
 
@@ -20,6 +20,7 @@ __all__ = [
     "register_subcommand",
     "render_page",
     "serve_forever",
+    "todos_payload",
 ]
 
 
