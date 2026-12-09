@@ -17,11 +17,13 @@ intent="$(printf '%s' "$payload" | python3 -c '
 import json, re, sys
 
 LIMIT = 160
-# Turns the harness delivers as prompts. They are not what the session is doing, and they push
-# the last thing the human actually asked for off the dashboard card.
+# Turns the harness delivers as prompts, and the task ledger capture and feedback prefixes
+# (handled by spine-task-prompt.sh). None is what the session is doing, and each would push the
+# last thing the human actually asked for off the dashboard card.
 MACHINE_TURN_PATTERN = re.compile(
     r"^(<task-notification>|<local-command|<command-name|<bash-input>|Replying to this part"
-    r"|\[Request interrupted|Caveat:|This session is being continued)"
+    r"|\[Request interrupted|Caveat:|This session is being continued"
+    r"|(?i:later|track|missed|card):)"
 )
 try:
     prompt = (json.load(sys.stdin) or {}).get("prompt") or ""
@@ -34,12 +36,15 @@ print(flat[:LIMIT] + ("…" if len(flat) > LIMIT else ""))
 ' 2>/dev/null)"
 [[ -z "$intent" ]] && exit 0
 
-projects="$(spine context which --cwd "$PWD" 2>/dev/null | awk '{print $1}' | paste -sd, -)"
+# With --session, a session bound to a task with a goal resolves to that goal's project from any
+# folder, including one no project is registered for.
+projects="$(spine context which --cwd "$PWD" --session "$session_id" 2>/dev/null | awk '{print $1}' | paste -sd, -)"
 [[ -z "$projects" ]] && exit 0
 
 spine live declare --session "$session_id" --project "$projects" --intent "$intent" >/dev/null 2>&1
 
-# Task-relevant documents, chosen once per session. Silent on every later prompt.
+# Task-relevant documents: chosen once per session, or once per task when one is bound (a new
+# task picks again, naming its goal's must-read files first). Silent on every other prompt.
 payload="$(spine context task --task "$intent" --cwd "$PWD" --session "$session_id" 2>/dev/null)" || exit 0
 [[ -n "$payload" ]] && printf '%s\n' "$payload"
 exit 0

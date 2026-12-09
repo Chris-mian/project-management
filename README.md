@@ -71,6 +71,55 @@ dated work past that, **No date**, and **Done today**. Days inside the next thre
 heading even when clear — a free Friday is worth seeing. `--project` ties a todo to a registered
 project, and each project card then shows how many of your todos point at it.
 
+### Tasks
+
+A task is one thing you asked an agent to do, kept from the moment you say it until it is done.
+Each task is a markdown file in `~/dev/docs/tasks/` (`$SPINE_TASKS_DIR`), named by its id:
+`T42.md` on the Mac, `D7.md` on a machine with `SPINE_TASK_PREFIX=D`. The top of the file says
+what kind of work it is, how big, which project it serves, and where it stands: saved, card
+ready, go, working, needs you, in review, done or dropped. Below that are your words, the card,
+the result so far, what is still missing, questions for you, your corrections, and a log. Every
+change is committed to the docs repo and pushed.
+
+**Saving a task without breaking your flow.** Start any message in a session with `later:` and
+the hook saves it and takes the message out of the conversation; you see `Saved as T42 · …`.
+`missed:` does the same for a task you found was never saved. In a terminal, type `t` and the
+task:
+
+```sh
+source ~/dev/project-management/bin/t.zsh   # once, in ~/.zshrc
+t fix the flaky login test               # Saved as T42 · fix the flaky login test · on GitHub
+```
+
+It waits up to five seconds for the push and says "on GitHub" only when it landed; otherwise
+"saved on this Mac, push pending", and the hourly docs autosave carries it.
+
+**The card.** Before working a task, the session writes a short card: what it understood, what
+done means as a checklist, the plan, what it will not do, what it needs from you. `card: …` at
+any time records a correction against the session's task. Corrections feed each kind's template.
+
+**The gate.** A session cannot edit files or launch agents until its task is on record. A tiny
+task passes straight away, a small one once its card is on file, and a big one only after you
+say `go`. Saying `no card` switches the gate off for that one task. Sessions that are not an
+attended terminal are warned, not stopped. `SPINE_TASK_GATE=off` disables it.
+
+```sh
+spine task list --open        # every open task, one line each
+spine task show --id T42      # the whole file
+spine task go --id T42 --by cli
+spine task done --id T42
+```
+
+**The board.** The dashboard's task card and `spine taskboard` show every task with the ones
+waiting on you on top, then what is being worked, in review, not started, and done this week.
+The menu bar shows how many need you.
+
+**Moving the old lists in.** `spine taskimport todos` turns each open todo into a saved task,
+keeping its project as the goal and its due date and priority. `spine taskimport nightshift
+--file ~/nightshift/TASKS.md` does the same for `todo` and `blocked` lines, with the worktree
+name and the indented details. Neither changes its source, `--dry-run` shows what would happen,
+and running either again skips whatever it already moved.
+
 ### Always on
 
 `spine serve` under launchd, plus a menu-bar app that shows the count of overdue-and-due-today and

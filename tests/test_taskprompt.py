@@ -1,0 +1,419 @@
+"""The prompt hook helper (`spine taskprompt`) and `hooks/spine-task-prompt.sh`, on temp dirs."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from spine.cli import main
+from spine.task.model import Task
+from spine.task.store import SessionTasks, TaskStore
+from spine.taskprompt import read_prompt
+from spine.taskprompt import respond as respond_module
+from spine.taskprompt.respond import handle
+from spine.taskprompt.transcript import last_assistant_reply
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+HOOK_PATH = REPO_ROOT / "hooks" / "spine-task-prompt.sh"
+REAL_CARDS_DIR = Path("~/dev/docs/claude-config/cards").expanduser()
+SESSION = "sess-1"
+NO_PREFIX_BUDGET_SECONDS = 0.3
+HOOK_SUBPROCESS_TIMEOUT_SECONDS = 20
+RULE_TEXT = (
+    "Task card (applies to this turn).\n"
+    + 'Record it: `spine task start --session {session} "<title>"`.\n'
+)
+LAYOUTS_TEXT = "Reply layouts. Use the one that fits."
+CODE_TEMPLATE_TEXT = "# Card template: code change"
+GIT_CONFIG_TEXT = (
+    "[user]\n\tname = Spine Test\n\temail = spine@example.invalid\n"
+    + "[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n"
+)
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Temp spine home, tasks dir and claude-config with small card files."""
+    config_dir = tmp_path / "claude-config"
+    cards = config_dir / "cards"
+    cards.mkdir(parents=True)
+    (cards / "_rule.md").write_text(RULE_TEXT)
+    (cards / "_layouts.md").write_text(LAYOUTS_TEXT + "\n")
+    (cards / "code.md").write_text(CODE_TEMPLATE_TEXT + "\n")
+    monkeypatch.setenv("SPINE_HOME", str(tmp_path / "spine-home"))
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path / "tasks"))
+    monkeypatch.setenv("SPINE_CLAUDE_CONFIG_DIR", str(config_dir))
+    for name in (
+        "SPINE_TASK_PREFIX",
+        "SPINE_SESSION_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_SESSION_ID",
+        "SPINE_DISABLED",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    return config_dir
+
+
+def stored(task_id: str) -> Task:
+    found = TaskStore().get(task_id=task_id)
+    assert found is not None
+    return found
+
+
+def git(*arguments: str, cwd: Path) -> None:
+    subprocess.run(["git", *arguments], cwd=cwd, check=True, capture_output=True)
+
+
+def payload(prompt: str, **extra: str) -> dict[str, object]:
+    return {"session_id": SESSION, "prompt": prompt, "hook_event_name": "UserPromptSubmit", **extra}
+
+
+def write_transcript(path: Path, *, reply: str) -> Path:
+    """A transcript ending in: user prompt, tool call, tool result, thinking, reply text."""
+    entries = [
+        {"type": "user", "message": {"role": "user", "content": "do the thing"}},
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "Looking."}]},
+        },
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Read"}]},
+        },
+        {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result"}]}},
+        {"type": "attachment"},
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "hm"}]},
+        },
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]},
+        },
+        {"type": "system"},
+    ]
+    path.write_text("\n".join(json.dumps(entry) for entry in entries) + "\n")
+    return path
+
+
+def big_card_ready_task(*, kind: str = "code") -> str:
+    """A big task bound to SESSION with its card on file, so its step is card_ready."""
+    task = TaskStore().add(title="Big change", request="Big change", source="t")
+    assert main(["task", "start", "--session", SESSION, "--id", task.task_id, "--size", "big"]) == 0
+    card = Path(os.environ["SPINE_TASKS_DIR"]).parent / "card.md"
+    card.write_text("Understood: x\n")
+    assert main(["task", "card", "--id", task.task_id, "--file", str(card), "--kind", kind]) == 0
+    assert stored(task.task_id).step == "card_ready"
+    return task.task_id
+
+
+# ---- reading the prompt --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("prompt", "source", "text"),
+    [
+        ("later: check the writer", "later", "check the writer"),
+        ("  TRACK:  stalls on suno_main ", "later", "stalls on suno_main"),
+        ("missed: the cron alert", "missed", "the cron alert"),
+    ],
+)
+def test_capture_prefixes(prompt: str, source: str, text: str) -> None:
+    reading = read_prompt(prompt=prompt)
+    assert (reading.capture_source, reading.capture_text) == (source, text)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "is_go"),
+    [
+        ("go", True),
+        ("Go ahead", True),
+        ("yes go, and keep it small", True),
+        ("approved.", True),
+        ("going home", False),
+        ("goal is unclear", False),
+        ("let's go", False),
+    ],
+)
+def test_go_phrases(prompt: str, is_go: bool) -> None:
+    assert read_prompt(prompt=prompt).is_go is is_go
+
+
+def test_question_mark_alone_versus_in_a_sentence() -> None:
+    assert read_prompt(prompt=" ? ").asks_rewrite
+    assert not read_prompt(prompt="why? because").asks_rewrite
+    confused = read_prompt(prompt="Sorry, what do you mean by A4?")
+    assert (confused.asks_rewrite, confused.confusion_phrase) == (False, "what do you mean")
+    assert read_prompt(prompt="ok, no card for this one").waives
+    assert read_prompt(prompt="card: plan misses the rollout").feedback_text == (
+        "plan misses the rollout"
+    )
+
+
+# ---- captures ------------------------------------------------------------------------------
+
+
+def test_later_saves_a_task_and_stops_the_prompt() -> None:
+    rendered = handle(payload=payload("later: Writer stalls on suno_main\nmore detail")).render()
+    decision = json.loads(rendered)
+    assert decision == {
+        "decision": "block",
+        "reason": "Saved as T1 · Writer stalls on suno_main · saved on this Mac, push pending",
+        "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True},
+    }
+    task = stored("T1")
+    assert (task.source, task.title) == ("later", "Writer stalls on suno_main")
+    assert task.request == "Writer stalls on suno_main\nmore detail"
+
+
+def test_missed_saves_with_source_missed() -> None:
+    handle(payload=payload("missed: the cron alert"))
+    assert stored("T1").source == "missed"
+
+
+def test_capture_says_on_github_when_the_push_lands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "gitconfig"
+    config.write_text(GIT_CONFIG_TEXT)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    remote, work = tmp_path / "remote.git", tmp_path / "work"
+    git("init", "--bare", "--quiet", str(remote), cwd=tmp_path)
+    git("clone", "--quiet", str(remote), str(work), cwd=tmp_path)
+    (work / "README.md").write_text("docs\n")
+    git("add", "README.md", cwd=work)
+    git("commit", "--quiet", "-m", "first", cwd=work)
+    git("push", "--quiet", "-u", "origin", "HEAD", cwd=work)
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(work / "tasks"))
+    decision = json.loads(handle(payload=payload("track: on github")).render())
+    assert decision["reason"] == "Saved as T1 · on github · on GitHub"
+
+
+def test_empty_capture_saves_nothing_and_keeps_the_prompt() -> None:
+    decision = json.loads(handle(payload=payload("later:   ")).render())
+    assert decision["decision"] == "block"
+    assert decision["hookSpecificOutput"]["suppressOriginalPrompt"] is False
+    assert TaskStore().all() == ()
+
+
+def test_capture_that_overruns_the_deadline_still_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(respond_module, "CAPTURE_DEADLINE_SECONDS", 0.05)
+
+    def slow(**_: object) -> str:
+        time.sleep(1)
+        return "late"
+
+    monkeypatch.setattr(respond_module, "_save_capture", slow)
+    decision = json.loads(handle(payload=payload("later: slow")).render())
+    assert decision["reason"].startswith("Still saving")
+
+
+def test_capture_failure_keeps_the_prompt_for_copying(monkeypatch: pytest.MonkeyPatch) -> None:
+    def explode(**_: object) -> str:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(respond_module, "_save_capture", explode)
+    decision = json.loads(handle(payload=payload("later: x")).render())
+    assert "disk full" in decision["reason"]
+    assert decision["hookSpecificOutput"]["suppressOriginalPrompt"] is False
+
+
+# ---- actions on the session's task ---------------------------------------------------------
+
+
+def test_card_feedback_is_filed_and_the_prompt_goes_through() -> None:
+    task_id = big_card_ready_task()
+    output = handle(payload=payload("card: the plan skips the rollout"))
+    assert output.block is None
+    assert f"Card feedback from Chris is filed on {task_id}." in output.render()
+    feedback = stored(task_id).section(name="Feedback")
+    assert "general: the plan skips the rollout" in feedback
+
+
+def test_card_feedback_without_a_task_says_so() -> None:
+    output = handle(payload=payload("card: nope"))
+    assert "no task is bound to this session" in output.render()
+
+
+def test_go_on_a_card_ready_task_is_recorded_by_hook() -> None:
+    task_id = big_card_ready_task()
+    rendered = handle(payload=payload("go ahead")).render()
+    task = stored(task_id)
+    assert task.step == "go"
+    assert task.go_by.startswith("hook ")
+    assert f"Chris said go for {task_id}" in rendered
+    assert "step go" in rendered
+
+
+def test_go_does_nothing_when_the_task_is_not_card_ready() -> None:
+    task = TaskStore().add(title="Small", request="Small", source="t")
+    main(["task", "start", "--session", SESSION, "--id", task.task_id, "--size", "small"])
+    handle(payload=payload("go"))
+    assert stored(task.task_id).go_by == ""
+
+
+def test_no_card_waives_the_session_task() -> None:
+    task_id = big_card_ready_task()
+    rendered = handle(payload=payload("no card, just do it")).render()
+    assert SessionTasks().is_waived(session_id=SESSION)
+    assert stored(task_id).waived.startswith("no card ")
+    assert "card waived" in rendered
+
+
+# ---- asked-about ---------------------------------------------------------------------------
+
+
+def test_question_mark_asks_for_a_rewrite_and_records_the_reply(
+    tmp_path: Path, isolated_env: Path
+) -> None:
+    reply = "The R3 shim hydrates the U5 rung. " * 30
+    transcript = write_transcript(tmp_path / "t.jsonl", reply=reply)
+    rendered = handle(payload=payload("?", transcript_path=str(transcript))).render()
+    assert "Rewrite it in five plain lines" in rendered
+    assert "spine taskprompt asked-word --add" in rendered
+    recorded = (isolated_env / "asked-about.md").read_text()
+    assert recorded.count("\n") == 1
+    assert "`?`" in recorded and f"session {SESSION}" in recorded
+    assert recorded.rstrip("\n").endswith(" ".join(reply[:400].split()))
+
+
+def test_confusion_phrase_records_without_the_rewrite_instruction(
+    tmp_path: Path, isolated_env: Path
+) -> None:
+    transcript = write_transcript(tmp_path / "t.jsonl", reply="Short reply.")
+    rendered = handle(
+        payload=payload("no idea what you mean there", transcript_path=str(transcript))
+    ).render()
+    assert "Rewrite it" not in rendered
+    assert "asked-word --add" in rendered
+    assert "`no idea what you`" in (isolated_env / "asked-about.md").read_text()
+    assert "Short reply." in (isolated_env / "asked-about.md").read_text()
+
+
+def test_last_reply_skips_a_prompt_already_written(tmp_path: Path) -> None:
+    transcript = write_transcript(tmp_path / "t.jsonl", reply="Final answer.")
+    with transcript.open("a") as handle_file:
+        handle_file.write(json.dumps({"type": "user", "message": {"content": "?"}}) + "\n")
+    assert last_assistant_reply(transcript_path=transcript) == "Final answer."
+    assert last_assistant_reply(transcript_path=tmp_path / "missing.jsonl") == ""
+
+
+def test_asked_word_appends_once(isolated_env: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["taskprompt", "asked-word", "--add", "hydrate"]) == 0
+    assert main(["taskprompt", "asked-word", "--add", "Hydrate"]) == 0
+    assert main(["taskprompt", "asked-word", "--add", "rung"]) == 0
+    assert (isolated_env / "asked-about-words.txt").read_text() == "hydrate\nrung\n"
+    assert capsys.readouterr().out.splitlines() == [
+        "added hydrate",
+        "already listed: Hydrate",
+        "added rung",
+    ]
+
+
+# ---- standing context ----------------------------------------------------------------------
+
+
+def test_every_prompt_gets_rule_layouts_task_line_and_kind_template() -> None:
+    task_id = big_card_ready_task(kind="code")
+    lines = handle(payload=payload("how is it going")).render()
+    assert f"--session {SESSION} " in lines
+    assert "{session}" not in lines
+    assert LAYOUTS_TEXT in lines
+    assert f"This session's task: {task_id} · Big change · step card_ready" in lines
+    assert CODE_TEMPLATE_TEXT in lines
+
+
+def test_without_a_task_only_rule_and_layouts() -> None:
+    rendered = handle(payload=payload("hello")).render()
+    assert "This session's task" not in rendered
+    assert CODE_TEMPLATE_TEXT not in rendered
+    assert LAYOUTS_TEXT in rendered
+
+
+def test_rule_is_capped_at_fifteen_lines(isolated_env: Path) -> None:
+    (isolated_env / "cards" / "_rule.md").write_text("\n".join(f"line {n}" for n in range(30)))
+    rendered = handle(payload=payload("hello")).render()
+    assert "line 14" in rendered and "line 15" not in rendered
+
+
+@pytest.mark.skipif(not REAL_CARDS_DIR.is_dir(), reason="real card files not on this machine")
+def test_copies_of_the_real_cards_fit_the_rule(isolated_env: Path) -> None:
+    shutil.rmtree(isolated_env / "cards")
+    shutil.copytree(REAL_CARDS_DIR, isolated_env / "cards")
+    big_card_ready_task(kind="code")
+    rendered = handle(payload=payload("hello")).render()
+    assert "{session}" not in rendered
+    assert f"--session {SESSION}" in rendered
+    assert "# Card template: code change" in rendered
+
+
+def test_no_prefix_prompt_is_fast() -> None:
+    big_card_ready_task()
+    started = time.monotonic()
+    handle(payload=payload("what is next"))
+    assert time.monotonic() - started < NO_PREFIX_BUDGET_SECONDS
+
+
+def test_broken_tasks_dir_still_prints_the_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(blocker))
+    SessionTasks().bind(session_id=SESSION, task_id="T9")
+    rendered = handle(payload=payload("go")).render()
+    assert "Task card" in rendered
+
+
+# ---- the hook script -----------------------------------------------------------------------
+
+
+def run_hook(
+    *, stdin: str, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    environment = dict(os.environ)
+    environment["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{environment['PATH']}"
+    environment.update(extra_env or {})
+    return subprocess.run(
+        ["bash", str(HOOK_PATH)],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=HOOK_SUBPROCESS_TIMEOUT_SECONDS,
+        check=False,
+    )
+
+
+def test_hook_prints_context_for_an_ordinary_prompt() -> None:
+    completed = run_hook(stdin=json.dumps(payload("what next")))
+    assert completed.returncode == 0
+    assert "Task card" in completed.stdout
+    assert f"--session {SESSION}" in completed.stdout
+
+
+def test_hook_emits_block_json_for_a_capture() -> None:
+    completed = run_hook(stdin=json.dumps(payload("later: from the hook")))
+    assert completed.returncode == 0
+    decision = json.loads(completed.stdout)
+    assert decision["reason"].startswith("Saved as T1 · from the hook")
+
+
+@pytest.mark.parametrize(
+    ("stdin", "extra_env"),
+    [("not json", None), ("", None), (json.dumps(payload("later: x")), {"SPINE_DISABLED": "1"})],
+)
+def test_hook_exits_zero_and_quiet_on_bad_input_or_disabled(
+    stdin: str, extra_env: dict[str, str] | None
+) -> None:
+    completed = run_hook(stdin=stdin, extra_env=extra_env)
+    assert (completed.returncode, completed.stdout) == (0, "")
+    assert TaskStore().all() == ()

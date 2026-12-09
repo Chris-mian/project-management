@@ -1,0 +1,433 @@
+"""The board: every task sorted into six groups, plus the card metrics.
+
+`build_board` is pure: it takes the tasks and the current time and returns the board, so the
+terminal, the JSON and the dashboard all show the same thing.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from ..constants import (
+    TASK_SECTION_CARD,
+    TASK_SECTION_FEEDBACK,
+    TASK_SECTION_MISSING,
+    TASK_SECTION_RESULT,
+    TASK_SIZE_TINY,
+    TASK_STALE_AFTER_HOURS,
+    TASK_STEP_CARD_READY,
+    TASK_STEP_DONE,
+    TASK_STEP_DROPPED,
+    TASK_STEP_GO,
+    TASK_STEP_IN_REVIEW,
+    TASK_STEP_NEEDS_YOU,
+    TASK_STEP_SAVED,
+    TASK_STEP_SUGGESTED,
+    TASK_STEP_WORKING,
+    TASK_UNSET,
+)
+from ..task.model import Task
+
+# Board-only limits; candidates to move into constants.py.
+TASKBOARD_DONE_WINDOW_DAYS = 7
+TASKBOARD_CLAUSE_MAX_CHARS = 80
+TASKBOARD_OWNER_SEPARATOR = ":"
+
+GROUP_NEEDS_YOU = "needs_you"
+GROUP_WORKING = "working"
+GROUP_IN_REVIEW = "in_review"
+GROUP_SUGGESTED = "suggested"
+GROUP_NOT_STARTED = "not_started"
+GROUP_DONE_THIS_WEEK = "done_this_week"
+# Display order, with the heading each group is shown under.
+GROUP_LABELS: tuple[tuple[str, str], ...] = (
+    (GROUP_NEEDS_YOU, "Needs you"),
+    (GROUP_WORKING, "Working"),
+    (GROUP_IN_REVIEW, "In review"),
+    (GROUP_SUGGESTED, "Did you mean these?"),
+    (GROUP_NOT_STARTED, "Not started"),
+    (GROUP_DONE_THIS_WEEK, "Done this week"),
+)
+# Groups the terminal shows row by row; the rest fold into one line of counts.
+EXPANDED_GROUPS = frozenset({GROUP_NEEDS_YOU, GROUP_WORKING, GROUP_IN_REVIEW})
+
+# Steps where a session is (or should be) moving the task; silence there is worth flagging.
+ACTIVE_STEPS = frozenset(
+    {
+        TASK_STEP_CARD_READY,
+        TASK_STEP_GO,
+        TASK_STEP_WORKING,
+        TASK_STEP_NEEDS_YOU,
+        TASK_STEP_IN_REVIEW,
+    }
+)
+# Steps that mean the card was taken as written and work went ahead.
+ACCEPTED_STEPS = frozenset(
+    {TASK_STEP_GO, TASK_STEP_WORKING, TASK_STEP_NEEDS_YOU, TASK_STEP_IN_REVIEW, TASK_STEP_DONE}
+)
+CHECKLIST_PATTERN = re.compile(r"^\s*- \[( |x|X)\] (.*)$")
+URL_PREFIXES = ("http://", "https://")
+ELLIPSIS = "…"
+CLAUSE_SEPARATOR = " · "
+
+
+@dataclass(frozen=True, slots=True)
+class BoardRow:
+    """One task as the board shows it, folded row first and expanded detail after."""
+
+    task_id: str
+    title: str
+    goal: str
+    ticket: str
+    step: str
+    kind: str
+    size: str
+    status: str
+    machine: str
+    updated_at: str
+    age: str
+    stale: bool
+    card: str
+    result: str
+    missing: str
+    questions: tuple[str, ...]
+    pr: str
+    branch: str
+    worktree: str
+    links: tuple[tuple[str, str], ...]
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "id": self.task_id,
+            "title": self.title,
+            "goal": self.goal,
+            "ticket": self.ticket,
+            "step": self.step,
+            "kind": self.kind,
+            "size": self.size,
+            "status": self.status,
+            "machine": self.machine,
+            "updated_at": self.updated_at,
+            "age": self.age,
+            "stale": self.stale,
+            "card": self.card,
+            "result": self.result,
+            "missing": self.missing,
+            "questions": list(self.questions),
+            "pr": self.pr,
+            "branch": self.branch,
+            "worktree": self.worktree,
+            "links": [{"label": label, "url": url} for label, url in self.links],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class BoardGroup:
+    key: str
+    label: str
+    rows: tuple[BoardRow, ...]
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "key": self.key,
+            "label": self.label,
+            "count": len(self.rows),
+            "expanded": self.key in EXPANDED_GROUPS,
+            "tasks": [row.as_dict() for row in self.rows],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class KindFeedback:
+    """Cards of one kind that work went ahead on, and how many drew no correction."""
+
+    kind: str
+    accepted: int
+    unchanged: int
+
+    @property
+    def share(self) -> float | None:
+        return round(self.unchanged / self.accepted, 2) if self.accepted else None
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "kind": self.kind,
+            "accepted": self.accepted,
+            "unchanged": self.unchanged,
+            "share": self.share,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class Board:
+    groups: tuple[BoardGroup, ...]
+    feedback_by_kind: tuple[KindFeedback, ...]
+    tiny_count: int
+    waived_count: int
+    total_count: int
+    problems: tuple[str, ...] = field(default=())
+
+    def group(self, *, key: str) -> BoardGroup:
+        for group in self.groups:
+            if group.key == key:
+                return group
+        raise KeyError(key)
+
+    @property
+    def needs_you_count(self) -> int:
+        return len(self.group(key=GROUP_NEEDS_YOU).rows)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "groups": [group.as_dict() for group in self.groups],
+            "needs_you_count": self.needs_you_count,
+            "feedback_by_kind": [entry.as_dict() for entry in self.feedback_by_kind],
+            "tiny_count": self.tiny_count,
+            "waived_count": self.waived_count,
+            "total_count": self.total_count,
+            "problems": list(self.problems),
+        }
+
+
+# ---- small readers ---------------------------------------------------------------------------
+
+
+def parse_stamp(*, text: str) -> datetime | None:
+    """An `updated_at` value as an aware datetime; None when empty or unreadable."""
+    if not text.strip():
+        return None
+    try:
+        stamp = datetime.fromisoformat(text.strip())
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo is not None else stamp.astimezone()
+
+
+def age_text(*, then: datetime | None, now: datetime) -> str:
+    """`just now`, `4 min ago`, `3 h ago`, `2 d ago`; "" when the time is unknown."""
+    if then is None:
+        return ""
+    minutes = max(0, int((now - then).total_seconds() // 60))
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} min ago"
+    hours = minutes // 60
+    if hours < 48:
+        return f"{hours} h ago"
+    return f"{hours // 24} d ago"
+
+
+def checklist(*, card: str) -> tuple[tuple[bool, str], ...]:
+    """`- [ ]` / `- [x]` lines of the card (the "Done means" list), as (ticked, text)."""
+    found: list[tuple[bool, str]] = []
+    for line in card.splitlines():
+        match = CHECKLIST_PATTERN.match(line)
+        if match is not None:
+            found.append((match.group(1) != " ", match.group(2).strip()))
+    return tuple(found)
+
+
+def _shorten(*, text: str, limit: int = TASKBOARD_CLAUSE_MAX_CHARS) -> str:
+    single = " ".join(text.split())
+    return single if len(single) <= limit else single[: limit - 1].rstrip() + ELLIPSIS
+
+
+def _first_line(*, text: str) -> str:
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip().removeprefix("- ").strip()
+    return ""
+
+
+def _machine(*, owner: str) -> str:
+    return owner.split(TASKBOARD_OWNER_SEPARATOR, 1)[0] if owner else ""
+
+
+def _open_questions(*, task: Task) -> tuple[str, ...]:
+    return tuple(text for answered, text in task.questions() if not answered)
+
+
+def _missing(*, task: Task) -> str:
+    """The Missing section when written; otherwise the Done means lines not ticked yet."""
+    written = task.section(name=TASK_SECTION_MISSING)
+    if written:
+        return written
+    return "\n".join(f"- {text}" for ticked, text in checklist(card=task.card) if not ticked)
+
+
+def _has_feedback(*, task: Task) -> bool:
+    return bool(task.section(name=TASK_SECTION_FEEDBACK).strip())
+
+
+def card_was_accepted(*, task: Task) -> bool:
+    """A card is accepted when work went ahead on it: a go on record, or a step past go."""
+    return task.has_card and (bool(task.go_by) or task.step in ACCEPTED_STEPS)
+
+
+# ---- grouping --------------------------------------------------------------------------------
+
+
+def group_key(*, task: Task, now: datetime) -> str | None:
+    """Which group a task sits in; None for dropped tasks and work done before this week."""
+    step = task.step
+    if step == TASK_STEP_DROPPED:
+        return None
+    if step == TASK_STEP_DONE:
+        finished = parse_stamp(text=task.updated_at)
+        if finished is None or now - finished > timedelta(days=TASKBOARD_DONE_WINDOW_DAYS):
+            return None
+        return GROUP_DONE_THIS_WEEK
+    if step in (TASK_STEP_NEEDS_YOU, TASK_STEP_CARD_READY):
+        return GROUP_NEEDS_YOU
+    if step in ACTIVE_STEPS and task.open_question_count:
+        return GROUP_NEEDS_YOU
+    if step in (TASK_STEP_GO, TASK_STEP_WORKING):
+        return GROUP_WORKING
+    if step == TASK_STEP_IN_REVIEW:
+        return GROUP_IN_REVIEW
+    if step == TASK_STEP_SUGGESTED:
+        return GROUP_SUGGESTED
+    # saved, and any step this version does not know, so no task is ever hidden.
+    return GROUP_NOT_STARTED
+
+
+def status_clause(*, task: Task) -> str:
+    """One short clause saying where the task stands."""
+    step = task.step
+    questions = _open_questions(task=task)
+    if questions and step not in (TASK_STEP_DONE, TASK_STEP_SUGGESTED, TASK_STEP_SAVED):
+        noun = "question" if len(questions) == 1 else "questions"
+        return _shorten(text=f"{len(questions)} open {noun}: {questions[0]}")
+    if step == TASK_STEP_CARD_READY:
+        return "card ready, say go"
+    if step == TASK_STEP_NEEDS_YOU:
+        return "needs you"
+    if step == TASK_STEP_GO:
+        return "go given, waiting for a session to pick it up"
+    if step == TASK_STEP_WORKING:
+        parts = []
+        items = checklist(card=task.card)
+        if items:
+            parts.append(f"{sum(1 for ticked, _ in items if ticked)} of {len(items)} done")
+        result = _first_line(text=task.section(name=TASK_SECTION_RESULT))
+        if result:
+            parts.append(result)
+        return _shorten(text=CLAUSE_SEPARATOR.join(parts) or "working")
+    if step == TASK_STEP_IN_REVIEW:
+        return "pull request open, waiting on your review" if task.pr else "in review"
+    if step == TASK_STEP_SUGGESTED:
+        return f"suggested from {task.source or 'unknown'}, keep or discard"
+    if step == TASK_STEP_SAVED:
+        return "card on file, say go" if task.has_card else "saved, no card yet"
+    if step == TASK_STEP_DONE:
+        return "done"
+    return f"unknown step {step!r}"
+
+
+def build_row(*, task: Task, now: datetime) -> BoardRow:
+    """The board's view of one task."""
+    updated = parse_stamp(text=task.updated_at)
+    stale = (
+        task.step in ACTIVE_STEPS
+        and updated is not None
+        and now - updated >= timedelta(hours=TASK_STALE_AFTER_HOURS)
+    )
+    links = (("pull request", task.pr),) if task.pr.startswith(URL_PREFIXES) else ()
+    return BoardRow(
+        task_id=task.task_id,
+        title=task.title,
+        goal=task.goal,
+        ticket=task.ticket,
+        step=task.step,
+        kind=task.kind,
+        size=task.size,
+        status=status_clause(task=task),
+        machine=_machine(owner=task.owner),
+        updated_at=task.updated_at,
+        age=age_text(then=updated, now=now),
+        stale=stale,
+        card=task.section(name=TASK_SECTION_CARD),
+        result=task.section(name=TASK_SECTION_RESULT),
+        missing=_missing(task=task),
+        questions=_open_questions(task=task),
+        pr=task.pr,
+        branch=task.branch,
+        worktree=task.worktree,
+        links=links,
+    )
+
+
+def feedback_by_kind(*, tasks: Sequence[Task]) -> tuple[KindFeedback, ...]:
+    """Per kind, accepted cards and how many of them have no line under Feedback."""
+    accepted: dict[str, int] = {}
+    unchanged: dict[str, int] = {}
+    for task in tasks:
+        if not card_was_accepted(task=task):
+            continue
+        kind = task.kind or TASK_UNSET
+        accepted[kind] = accepted.get(kind, 0) + 1
+        if not _has_feedback(task=task):
+            unchanged[kind] = unchanged.get(kind, 0) + 1
+    return tuple(
+        KindFeedback(kind=kind, accepted=count, unchanged=unchanged.get(kind, 0))
+        for kind, count in sorted(accepted.items())
+    )
+
+
+def _done_sort_key(row: BoardRow) -> str:
+    return row.updated_at
+
+
+def build_board(*, tasks: Sequence[Task], now: datetime, problems: Sequence[str] = ()) -> Board:
+    """Sort tasks into the six groups and count the card metrics. Pure."""
+    rows: dict[str, list[BoardRow]] = {key: [] for key, _ in GROUP_LABELS}
+    for task in tasks:
+        key = group_key(task=task, now=now)
+        if key is not None:
+            rows[key].append(build_row(task=task, now=now))
+    rows[GROUP_DONE_THIS_WEEK].sort(key=_done_sort_key, reverse=True)
+    return Board(
+        groups=tuple(
+            BoardGroup(key=key, label=label, rows=tuple(rows[key])) for key, label in GROUP_LABELS
+        ),
+        feedback_by_kind=feedback_by_kind(tasks=tasks),
+        tiny_count=sum(1 for task in tasks if task.size == TASK_SIZE_TINY),
+        waived_count=sum(1 for task in tasks if task.is_waived),
+        total_count=len(tasks),
+        problems=tuple(problems),
+    )
+
+
+def load_board(*, now: datetime | None = None) -> Board:
+    """The board over the tasks dir, with unreadable task files listed as problems."""
+    from ..task.store import TaskStore
+
+    store = TaskStore()
+    return build_board(
+        tasks=store.all(),
+        now=now or datetime.now().astimezone(),
+        problems=tuple(str(problem) for problem in store.problems()),
+    )
+
+
+__all__ = [
+    "GROUP_LABELS",
+    "Board",
+    "BoardGroup",
+    "BoardRow",
+    "KindFeedback",
+    "age_text",
+    "build_board",
+    "build_row",
+    "card_was_accepted",
+    "checklist",
+    "feedback_by_kind",
+    "group_key",
+    "load_board",
+    "parse_stamp",
+    "status_clause",
+]

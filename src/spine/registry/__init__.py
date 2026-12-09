@@ -46,6 +46,12 @@ def _add_add_action(*, actions: argparse._SubParsersAction) -> None:
         "--branch-prefix", action="append", default=[], help="Repeatable branch prefix."
     )
     parser.add_argument("--linear-project", help="Linear project key.")
+    parser.add_argument(
+        "--must-read",
+        action="append",
+        default=[],
+        help="Repeatable path a card for this project must show was read.",
+    )
     parser.set_defaults(handler=_handle_add)
 
 
@@ -80,6 +86,7 @@ def _handle_add(args: argparse.Namespace) -> int:
         path_globs=tuple(args.path_glob),
         branch_prefixes=tuple(args.branch_prefix),
         linear_project=args.linear_project,
+        must_read=tuple(args.must_read),
     )
     registry = TomlProjectRegistry()
     try:

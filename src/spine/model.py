@@ -93,6 +93,8 @@ class Project:
     code_path_globs: tuple[str, ...] = ()
     authors: tuple[str, ...] = ()
     linear_project: str | None = None
+    # Paths a session working this project's task must open before its card passes.
+    must_read: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

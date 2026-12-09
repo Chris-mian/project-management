@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from ..cli import EXIT_OK
+from ..cli import EXIT_ERROR, EXIT_OK
 from ..constants import (
     AMBIGUOUS_PICK_CONFIDENCE,
     EXACT_MATCH_CONFIDENCE,
@@ -21,6 +21,7 @@ from ..constants import (
 from ..model import Project, Selection
 from .attach import (
     AMBIGUOUS_ATTACHMENT_SOURCE,
+    TASK_SOURCE,
     Attachment,
     attach,
     current_branch,
@@ -29,9 +30,11 @@ from .attach import (
 from .render import (
     DOC_SEPARATOR,
     always_read,
+    must_read_paths,
     render_ambiguity,
     render_brief_index,
     render_context,
+    render_must_read,
     render_project,
     render_task_context,
 )
@@ -44,11 +47,13 @@ __all__ = [
     "current_branch",
     "current_repo",
     "get_candidate_projects",
+    "must_read_paths",
     "record_attachment",
     "register_subcommand",
     "render_ambiguity",
     "render_brief_index",
     "render_context",
+    "render_must_read",
     "render_project",
     "render_task_context",
     "task_context_for",
@@ -131,29 +136,59 @@ TASK_CONTEXT_HEADER = "# For this task"
 
 
 def task_context_for(*, cwd: Path, session_id: str | None, task: str, budget: int) -> str:
-    """Task-relevant documents for a session, chosen once per session and recorded.
+    """Task-relevant documents for a session, chosen and recorded.
 
-    Returns empty when nothing attaches at all, when the session already had a pick,
-    or when nothing scored above the floor.
+    A session with no bound task picks once. A session with a bound task picks once per task
+    id, so binding a new task picks again. Returns empty when nothing attaches, when this
+    session (or this task) already had a pick, or when nothing scored above the floor.
     """
     from ..picker.record import has_pick_for_session
+    from .bound import bound_task, last_picked_task, remember_picked_task
 
     if not session_id or not task.strip():
         return ""
-    if has_pick_for_session(session_id=session_id):
+    bound = bound_task(session_id=session_id)
+    if bound is None:
+        if has_pick_for_session(session_id=session_id):
+            return ""
+        return _task_payload(cwd=cwd, session_id=session_id, topic=task, budget=budget) or ""
+    if last_picked_task(session_id=session_id) == bound.task_id:
         return ""
-    attachment = attach(cwd=cwd, session_id=session_id, opening_prompt=task)
-    attached = get_candidate_projects(attachment=attachment)
-    if not attached:
+    topic = "\n".join(part for part in (bound.title, task) if part.strip())
+    payload = _task_payload(cwd=cwd, session_id=session_id, topic=topic, budget=budget)
+    if payload is None:
         return ""
-    is_resolved = bool(attachment.projects)
-    blocks = _pick_across_projects(
-        projects=tuple(attached),
-        session_id=session_id,
-        task=task,
-        budget=budget,
-        confidence=EXACT_MATCH_CONFIDENCE if is_resolved else AMBIGUOUS_PICK_CONFIDENCE,
+    remember_picked_task(session_id=session_id, task_id=bound.task_id)
+    return payload
+
+
+def _task_payload(*, cwd: Path, session_id: str, topic: str, budget: int) -> str | None:
+    """The `# For this task` block: a task goal's must-read files first, then picked documents.
+
+    None means nothing attached, so no pick was made; empty means a pick chose nothing.
+    """
+    attachment = attach(cwd=cwd, session_id=session_id, opening_prompt=topic)
+    must_read = (
+        render_must_read(project=attachment.projects[0])
+        if attachment.source == TASK_SOURCE and attachment.projects
+        else ""
     )
+    attached = get_candidate_projects(attachment=attachment)
+    if not attached and not must_read:
+        return None
+    blocks: list[str] = [must_read] if must_read else []
+    if attached:
+        blocks.extend(
+            _pick_across_projects(
+                projects=tuple(attached),
+                session_id=session_id,
+                task=topic,
+                budget=budget,
+                confidence=(
+                    EXACT_MATCH_CONFIDENCE if attachment.projects else AMBIGUOUS_PICK_CONFIDENCE
+                ),
+            )
+        )
     if not blocks:
         return ""
     return DOC_SEPARATOR.join((TASK_CONTEXT_HEADER, *blocks))
@@ -274,6 +309,22 @@ def _handle_task(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _handle_mustread(args: argparse.Namespace) -> int:
+    from ..registry import RegistryError, load_registry
+
+    try:
+        project = load_registry().get(args.project)
+    except RegistryError as error:
+        print(str(error), file=sys.stderr)
+        return EXIT_ERROR
+    if project is None:
+        print(f"no project {args.project!r}", file=sys.stderr)
+        return EXIT_ERROR
+    for path in must_read_paths(project=project):
+        print(path)
+    return EXIT_OK
+
+
 def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     """Attach `spine context` to the CLI."""
     parser = subparsers.add_parser("context", help="Project context for a starting session.")
@@ -298,3 +349,9 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
         "--budget", type=int, default=TASK_CONTEXT_LINE_BUDGET, help="Line budget."
     )
     task.set_defaults(handler=_handle_task)
+
+    mustread = verbs.add_parser(
+        "mustread", help="Print a project's must-read paths, one per line."
+    )
+    mustread.add_argument("--project", required=True, help="Project slug.")
+    mustread.set_defaults(handler=_handle_mustread)

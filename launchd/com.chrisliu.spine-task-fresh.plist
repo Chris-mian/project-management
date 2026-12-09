@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hourly task freshness pass: fill branch, worktree, pull request and ticket from the worktree
+     registry and GitHub, mark merged tasks done, and rewrite <tasks dir>/_audit.md. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.chrisliu.spine-task-fresh</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/.local/bin/spine</string>
+    <string>taskfresh</string>
+    <string>run</string>
+  </array>
+
+  <key>StartInterval</key>
+  <integer>3600</integer>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/.local/state/spine/task-fresh.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.local/state/spine/task-fresh.log</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:__HOME__/.local/bin</string>
+  </dict>
+
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>Nice</key>
+  <integer>5</integer>
+</dict>
+</plist>

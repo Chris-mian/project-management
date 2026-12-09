@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hourly task sweep: reads the last two hours of Claude Code transcripts and suggests tasks for
+     wants Chris mentioned in passing. The window overlaps the interval so a late run misses
+     nothing; the sweep remembers what it already sent, so nothing is suggested twice.
+     launchd gives a job no shell profile, so the Anthropic key is read from the same file
+     bin/run-refresh.sh reads. Without it the sweep logs one line and exits 0. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.chrisliu.spine-task-sweep</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>KEY_FILE="$HOME/.config/anthropic/env.zsh"; if [[ -r "$KEY_FILE" ]]; then source "$KEY_FILE"; export ANTHROPIC_API_KEY; fi; printf '=== task sweep %s ===\n' "$(date '+%Y-%m-%d %H:%M:%S')"; exec "$HOME/.local/bin/spine" tasksweep run --since 2h</string>
+  </array>
+
+  <key>StartInterval</key>
+  <integer>3600</integer>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/.local/state/spine/task-sweep.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.local/state/spine/task-sweep.log</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:__HOME__/.local/bin</string>
+  </dict>
+
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>Nice</key>
+  <integer>5</integer>
+</dict>
+</plist>

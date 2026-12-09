@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
 from ..dashboard import PickPreview
 from ..model import Doc, Selection
+
+if TYPE_CHECKING:
+    from ..task.model import Task
 
 ERROR_FIELD = "error"
 PROJECTS_FIELD = "projects"
@@ -20,6 +26,9 @@ HEALTH_UNAVAILABLE = "health analysis is unavailable"
 EMPTY_TASK_MESSAGE = "describe a task to see what spine would load"
 TODOS_UNAVAILABLE = "todos are unavailable"
 EMPTY_TITLE_MESSAGE = "a todo needs a title"
+TASK_NEEDS_YOU_COUNT_FIELD = "task_needs_you_count"
+TASKS_UNAVAILABLE = "tasks are unavailable"
+EMPTY_TASK_TITLE_MESSAGE = "a task needs a title"
 
 
 def _doc_entry(*, doc: Doc) -> dict[str, object]:
@@ -165,7 +174,78 @@ def todos_payload() -> dict[str, object]:
         PROJECT_COUNTS_FIELD: counts,
         OPEN_TODOS_FIELD: [todo.as_dict() for todo in open_todos],
         PRIORITIES_FIELD: list(TODO_PRIORITIES),
+        TASK_NEEDS_YOU_COUNT_FIELD: task_needs_you_count(),
     }
+
+
+def task_needs_you_count() -> int:
+    """Tasks in the board's Needs you group; 0 when the board cannot be read."""
+    try:
+        from ..taskboard import load_board
+
+        return load_board().needs_you_count
+    except Exception:  # noqa: BLE001 - a board problem must not break the todo view
+        return 0
+
+
+def tasks_payload() -> dict[str, object]:
+    """The task board: six groups, the needs-you count and the card metrics."""
+    try:
+        from ..taskboard import load_board
+    except ImportError as cause:
+        return {GROUPS_FIELD: [], ERROR_FIELD: f"{TASKS_UNAVAILABLE}: {cause}"}
+    try:
+        return load_board().as_dict()
+    except Exception as cause:  # noqa: BLE001 - the page renders the error
+        return {GROUPS_FIELD: [], ERROR_FIELD: f"{TASKS_UNAVAILABLE}: {cause}"}
+
+
+def _task_write(*, write: Callable[[], Task], task_id: str) -> dict[str, object]:
+    """Run one board write, turning the store's refusals into an error the page shows."""
+    try:
+        from ..task.model import InvalidTaskValueError, TaskParseError
+        from ..task.store import TaskLockTimeoutError, TaskNotFoundError
+        from ..taskboard.actions import WrongStepError
+    except ImportError as cause:
+        return {ERROR_FIELD: f"{TASKS_UNAVAILABLE}: {cause}"}
+    try:
+        task = write()
+    except TaskNotFoundError:
+        return {ERROR_FIELD: f"no task {task_id!r}"}
+    except (InvalidTaskValueError, TaskParseError, TaskLockTimeoutError, WrongStepError) as bad:
+        return {ERROR_FIELD: str(bad)}
+    return {OK_FIELD: True, "task_id": task.task_id, "step": task.step}
+
+
+def task_add_payload(*, title: str) -> dict[str, object]:
+    """Capture a task from the board's add box."""
+    if not title.strip():
+        return {ERROR_FIELD: EMPTY_TASK_TITLE_MESSAGE}
+    from ..taskboard.actions import add_task
+
+    return _task_write(write=lambda: add_task(title=title.strip()), task_id="")
+
+
+def task_go_payload(*, task_id: str) -> dict[str, object]:
+    """Record a go from the dashboard."""
+    if not task_id.strip():
+        return {ERROR_FIELD: "name a task"}
+    from ..taskboard.actions import go_task
+
+    return _task_write(write=lambda: go_task(task_id=task_id.strip()), task_id=task_id)
+
+
+def task_state_payload(*, task_id: str, action: str) -> dict[str, object]:
+    """keep, discard, done, drop or reopen one task."""
+    from ..taskboard.actions import STATE_ACTIONS, change_state
+
+    if not task_id.strip():
+        return {ERROR_FIELD: "name a task"}
+    if action not in STATE_ACTIONS:
+        return {ERROR_FIELD: f"unknown action {action!r}"}
+    return _task_write(
+        write=lambda: change_state(task_id=task_id.strip(), action=action), task_id=task_id
+    )
 
 
 def todo_add_payload(

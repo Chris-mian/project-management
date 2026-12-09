@@ -1,0 +1,236 @@
+"""The Stop hook's helper: keep the task record fresh and the final reply readable.
+
+`spine taskstop check` reads the Stop hook input on stdin and prints either nothing or
+`{"decision": "block", "reason": …}`. It blocks at most once per turn, only in an attended
+terminal session (or one given `SPINE_TASK_ID`), and stays silent on any internal error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+
+from .. import paths as spine_paths
+from ..cli import EXIT_OK
+from ..constants import (
+    CLAUDE_CODE_ATTENDED_VALUE,
+    CLAUDE_CODE_ENTRYPOINT_ENV_VAR,
+    CLAUDE_CODE_INTERACTIVE_ENTRYPOINT,
+    CLAUDE_CODE_SESSION_ATTENDED_ENV_VAR,
+    SPINE_DISABLED_ENV_VAR,
+    SPINE_TASK_ID_ENV_VAR,
+    TASK_STOP_MIN_TOOL_CALLS_WITH_TASK,
+    TASK_STOP_MIN_TOOL_CALLS_WITHOUT_TASK,
+)
+from ..task.model import Task
+from ..task.store import SessionTasks, TaskStore
+from .limits import BLOCK_MARKER_DIR_NAME, BLOCK_MARKER_SUFFIX, UPDATED_AT_TOLERANCE_SECONDS
+from .reply import load_asked_words, reply_problems
+from .transcript import EMPTY_TURN, TurnTail, parse_stamp, read_turn_tail
+
+__all__ = ["StopContext", "decide", "register_subcommand"]
+
+DECISION_BLOCK = "block"
+INPUT_STOP_HOOK_ACTIVE = "stop_hook_active"
+INPUT_SESSION_ID = "session_id"
+INPUT_TRANSCRIPT_PATH = "transcript_path"
+INPUT_LAST_ASSISTANT_MESSAGE = "last_assistant_message"
+UNSAFE_FILE_NAME_CHARACTERS = re.compile(r"[^A-Za-z0-9_.-]")
+
+
+@dataclass(frozen=True)
+class StopContext:
+    """What one Stop decision looks at."""
+
+    session_id: str | None
+    task: Task | None
+    is_session_waived: bool
+    turn: TurnTail
+    reply: str
+
+
+def is_enforced(*, environ: Mapping[str, str]) -> bool:
+    """Block only in an attended terminal session, or one handed a task by `SPINE_TASK_ID`."""
+    if environ.get(SPINE_TASK_ID_ENV_VAR):
+        return True
+    is_attended = environ.get(CLAUDE_CODE_SESSION_ATTENDED_ENV_VAR) == CLAUDE_CODE_ATTENDED_VALUE
+    is_terminal = environ.get(CLAUDE_CODE_ENTRYPOINT_ENV_VAR) == CLAUDE_CODE_INTERACTIVE_ENTRYPOINT
+    return is_attended and is_terminal
+
+
+def _open_task(*, task_id: str | None) -> Task | None:
+    """The task file, or None when it is missing or already done or dropped."""
+    if not task_id:
+        return None
+    task = TaskStore().get(task_id=task_id)
+    return task if task is not None and task.is_open else None
+
+
+def build_context(
+    *, payload: Mapping[str, object], environ: Mapping[str, str], session_override: str | None
+) -> StopContext:
+    """Gather the session's task, this turn's tool calls and the final reply."""
+    raw_session = session_override or payload.get(INPUT_SESSION_ID)
+    session_id = str(raw_session) if raw_session else None
+    sessions = SessionTasks() if session_id else None
+    bound_id = sessions.current(session_id=session_id) if sessions and session_id else None
+    transcript = payload.get(INPUT_TRANSCRIPT_PATH)
+    turn = (
+        read_turn_tail(transcript_path=Path(transcript))
+        if isinstance(transcript, str) and transcript
+        else EMPTY_TURN
+    )
+    reply = payload.get(INPUT_LAST_ASSISTANT_MESSAGE)
+    return StopContext(
+        session_id=session_id,
+        task=_open_task(task_id=environ.get(SPINE_TASK_ID_ENV_VAR) or bound_id),
+        is_session_waived=bool(
+            sessions and session_id and sessions.is_waived(session_id=session_id)
+        ),
+        turn=turn,
+        reply=reply if isinstance(reply, str) else "",
+    )
+
+
+def _is_stale(*, task: Task, turn: TurnTail) -> bool:
+    """True when the task file's `updated_at` is older than the turn's first message."""
+    updated_at = parse_stamp(value=task.updated_at)
+    if updated_at is None or turn.started_at is None:
+        return False
+    tolerance = timedelta(seconds=UPDATED_AT_TOLERANCE_SECONDS)
+    return updated_at + tolerance < turn.started_at
+
+
+def stale_task_reason(*, context: StopContext) -> str | None:
+    """Check (a): a turn that did work but left the task record untouched."""
+    task = context.task
+    calls = context.turn.tool_calls
+    if task is None or calls < TASK_STOP_MIN_TOOL_CALLS_WITH_TASK:
+        return None
+    if not _is_stale(task=task, turn=context.turn):
+        return None
+    return (
+        f"This turn made {calls} tool calls but task {task.task_id} ({task.title}) was not "
+        + "updated. Before you finish, record where it stands: "
+        + f'`spine task step --id {task.task_id} --result "<what is done so far>"`, adding '
+        + '`--missing "<what is left>"`, `--step <step>` or `--pr <url>` when they changed. '
+        + "Then finish your turn in one line."
+    )
+
+
+def missing_card_reason(*, context: StopContext) -> str | None:
+    """Check (b): real work in a session with no task on record."""
+    calls = context.turn.tool_calls
+    if context.task is not None or context.is_session_waived or not context.session_id:
+        return None
+    if calls < TASK_STOP_MIN_TOOL_CALLS_WITHOUT_TASK:
+        return None
+    session = context.session_id
+    return (
+        f"This turn made {calls} tool calls and this session has no task on record. Write the "
+        + "card for Chris, then run "
+        + f'`spine task start --session {session} "<title>"` and '
+        + "`spine task card --id <the id it printed> --stdin` with the card on stdin. "
+        + f'If Chris already said "no card" for this work, run `spine task waive --session {session}`.'
+    )
+
+
+def reply_reason(*, context: StopContext) -> str | None:
+    """Check (c): the final reply fails one of the readability patterns."""
+    if not context.reply.strip():
+        return None
+    words = load_asked_words(path=spine_paths.asked_about_words_path())
+    problems = reply_problems(text=context.reply, asked_words=words)
+    if not problems:
+        return None
+    listed = "\n".join(f"- {problem}" for problem in problems)
+    return (
+        "Rewrite your last reply so the clean version is the last thing on screen. "
+        + f"It failed the reply check:\n{listed}"
+    )
+
+
+def _marker_path(*, session_id: str) -> Path:
+    safe_name = UNSAFE_FILE_NAME_CHARACTERS.sub("_", session_id)
+    return spine_paths.spine_home() / BLOCK_MARKER_DIR_NAME / f"{safe_name}{BLOCK_MARKER_SUFFIX}"
+
+
+def _already_blocked(*, context: StopContext) -> bool:
+    if not context.session_id or not context.turn.turn_id:
+        return False
+    try:
+        marker = _marker_path(session_id=context.session_id).read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return marker.strip() == context.turn.turn_id
+
+
+def _remember_block(*, context: StopContext) -> None:
+    if not context.session_id or not context.turn.turn_id:
+        return
+    marker = _marker_path(session_id=context.session_id)
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(context.turn.turn_id, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def decide(
+    *,
+    payload: Mapping[str, object],
+    environ: Mapping[str, str],
+    session_override: str | None = None,
+) -> str | None:
+    """The block reason for this Stop, or None to let the turn end. First failed check wins."""
+    if payload.get(INPUT_STOP_HOOK_ACTIVE) is True or environ.get(SPINE_DISABLED_ENV_VAR):
+        return None
+    if not is_enforced(environ=environ):
+        return None
+    context = build_context(payload=payload, environ=environ, session_override=session_override)
+    if _already_blocked(context=context):
+        return None
+    for check in (stale_task_reason, missing_card_reason, reply_reason):
+        reason = check(context=context)
+        if reason is not None:
+            _remember_block(context=context)
+            return reason
+    return None
+
+
+def _read_payload(*, raw: str) -> dict[str, object]:
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _handle_check(args: argparse.Namespace) -> int:
+    try:
+        payload = _read_payload(raw=sys.stdin.read())
+        reason = decide(payload=payload, environ=os.environ, session_override=args.session)
+    except Exception as error:  # noqa: BLE001 - a hook problem must never block a turn
+        print(f"spine taskstop: {error}", file=sys.stderr)
+        return EXIT_OK
+    if reason is not None:
+        print(json.dumps({"decision": DECISION_BLOCK, "reason": reason}))
+    return EXIT_OK
+
+
+def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
+    """Attach `spine taskstop` to the CLI."""
+    parser = subparsers.add_parser("taskstop", help="Stop hook checks for the task ledger.")
+    verbs = parser.add_subparsers(dest="taskstop_command", metavar="VERB")
+    checker = verbs.add_parser(
+        "check", help="Read Stop hook JSON on stdin; print a block decision or nothing."
+    )
+    checker.add_argument("--session", default=None, help="Overrides the input's session_id.")
+    checker.set_defaults(handler=_handle_check)

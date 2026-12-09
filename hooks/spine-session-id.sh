@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Prints this hook's session id, or nothing.
 #
-# The hook payload on stdin is authoritative — a subagent carries its own id there,
-# and the environment's belongs to the session that spawned it. Callers that have
-# already consumed stdin pass the payload as $1.
+# The hook payload on stdin is preferred over the environment. A subagent's tool calls
+# carry the parent session's id there (plus `agent_id` and `agent_type`), so a subagent's
+# work counts as the parent session's. Callers that have already consumed stdin pass the
+# payload as $1.
 #
 # Usage: session_id="$(spine_session_id "$payload")"
 spine_session_id() {

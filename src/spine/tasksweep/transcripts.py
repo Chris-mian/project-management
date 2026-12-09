@@ -1,0 +1,227 @@
+"""Messages Chris typed, read from Claude Code transcripts.
+
+Only top-level `<folder>/<session>.jsonl` files are read, so subagent transcripts under
+`<folder>/<session>/subagents/` never are. Personal, scratch and temp folders are never opened.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from ..constants import TASK_PROMPT_CAPTURE_PREFIXES, TASK_PROMPT_FEEDBACK_PREFIX
+from .constants import (
+    DEFAULT_CLAUDE_PROJECTS_DIR,
+    DURATION_PATTERN,
+    DURATION_UNIT_SECONDS,
+    HEADLESS_ENTRYPOINT_PREFIX,
+    HUMAN_ORIGIN_KIND,
+    INTERACTIVE_ENTRYPOINTS,
+    MACHINE_TEXT_PREFIXES,
+    MAX_MAIN_REQUEST_CHARS,
+    MAX_MESSAGE_CHARS,
+    PERSONAL_FOLDER_PREFIX,
+    PRIVILEGE_PATTERN,
+    SCRATCH_FOLDER_MARKER,
+    SPINE_CLAUDE_PROJECTS_DIR_ENV_VAR,
+    SPLICED_BLOCK_PATTERN,
+    SUBAGENTS_DIR_NAME,
+    TEMP_FOLDER_PREFIXES,
+    TRANSCRIPT_GLOB,
+)
+
+USER_ENTRY_TYPE = "user"
+TEXT_BLOCK_TYPE = "text"
+TOOL_RESULT_BLOCK_TYPE = "tool_result"
+ALREADY_CAPTURED_PREFIXES: tuple[str, ...] = (
+    *TASK_PROMPT_CAPTURE_PREFIXES,
+    TASK_PROMPT_FEEDBACK_PREFIX,
+)
+
+
+class InvalidDurationError(ValueError):
+    """A --since value that is not `<n>m`, `<n>h`, `<n>d` or `<n>w`."""
+
+
+@dataclass(frozen=True, slots=True)
+class TypedMessage:
+    """One message Chris typed, cleaned of anything the harness spliced into it."""
+
+    message_id: str
+    session_id: str
+    said_at: datetime
+    text: str
+    cwd: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionMessages:
+    """A session's first request and the typed messages inside the sweep window."""
+
+    session_id: str
+    main_request: str
+    messages: tuple[TypedMessage, ...]
+
+
+def parse_duration(*, text: str) -> timedelta:
+    """`90m`, `1h`, `7d` or `2w` as a timedelta."""
+    match = DURATION_PATTERN.match(text)
+    if match is None:
+        raise InvalidDurationError(f"expected a duration like 1h or 7d, not {text!r}")
+    return timedelta(seconds=int(match.group(1)) * DURATION_UNIT_SECONDS[match.group(2)])
+
+
+def projects_dir() -> Path:
+    """`$SPINE_CLAUDE_PROJECTS_DIR`, else ~/.claude/projects."""
+    override = os.environ.get(SPINE_CLAUDE_PROJECTS_DIR_ENV_VAR)
+    return Path(override or DEFAULT_CLAUDE_PROJECTS_DIR).expanduser()
+
+
+def is_excluded_folder(*, name: str) -> bool:
+    """Personal, scratch and temp folders are never read."""
+    return (
+        name.startswith((PERSONAL_FOLDER_PREFIX, *TEMP_FOLDER_PREFIXES))
+        or SCRATCH_FOLDER_MARKER in name.lower()
+    )
+
+
+def has_privilege_stamp(*, text: str) -> bool:
+    """True when the text carries a privilege stamp anywhere."""
+    return PRIVILEGE_PATTERN.search(text) is not None
+
+
+def transcript_files(*, root: Path, since: datetime) -> tuple[Path, ...]:
+    """Session transcripts touched since `since`, outside excluded folders, oldest first."""
+    if not root.is_dir():
+        return ()
+    cutoff = since.timestamp()
+    found: list[tuple[float, Path]] = []
+    for path in root.glob(TRANSCRIPT_GLOB):
+        if SUBAGENTS_DIR_NAME in path.parts or is_excluded_folder(name=path.parent.name):
+            continue
+        try:
+            modified = path.stat().st_mtime
+        except OSError:
+            continue
+        if path.is_file() and modified >= cutoff:
+            found.append((modified, path))
+    return tuple(path for _, path in sorted(found))
+
+
+def _entries(*, path: Path) -> Iterator[dict[str, object]]:
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(entry, dict):
+                    yield entry
+    except OSError:
+        return
+
+
+def _raw_text(*, content: object) -> str | None:
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return None
+    blocks = [block for block in content if isinstance(block, dict)]
+    if any(block.get("type") == TOOL_RESULT_BLOCK_TYPE for block in blocks):
+        return None
+    return "\n".join(
+        str(block.get("text", "")) for block in blocks if block.get("type") == TEXT_BLOCK_TYPE
+    )
+
+
+def _is_typed_by_chris(*, entry: dict[str, object], entrypoint: str) -> bool:
+    if entry.get("type") != USER_ENTRY_TYPE:
+        return False
+    if entry.get("isSidechain") or entry.get("isMeta") or entry.get("isCompactSummary"):
+        return False
+    if "toolUseResult" in entry:
+        return False
+    origin = entry.get("origin")
+    if isinstance(origin, dict):
+        return origin.get("kind") == HUMAN_ORIGIN_KIND
+    return entrypoint in INTERACTIVE_ENTRYPOINTS and origin is None
+
+
+def clean_typed_text(*, raw: str, has_origin: bool) -> str | None:
+    """The text with spliced blocks removed; None when nothing of Chris's is left.
+
+    A message with a privilege stamp anywhere, spliced parts included, is None.
+    """
+    if has_privilege_stamp(text=raw):
+        return None
+    if not has_origin and raw.lstrip().startswith(MACHINE_TEXT_PREFIXES):
+        return None
+    cleaned = SPLICED_BLOCK_PATTERN.sub(" ", raw).strip()
+    if not cleaned or cleaned.lower().startswith(ALREADY_CAPTURED_PREFIXES):
+        return None
+    return cleaned
+
+
+def _said_at(*, entry: dict[str, object]) -> datetime | None:
+    stamp = entry.get("timestamp")
+    if not isinstance(stamp, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _typed_message(
+    *, entry: dict[str, object], entrypoint: str, fallback_session: str
+) -> TypedMessage | None:
+    if not _is_typed_by_chris(entry=entry, entrypoint=entrypoint):
+        return None
+    message = entry.get("message")
+    raw = _raw_text(content=message.get("content") if isinstance(message, dict) else None)
+    said_at = _said_at(entry=entry)
+    if raw is None or said_at is None:
+        return None
+    text = clean_typed_text(raw=raw, has_origin=isinstance(entry.get("origin"), dict))
+    if text is None:
+        return None
+    session_id = str(entry.get("sessionId") or fallback_session)
+    return TypedMessage(
+        message_id=str(entry.get("uuid") or f"{session_id}@{said_at.isoformat()}"),
+        session_id=session_id,
+        said_at=said_at,
+        text=text[:MAX_MESSAGE_CHARS],
+        cwd=str(entry.get("cwd") or ""),
+    )
+
+
+def read_session(*, path: Path, since: datetime) -> SessionMessages | None:
+    """The session's typed messages since `since`; None for a headless run or none typed."""
+    entrypoint = ""
+    main_request: str | None = None
+    in_window: list[TypedMessage] = []
+    for entry in _entries(path=path):
+        if not entrypoint and isinstance(entry.get("entrypoint"), str):
+            entrypoint = str(entry["entrypoint"])
+            if entrypoint.startswith(HEADLESS_ENTRYPOINT_PREFIX):
+                return None
+        typed = _typed_message(entry=entry, entrypoint=entrypoint, fallback_session=path.stem)
+        if typed is None:
+            continue
+        if main_request is None:
+            main_request = typed.text[:MAX_MAIN_REQUEST_CHARS]
+        if typed.said_at >= since:
+            in_window.append(typed)
+    if not in_window or main_request is None:
+        return None
+    return SessionMessages(
+        session_id=in_window[0].session_id,
+        main_request=main_request,
+        messages=tuple(in_window),
+    )

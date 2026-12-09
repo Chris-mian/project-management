@@ -177,6 +177,30 @@ button:hover{opacity:.9}
 .daygroup.is-p1 .dayname{color:var(--warn)}
 .daytotals{font-family:var(--mono);font-size:.75rem;color:var(--muted)}
 .daytotals .late{color:var(--problem);font-weight:600}
+.kgroups{display:flex;flex-direction:column;gap:.9rem}
+.kgroup{display:flex;flex-direction:column;gap:.35rem}
+.kgroup>summary{cursor:pointer;list-style:none}
+.kgroup>summary::-webkit-details-marker{display:none}
+.kgroup.is-needs_you .dayname{color:var(--warn)}
+.krow{background:var(--sunk);border-radius:2px;border-left:3px solid var(--edge,var(--rule));margin-top:.35rem}
+.krow.is-stale{--edge:var(--warn)}
+.krow>summary{display:flex;gap:.6rem;align-items:baseline;flex-wrap:wrap;
+  padding:.4rem .5rem;cursor:pointer;list-style:none}
+.krow>summary::-webkit-details-marker{display:none}
+.kid{font-family:var(--mono);font-size:.72rem;color:var(--faint);white-space:nowrap}
+.ktitle{flex:1;font-size:.875rem;min-width:10rem}
+.kgoal,.kticket{font-family:var(--mono);font-size:.68rem;color:var(--accent);
+  border:1px solid var(--rule);border-radius:999px;padding:.05em .5em;white-space:nowrap}
+.kstatus{font-size:.8rem;color:var(--muted)}
+.kwhen{font-family:var(--mono);font-size:.68rem;color:var(--faint);white-space:nowrap}
+.kbody{padding:.2rem .7rem .7rem;display:flex;flex-direction:column;gap:.6rem}
+.kbody .eyebrow{margin:0 0 .2rem}
+.kbody pre{margin:0;padding:.5rem .6rem;background:var(--surface);border-radius:2px;
+  font-family:var(--mono);font-size:.75rem;white-space:pre-wrap;overflow-x:auto}
+.kfacts{font-family:var(--mono);font-size:.72rem;color:var(--muted);
+  display:flex;gap:.9rem;flex-wrap:wrap;word-break:break-all}
+.kfacts a{color:var(--accent)}
+.taskform input#task-title{min-width:18rem}
 footer{border-top:1px solid var(--rule);padding-top:1.2rem;font-size:.8rem;color:var(--faint)}
 code{font-family:var(--mono);font-size:.85em;background:var(--sunk);padding:.1em .35em;border-radius:2px}
 """
@@ -450,6 +474,127 @@ async function addTodo(ev){
   }catch(e){alert('Could not add: '+e.message)}
 }
 
+// The task board. Groups and rows come from /api/tasks, the same data as
+// `spine taskboard --json`; which rows are open survives a reload.
+let taskNeedsYou=0;
+const openTaskRows=new Set(),openTaskGroups=new Set();
+const TASK_GO_STEPS=['saved','card_ready'];
+const TASK_CLOSED_STEPS=['done','dropped'];
+const NO_GOAL='no goal yet',NO_TICKET='none';
+
+function taskButton(label,run){
+  const b=document.createElement('button');b.type='button';b.textContent=label;
+  b.addEventListener('click',ev=>{ev.preventDefault();run()});
+  return b;
+}
+
+async function taskAct(path,fields){
+  try{
+    const j=await postForm(path,fields).then(r=>r.json());
+    if(j.error){alert(j.error);return}
+    await keepingScroll(()=>loadTasks());
+  }catch(e){alert(e.message)}
+}
+
+function taskActions(t){
+  const acts=el('div','acts');
+  const setState=action=>()=>taskAct('/api/task/state',{id:t.id,action:action});
+  if(TASK_GO_STEPS.includes(t.step))acts.append(taskButton('Go',()=>taskAct('/api/task/go',{id:t.id})));
+  if(t.step==='suggested')acts.append(taskButton('Keep',setState('keep')),
+    taskButton('Discard',setState('discard')));
+  if(!TASK_CLOSED_STEPS.includes(t.step))acts.append(taskButton('Done',setState('done')),
+    taskButton('Drop',()=>{if(confirm('Drop '+t.id+' without doing it?'))setState('drop')()}));
+  return acts;
+}
+
+function taskSection(label,text){
+  if(!text)return null;
+  const box=el('div');
+  box.append(el('p','eyebrow',label),el('pre',null,text));
+  return box;
+}
+
+function taskFacts(t){
+  const facts=el('div','kfacts');
+  (t.links||[]).forEach(l=>{const a=document.createElement('a');a.href=l.url;
+    a.textContent=l.label;a.target='_blank';a.rel='noopener';facts.append(a)});
+  [['pr',t.pr&&!(t.links||[]).length?t.pr:''],['branch',t.branch],['worktree',t.worktree],
+   ['kind',t.kind],['size',t.size]].filter(([,v])=>v).forEach(([k,v])=>facts.append(el('span',null,k+' '+v)));
+  return facts;
+}
+
+function taskRow(t){
+  const row=document.createElement('details');
+  row.className='krow'+(t.stale?' is-stale':'');
+  row.open=openTaskRows.has(t.id);
+  row.addEventListener('toggle',()=>{row.open?openTaskRows.add(t.id):openTaskRows.delete(t.id)});
+  const head=document.createElement('summary');
+  head.append(el('span','kid',t.id),el('span','ktitle',t.title),
+    el('span','kgoal',t.goal||NO_GOAL),el('span','kticket',t.ticket||NO_TICKET),
+    el('span','kstatus',t.status));
+  const when=[t.machine,t.age?'updated '+t.age:''].filter(Boolean).join(' · ');
+  if(when)head.append(el('span','kwhen',when));
+  if(t.stale)head.append(el('span','sev warn','stale'));
+  const body=el('div','kbody');
+  [taskSection('card',t.card),taskSection('result so far',t.result),
+   taskSection('what is missing',t.missing),
+   taskSection('open questions',(t.questions||[]).map(q=>'- '+q).join('\\n'))]
+    .filter(Boolean).forEach(n=>body.append(n));
+  body.append(taskFacts(t),taskActions(t));
+  row.append(head,body);
+  return row;
+}
+
+function taskGroup(g){
+  const box=document.createElement('details');
+  box.className='kgroup is-'+g.key;
+  box.open=g.expanded?!openTaskGroups.has('-'+g.key):openTaskGroups.has(g.key);
+  box.addEventListener('toggle',()=>{
+    const k=g.expanded?'-'+g.key:g.key;
+    (box.open!==g.expanded)?openTaskGroups.add(k):openTaskGroups.delete(k);
+  });
+  const head=document.createElement('summary');head.className='dayhead';
+  head.append(el('span','dayname',g.label),el('span','daycount',String(g.count)));
+  box.append(head);
+  if(!g.tasks.length){box.append(el('div','dayempty',EMPTY_DAY_TEXT));return box}
+  g.tasks.forEach(t=>box.append(taskRow(t)));
+  return box;
+}
+
+function taskStats(j){
+  const shares=(j.feedback_by_kind||[]).map(k=>k.kind+' '+k.unchanged+'/'+k.accepted);
+  const parts=['cards accepted without changes: '+(shares.join(', ')||'none yet'),
+    'tiny '+(j.tiny_count||0),'no card '+(j.waived_count||0)];
+  if((j.problems||[]).length)parts.push(j.problems.length+' unreadable task files');
+  return parts.join('  ·  ');
+}
+
+async function loadTasks(){
+  const host=document.getElementById('taskgroups');
+  const stats=document.getElementById('taskstats');
+  try{
+    const j=await fetch('/api/tasks').then(r=>r.json());
+    if(j.error){swapIn(host,el('p','err',j.error));return}
+    const shown=(j.groups||[]).filter(g=>g.count||g.key==='needs_you');
+    swapIn(host,shown.map(taskGroup));
+    stats.textContent=taskStats(j);
+    taskNeedsYou=j.needs_you_count||0;
+    updateTitle();
+  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
+}
+
+async function addTask(ev){
+  ev.preventDefault();
+  const title=document.getElementById('task-title');
+  try{
+    const j=await postForm('/api/task/add',{title:title.value}).then(r=>r.json());
+    if(j.error){alert(j.error);return}
+    title.value='';
+    await keepingScroll(()=>loadTasks());
+    title.focus();
+  }catch(e){alert('Could not add: '+e.message)}
+}
+
 function pickRow(d,isCut){
   const li=el('li','pickrow'+(isCut?' cut':''));
   li.append(el('span','doc',d.doc_id),el('span','grp',d.read_when),
@@ -518,7 +663,7 @@ async function refreshPendingTotal(){
 let todoAttention=0,decisionsPending=0;
 
 function updateTitle(){
-  const total=todoAttention+decisionsPending;
+  const total=todoAttention+decisionsPending+taskNeedsYou;
   document.title=total?'('+total+') spine':'spine';
 }
 
@@ -663,9 +808,11 @@ async function runPick(ev){
 
 document.getElementById('pickform').addEventListener('submit',runPick);
 document.getElementById('todoform').addEventListener('submit',addTodo);
+document.getElementById('taskform').addEventListener('submit',addTask);
 document.getElementById('tviews').addEventListener('click',ev=>{
   const b=ev.target.closest('[data-view]');if(b)setTodoView(b.dataset.view);
 });
+loadTasks();
 loadTodos();
 loadProjects();
 loadSessions();
@@ -693,6 +840,19 @@ def render_page() -> str:
     <p class="sub">What is due today, where each project stands, and what spine would load.</p>
     <a id="pending" class="pending" href="#proposals-card" hidden></a>
   </header>
+
+  <section class="card" id="tasks-card">
+    <div>
+      <p class="eyebrow">what you asked for</p>
+      <h2>Tasks</h2>
+    </div>
+    <form id="taskform" class="taskform">
+      <input id="task-title" placeholder="what do you want done" aria-label="New task">
+      <button type="submit">Add</button>
+    </form>
+    <div class="kgroups" id="taskgroups"><p class="quiet">Loading...</p></div>
+    <p class="daytotals" id="taskstats"></p>
+  </section>
 
   <section class="card" id="todos-card">
     <div>

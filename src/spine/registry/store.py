@@ -13,6 +13,7 @@ from ..constants import (
     REGISTRY_KEY_CODE_PATH_GLOBS,
     REGISTRY_KEY_DOCS_DIR,
     REGISTRY_KEY_LINEAR_PROJECT,
+    REGISTRY_KEY_MUST_READ,
     REGISTRY_KEY_NAME,
     REGISTRY_KEY_PATH_GLOBS,
     REGISTRY_KEY_REPOS,
@@ -106,6 +107,7 @@ def _project_from_table(*, slug: str, table: object) -> Project:
         ),
         authors=_string_tuple(slug=slug, table=table, key=REGISTRY_KEY_AUTHORS),
         linear_project=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_LINEAR_PROJECT),
+        must_read=_string_tuple(slug=slug, table=table, key=REGISTRY_KEY_MUST_READ),
     )
 
 
@@ -156,6 +158,8 @@ def _render_project(*, project: Project) -> str:
         lines.append(
             f"{REGISTRY_KEY_LINEAR_PROJECT} = {_render_string(value=project.linear_project)}"
         )
+    if project.must_read:
+        lines.append(f"{REGISTRY_KEY_MUST_READ} = {_render_array(values=project.must_read)}")
     return "\n".join(lines) + "\n\n"
 
 

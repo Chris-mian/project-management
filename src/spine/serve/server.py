@@ -24,6 +24,10 @@ from .api import (
     proposals_payload,
     sessions_payload,
     steer_payload,
+    task_add_payload,
+    task_go_payload,
+    task_state_payload,
+    tasks_payload,
     todo_add_payload,
     todo_defer_payload,
     todo_priority_payload,
@@ -47,6 +51,10 @@ TODO_ADD_PATH = "/api/todo/add"
 TODO_STATE_PATH = "/api/todo/state"
 TODO_DEFER_PATH = "/api/todo/defer"
 TODO_PRIORITY_PATH = "/api/todo/priority"
+TASKS_PATH = "/api/tasks"
+TASK_ADD_PATH = "/api/task/add"
+TASK_GO_PATH = "/api/task/go"
+TASK_STATE_PATH = "/api/task/state"
 MUTATING_PATHS = frozenset(
     {
         STEER_PATH,
@@ -56,6 +64,9 @@ MUTATING_PATHS = frozenset(
         TODO_STATE_PATH,
         TODO_DEFER_PATH,
         TODO_PRIORITY_PATH,
+        TASK_ADD_PATH,
+        TASK_GO_PATH,
+        TASK_STATE_PATH,
     }
 )
 ID_PARAM = "id"
@@ -155,6 +166,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if parsed.path == TODOS_PATH:
             self._send_json(status=HTTP_OK, payload=todos_payload())
             return
+        if parsed.path == TASKS_PATH:
+            self._send_json(status=HTTP_OK, payload=tasks_payload())
+            return
         if parsed.path in MUTATING_PATHS:
             self._send_json(
                 status=HTTP_METHOD_NOT_ALLOWED,
@@ -214,6 +228,15 @@ def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
         return todo_defer_payload(
             todo_id=_first(params=params, name=ID_PARAM),
             due=_first(params=params, name=DUE_PARAM),
+        )
+    if path == TASK_ADD_PATH:
+        return task_add_payload(title=_first(params=params, name=TITLE_PARAM))
+    if path == TASK_GO_PATH:
+        return task_go_payload(task_id=_first(params=params, name=ID_PARAM))
+    if path == TASK_STATE_PATH:
+        return task_state_payload(
+            task_id=_first(params=params, name=ID_PARAM),
+            action=_first(params=params, name=ACTION_PARAM),
         )
     if path == DECIDE_PATH:
         return decide_payload(

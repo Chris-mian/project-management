@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ..constants import EVERY_TIME_RESERVED_LINES
 from ..model import Doc, Project, ReadWhen
 
@@ -34,6 +36,9 @@ BRIEF_INDEX_STAMP_HINT = (
     "`spine session set --project <slug>`."
 )
 BRIEF_INDEX_LINE_TEMPLATE = "- `{path}` — {brief}"
+MUST_READ_HEADER_TEMPLATE = "## Must read for {name} (`{slug}`)"
+MUST_READ_BODY = "Open each of these before writing the card; the card gate checks for them."
+MUST_READ_LINE_TEMPLATE = "- `{path}`"
 BRIEF_INDEX_UNBRIEFED_TEMPLATE = "- `{path}`"
 
 
@@ -93,6 +98,21 @@ def render_task_context(*, project: Project, docs: tuple[Doc, ...]) -> str:
     blocks = [f"## {project.name} (`{project.slug}`) — for this task"]
     blocks.extend(_render_doc(doc=doc) for doc in docs)
     return DOC_SEPARATOR.join(blocks)
+
+
+def must_read_paths(*, project: Project) -> tuple[Path, ...]:
+    """The project's must-read paths with `~` expanded, in registry order."""
+    return tuple(Path(entry).expanduser() for entry in project.must_read)
+
+
+def render_must_read(*, project: Project) -> str:
+    """The block naming the files a task on this project must open, or empty when none."""
+    paths = must_read_paths(project=project)
+    if not paths:
+        return NO_PROJECT_MESSAGE
+    lines = "\n".join(MUST_READ_LINE_TEMPLATE.format(path=path) for path in paths)
+    header = MUST_READ_HEADER_TEMPLATE.format(name=project.name, slug=project.slug)
+    return DOC_SEPARATOR.join((header, MUST_READ_BODY, lines))
 
 
 def render_ambiguity(

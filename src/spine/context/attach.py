@@ -21,6 +21,7 @@ from ..model import Project
 GIT_BRANCH_COMMAND = ("git", "rev-parse", "--abbrev-ref", "HEAD")
 GIT_REMOTE_COMMAND = ("git", "remote", "get-url", "origin")
 GIT_TIMEOUT_SECONDS = 3
+TASK_SOURCE = "task"
 STAMP_SOURCE = "stamp"
 CHECKOUT_SOURCE = "checkout"
 INFERRED_SOURCE = "inferred"
@@ -65,6 +66,23 @@ def current_repo(*, cwd: Path) -> str | None:
     if len(parts) < 2:
         return None
     return "/".join(parts[-2:])
+
+
+def _from_task(*, session_id: str | None, registry) -> Attachment | None:
+    """The goal of the session's task, when it names a registered project."""
+    from .bound import bound_task
+
+    task = bound_task(session_id=session_id)
+    if task is None or task.goal is None:
+        return None
+    project = registry.get(task.goal)
+    if project is None:
+        return None
+    return Attachment(
+        projects=(project,),
+        source=TASK_SOURCE,
+        evidence=(f"task {task.task_id} goal {task.goal}",),
+    )
 
 
 def _from_stamp(*, session_id: str | None, registry) -> Attachment | None:
@@ -150,7 +168,7 @@ def _from_signals(*, cwd: Path, registry, opening_prompt: str | None = None) -> 
 def attach(
     *, cwd: Path, session_id: str | None = None, opening_prompt: str | None = None
 ) -> Attachment:
-    """The session's projects: its stamp, then this worktree's answer, then signals.
+    """The session's projects: its task's goal, its stamp, this worktree's answer, then signals.
 
     `opening_prompt` is what the session said it is about. A checkout shared by several
     projects carries no signal that separates them, so resolution has to wait for one.
@@ -158,6 +176,9 @@ def attach(
     from ..registry import load_registry
 
     registry = load_registry()
+    from_task = _from_task(session_id=session_id, registry=registry)
+    if from_task is not None:
+        return from_task
     stamped = _from_stamp(session_id=session_id, registry=registry)
     if stamped is not None:
         return stamped

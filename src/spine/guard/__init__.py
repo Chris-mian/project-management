@@ -97,6 +97,23 @@ def _handle_steering(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _handle_card(args: argparse.Namespace) -> int:
+    try:
+        from .card import check_card
+
+        verdict = check_card(
+            session_id=_session_id(override=args.session),
+            tool=args.tool,
+            path=args.path,
+            agent_type=args.agent_type,
+            transcript=args.transcript,
+        )
+    except Exception as failure:  # noqa: BLE001 - a gate failure must never block work
+        print(f"spine: card gate error, allowing: {failure!r}", file=sys.stderr)
+        return EXIT_OK
+    return _report(verdict=verdict)
+
+
 def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     """Attach `spine guard` to the CLI."""
     parser = subparsers.add_parser("guard", help="Checks that fire at work boundaries.")
@@ -110,6 +127,14 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     publisher = verbs.add_parser("publish", help="Check work about to leave the session.")
     publisher.add_argument("--session", default=None)
     publisher.set_defaults(handler=_handle_publish)
+
+    card = verbs.add_parser("card", help="Refuse edits and agent launches until a card is on file.")
+    card.add_argument("--session", default=None)
+    card.add_argument("--tool", required=True)
+    card.add_argument("--path", default=None)
+    card.add_argument("--agent-type", dest="agent_type", default=None)
+    card.add_argument("--transcript", default=None)
+    card.set_defaults(handler=_handle_card)
 
     steering = verbs.add_parser("steering", help="Pick up and apply queued instructions.")
     steering.add_argument("--session", default=None)
