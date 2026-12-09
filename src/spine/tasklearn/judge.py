@@ -12,6 +12,7 @@ import os
 from collections.abc import Sequence
 from typing import Protocol
 
+from ..classify.cli_client import cli_client_or_none, is_auth_failure
 from ..classify.client import (
     ADAPTIVE_THINKING,
     EPHEMERAL_CACHE,
@@ -76,19 +77,26 @@ def parse_match(*, payload: str, count: int) -> int | None:
 
 
 class ModelCorrectionJudge:
-    """Asks the classifier model; refuses before any call when no API key is set."""
+    """Asks the classifier model, by API key or, failing that, the `claude` login."""
 
     def __init__(self, *, client: object | None = None) -> None:
         self._client = client
 
     def _ensure_client(self) -> object:
+        """The API client when a key is set; otherwise the `claude` command line on its login."""
         if self._client is None:
+            command_line = cli_client_or_none()
             if not os.environ.get(ANTHROPIC_API_KEY_ENV_VAR):
-                raise ModelUnavailableError(f"{ANTHROPIC_API_KEY_ENV_VAR} is not set")
+                if command_line is None:
+                    raise ModelUnavailableError(f"{ANTHROPIC_API_KEY_ENV_VAR} is not set")
+                self._client = command_line
+                return self._client
             try:
                 self._client = load_anthropic_client()
             except ModelUnavailableError:
-                raise
+                if command_line is None:
+                    raise
+                self._client = command_line
             except Exception as failure:
                 raise ModelUnavailableError(f"cannot create the model client: {failure}") from failure
         return self._client
@@ -96,34 +104,43 @@ class ModelCorrectionJudge:
     def same_as(self, *, kind: str, correction: str, earlier: Sequence[str]) -> int | None:
         if not earlier:
             return None
-        client = self._ensure_client()
         try:
-            response = client.messages.create(  # type: ignore[attr-defined]
-                model=CLASSIFIER_MODEL_ID,
-                max_tokens=CLASSIFIER_MAX_TOKENS,
-                thinking=ADAPTIVE_THINKING,
-                output_config={
-                    "effort": CLASSIFIER_EFFORT,
-                    "format": {"type": JSON_SCHEMA_FORMAT, "schema": match_schema()},
-                },
-                system=[
-                    {
-                        "type": TEXT_BLOCK_TYPE,
-                        "text": JUDGE_SYSTEM_PROMPT,
-                        "cache_control": EPHEMERAL_CACHE,
-                    }
-                ],
-                messages=[
-                    {
-                        "role": USER_ROLE,
-                        "content": judge_prompt(
-                            kind=kind, correction=correction, earlier=earlier
-                        ),
-                    }
-                ],
-            )
+            response = self._request(kind=kind, correction=correction, earlier=earlier)
+        except ModelUnavailableError:
+            raise
         except Exception as failure:
-            raise ModelUnavailableError(f"same-correction check failed: {failure}") from failure
+            command_line = cli_client_or_none() if is_auth_failure(failure=failure) else None
+            if command_line is None:
+                raise ModelUnavailableError(f"same-correction check failed: {failure}") from failure
+            # The key was turned down: use the login for this call and the rest of the run.
+            self._client = command_line
+            response = self._request(kind=kind, correction=correction, earlier=earlier)
         if getattr(response, "stop_reason", None) == REFUSAL_STOP_REASON:
             raise ClassifierRefusedError("the model declined the same-correction check")
         return parse_match(payload=first_text_block(response=response), count=len(earlier))
+
+    def _request(self, *, kind: str, correction: str, earlier: Sequence[str]) -> object:
+        return self._ensure_client().messages.create(  # type: ignore[attr-defined]
+            model=CLASSIFIER_MODEL_ID,
+            max_tokens=CLASSIFIER_MAX_TOKENS,
+            thinking=ADAPTIVE_THINKING,
+            output_config={
+                "effort": CLASSIFIER_EFFORT,
+                "format": {"type": JSON_SCHEMA_FORMAT, "schema": match_schema()},
+            },
+            system=[
+                {
+                    "type": TEXT_BLOCK_TYPE,
+                    "text": JUDGE_SYSTEM_PROMPT,
+                    "cache_control": EPHEMERAL_CACHE,
+                }
+            ],
+            messages=[
+                {
+                    "role": USER_ROLE,
+                    "content": judge_prompt(
+                        kind=kind, correction=correction, earlier=earlier
+                    ),
+                }
+            ],
+        )

@@ -21,3 +21,5 @@ def offline_classifier(monkeypatch: pytest.MonkeyPatch) -> None:
         raise ModelUnavailableError(OFFLINE_CLASSIFIER_MESSAGE)
 
     monkeypatch.setattr("spine.classify.AnthropicClassifier", refuse_to_reach_the_api)
+    # No test may start a real `claude` process either.
+    monkeypatch.setenv("SPINE_MODEL_CLI", "off")

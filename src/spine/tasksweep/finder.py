@@ -12,6 +12,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from ..classify.cli_client import cli_client_or_none, is_auth_failure
 from ..classify.client import (
     ADAPTIVE_THINKING,
     EPHEMERAL_CACHE,
@@ -157,37 +158,55 @@ class WantFinder:
         self._client = client
 
     def _ensure_client(self) -> object:
+        """The API client when a key is set; otherwise the `claude` command line on its login."""
         if self._client is None:
-            if not os.environ.get(ANTHROPIC_API_KEY_ENV_VAR):
+            command_line = cli_client_or_none()
+            if os.environ.get(ANTHROPIC_API_KEY_ENV_VAR):
+                try:
+                    self._client = load_anthropic_client()
+                except ModelUnavailableError:
+                    if command_line is None:
+                        raise
+                    self._client = command_line
+            elif command_line is None:
                 raise ModelUnavailableError(f"no {ANTHROPIC_API_KEY_ENV_VAR} set")
-            self._client = load_anthropic_client()
+            else:
+                self._client = command_line
         return self._client
 
     def _create(self, *, user_prompt: str) -> object:
         try:
-            return self._ensure_client().messages.create(  # type: ignore[attr-defined]
-                model=CLASSIFIER_MODEL_ID,
-                max_tokens=CLASSIFIER_MAX_TOKENS,
-                thinking=ADAPTIVE_THINKING,
-                output_config={
-                    "effort": CLASSIFIER_EFFORT,
-                    "format": {"type": JSON_SCHEMA_FORMAT, "schema": wants_schema()},
-                },
-                system=[
-                    {
-                        "type": TEXT_BLOCK_TYPE,
-                        "text": SYSTEM_PROMPT,
-                        "cache_control": EPHEMERAL_CACHE,
-                    }
-                ],
-                messages=[{"role": USER_ROLE, "content": user_prompt}],
-            )
+            return self._request(user_prompt=user_prompt)
         except ModelUnavailableError:
             raise
         except Exception as failure:
-            raise ModelUnavailableError(
-                f"sweep model call failed: {type(failure).__name__}: {failure}"
-            ) from failure
+            command_line = cli_client_or_none() if is_auth_failure(failure=failure) else None
+            if command_line is None:
+                raise ModelUnavailableError(
+                    f"sweep model call failed: {type(failure).__name__}: {failure}"
+                ) from failure
+            # The key was turned down: use the login for this call and the rest of the run.
+            self._client = command_line
+            return self._request(user_prompt=user_prompt)
+
+    def _request(self, *, user_prompt: str) -> object:
+        return self._ensure_client().messages.create(  # type: ignore[attr-defined]
+            model=CLASSIFIER_MODEL_ID,
+            max_tokens=CLASSIFIER_MAX_TOKENS,
+            thinking=ADAPTIVE_THINKING,
+            output_config={
+                "effort": CLASSIFIER_EFFORT,
+                "format": {"type": JSON_SCHEMA_FORMAT, "schema": wants_schema()},
+            },
+            system=[
+                {
+                    "type": TEXT_BLOCK_TYPE,
+                    "text": SYSTEM_PROMPT,
+                    "cache_control": EPHEMERAL_CACHE,
+                }
+            ],
+            messages=[{"role": USER_ROLE, "content": user_prompt}],
+        )
 
     def find(
         self,
