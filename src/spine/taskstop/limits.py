@@ -33,6 +33,9 @@ BLOCK_MARKER_SUFFIX = ".turn"
 WELL_KNOWN_LABELS = frozenset(
     {"S3", "Q1", "Q2", "Q3", "Q4", "H1", "H2", "M1", "M2", "M3", "M4", "V8", "X11"}
 )
+# One unexplained letter label is most often a product name (`Cloudflare R2`); this many
+# distinct ones look like a label scheme the reply made up.
+MIN_UNEXPLAINED_LETTER_LABELS = 2
 # Letters used as task id prefixes (`T42` on the Mac, `D7` on the devbox).
 TASK_ID_LETTERS = frozenset({"T", "D"})
 # `W38` is an ISO week number.

@@ -17,6 +17,7 @@ from spine.constants import (
     SPINE_CLAUDE_CONFIG_DIR_ENV_VAR,
     SPINE_HOME_ENV_VAR,
     SPINE_TASKS_DIR_ENV_VAR,
+    TASK_GATE_SINCE_FILE_NAME,
 )
 from spine.task.store import SessionTasks, TaskStore
 from spine.taskstop import decide
@@ -32,6 +33,7 @@ CLEAN_REPLY = "Done. The tests pass."
 SCRUBBED_ENV_VARS = (
     "SPINE_TASK_ID",
     "SPINE_DISABLED",
+    "SPINE_TASK_GATE",
     "SPINE_SESSION_ID",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_SESSION_ID",
@@ -47,6 +49,17 @@ def isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(SPINE_CLAUDE_CONFIG_DIR_ENV_VAR, str(tmp_path / "claude-config"))
     for name in SCRUBBED_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
+    _write_gate_since(moment=datetime.now(UTC) - timedelta(days=1))
+
+
+def _gate_since_path() -> Path:
+    return Path(os.environ[SPINE_HOME_ENV_VAR]) / TASK_GATE_SINCE_FILE_NAME
+
+
+def _write_gate_since(*, moment: datetime) -> None:
+    path = _gate_since_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(moment.isoformat(), encoding="utf-8")
 
 
 def _stamp(*, moment: datetime) -> str:
@@ -276,6 +289,38 @@ def test_spine_disabled_skips_everything(tmp_path: Path) -> None:
     assert decide(payload=_payload(transcript=transcript), environ=environ) is None
 
 
+def test_the_task_gate_kill_switch_skips_everything(tmp_path: Path) -> None:
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=12, start=_past())
+    environ = {**ATTENDED, "SPINE_TASK_GATE": " OFF "}
+    assert decide(payload=_payload(transcript=transcript), environ=environ) is None
+
+
+def test_no_gate_since_file_only_warns(tmp_path: Path) -> None:
+    _gate_since_path().unlink()
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=12, start=_past())
+    assert decide(payload=_payload(transcript=transcript), environ=ATTENDED) is None
+
+
+def test_a_session_started_before_the_gate_only_warns(tmp_path: Path) -> None:
+    start = _past()
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=12, start=start)
+    _write_gate_since(moment=start)
+    assert decide(payload=_payload(transcript=transcript), environ=ATTENDED) is None
+
+
+def test_a_session_with_an_unknown_start_only_warns(tmp_path: Path) -> None:
+    payload = _payload(transcript=tmp_path / "missing.jsonl", reply="R1 and R3 are done.")
+    assert decide(payload=payload, environ=ATTENDED) is None
+
+
+def test_spine_task_id_still_needs_a_session_newer_than_the_gate(tmp_path: Path) -> None:
+    task = TaskStore().add(title="Worker task", request="Worker task", source="t")
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=4, start=_future())
+    _gate_since_path().unlink()
+    environ = {**UNATTENDED, "SPINE_TASK_ID": task.task_id}
+    assert decide(payload=_payload(transcript=transcript), environ=environ) is None
+
+
 def test_a_turn_is_blocked_at_most_once(tmp_path: Path) -> None:
     transcript = _transcript(tmp_path=tmp_path, tool_calls=12, start=_past())
     payload = _payload(transcript=transcript)
@@ -307,9 +352,9 @@ def test_the_first_failed_check_wins(tmp_path: Path) -> None:
 
 def test_a_bad_reply_blocks_when_the_work_checks_pass(tmp_path: Path) -> None:
     transcript = _transcript(tmp_path=tmp_path, tool_calls=0, start=_past())
-    payload = _payload(transcript=transcript, reply="I went with Plan B and U5.")
+    payload = _payload(transcript=transcript, reply="I went with Plan B, U5 and R7.")
     reason = decide(payload=payload, environ=ATTENDED)
-    assert reason is not None and "Plan B" in reason and "U5" in reason
+    assert reason is not None and "Plan B, U5, R7" in reason
 
 
 # ---- transcript tail ------------------------------------------------------------------------
@@ -408,7 +453,10 @@ def test_unexplained_labels_fail() -> None:
     [
         ("Hides only reach mixes under option 2. Option 1 covers takedowns.", "Option 2, Option 1"),
         ("Q5–Q8 are still open.", "Q5, Q8"),
-        ("Check the P7 line.", "P7"),
+        ("Check the P7 and P9 lines.", "P7, P9"),
+        ("R1 and R3 are done.", "R1, R3"),
+        ("We went with option 4.", "Option 4"),
+        ("Cloudflare R2 holds it; we went with option 4.", "Option 4"),
     ],
 )
 def test_labels_seen_in_real_replies_still_fail(reply: str, labels: str) -> None:
@@ -435,6 +483,16 @@ def test_labels_seen_in_real_replies_still_fail(reply: str, labels: str) -> None
         "Product questions Q1–Q8 are waiting on review.",
         "Blocked on a product call (Q5–Q8).",
         "Budget cap per debate (W38 hit $541).",
+        "Cloudflare R2 holds the files.",
+        "The L2 cache misses more now.",
+        "Moved the job to a G5 instance.",
+        "Uploads land in the B2 bucket.",
+        "Added a C4 diagram for the service.",
+        "The bug is at card.py:L42.",
+        "See card.py:L42 and the U5 note.",
+        "See reply.py:12-L40 and the U5 note.",
+        "`R1` and U5 are done.",
+        "U5 is done\n```\nR1 R2 R3\n```",
     ],
 )
 def test_explained_or_exempt_labels_pass(reply: str) -> None:
@@ -517,6 +575,50 @@ def test_the_hook_script_blocks_and_honours_spine_disabled(tmp_path: Path) -> No
     blocked = _run_hook(tmp_path=tmp_path, payload=payload, extra_env=ATTENDED)
     assert blocked.returncode == 0
     assert json.loads(blocked.stdout)["decision"] == "block"
+
+
+def test_the_hook_script_honours_the_task_gate_kill_switch(tmp_path: Path) -> None:
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=9, start=_past())
+    extra_env = {**ATTENDED, "SPINE_TASK_GATE": "off"}
+    result = _run_hook(
+        tmp_path=tmp_path, payload=_payload(transcript=transcript), extra_env=extra_env
+    )
+    assert result.returncode == 0 and result.stdout == ""
+
+
+def test_the_hook_script_passes_a_session_id_that_starts_with_a_dash(tmp_path: Path) -> None:
+    session_id = "-dash-session"
+    task = TaskStore().add(title="Dash task", request="Dash task", source="t")
+    SessionTasks().bind(session_id=session_id, task_id=task.task_id)
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=3, start=_future())
+    extra_env = {**ATTENDED, "SPINE_SESSION_ID": session_id}
+    result = _run_hook(
+        tmp_path=tmp_path, payload=_payload(transcript=transcript), extra_env=extra_env
+    )
+    assert result.returncode == 0
+    assert f"--id {task.task_id}" in json.loads(result.stdout)["reason"]
+
+
+def test_the_hook_script_prints_nothing_when_spine_fails(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    fake_spine = bin_dir / "spine"
+    fake_spine.write_text(
+        '#!/bin/sh\necho \'{"decision":"block","reason":"half"}\'\nexit 3\n', encoding="utf-8"
+    )
+    fake_spine.chmod(0o755)
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=9, start=_past())
+    env = {"HOME": str(tmp_path), "PATH": f"{bin_dir}:/usr/bin:/bin", **ATTENDED}
+    result = subprocess.run(
+        ["bash", str(HOOK_PATH)],
+        input=json.dumps(_payload(transcript=transcript)),
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0 and result.stdout == ""
 
 
 def test_the_hook_script_passes_the_session_from_its_own_helper(tmp_path: Path) -> None:

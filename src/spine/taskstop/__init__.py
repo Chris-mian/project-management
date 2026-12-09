@@ -1,8 +1,10 @@
 """The Stop hook's helper: keep the task record fresh and the final reply readable.
 
 `spine taskstop check` reads the Stop hook input on stdin and prints either nothing or
-`{"decision": "block", "reason": …}`. It blocks at most once per turn, only in an attended
-terminal session (or one given `SPINE_TASK_ID`), and stays silent on any internal error.
+`{"decision": "block", "reason": …}`. It blocks at most once per turn, only where the card
+gate's `enforcement` refuses (an attended terminal or task-pinned session that started after
+the gate was switched on), never with `SPINE_TASK_GATE=off`, and stays silent on any internal
+error.
 """
 
 from __future__ import annotations
@@ -20,16 +22,15 @@ from pathlib import Path
 from .. import paths as spine_paths
 from ..cli import EXIT_OK
 from ..constants import (
-    CLAUDE_CODE_ATTENDED_VALUE,
-    CLAUDE_CODE_ENTRYPOINT_ENV_VAR,
-    CLAUDE_CODE_INTERACTIVE_ENTRYPOINT,
-    CLAUDE_CODE_SESSION_ATTENDED_ENV_VAR,
     SPINE_DISABLED_ENV_VAR,
+    SPINE_TASK_GATE_ENV_VAR,
     SPINE_TASK_ID_ENV_VAR,
+    TASK_GATE_OFF_VALUE,
     TASK_SECTION_LOG,
     TASK_STOP_MIN_TOOL_CALLS_WITH_TASK,
     TASK_STOP_MIN_TOOL_CALLS_WITHOUT_TASK,
 )
+from ..guard.card import enforcement
 from ..task.model import Task
 from ..task.store import SessionTasks, TaskStore
 from .limits import (
@@ -64,13 +65,19 @@ class StopContext:
     reply: str
 
 
-def is_enforced(*, environ: Mapping[str, str]) -> bool:
-    """Block only in an attended terminal session, or one handed a task by `SPINE_TASK_ID`."""
-    if environ.get(SPINE_TASK_ID_ENV_VAR):
-        return True
-    is_attended = environ.get(CLAUDE_CODE_SESSION_ATTENDED_ENV_VAR) == CLAUDE_CODE_ATTENDED_VALUE
-    is_terminal = environ.get(CLAUDE_CODE_ENTRYPOINT_ENV_VAR) == CLAUDE_CODE_INTERACTIVE_ENTRYPOINT
-    return is_attended and is_terminal
+def _transcript_path(*, payload: Mapping[str, object]) -> str | None:
+    """The payload's transcript path, or None when it is missing or not a string."""
+    transcript = payload.get(INPUT_TRANSCRIPT_PATH)
+    return transcript if isinstance(transcript, str) and transcript else None
+
+
+def is_enforced(*, payload: Mapping[str, object], environ: Mapping[str, str]) -> bool:
+    """True only when the hook is on and the card gate would refuse this session."""
+    if payload.get(INPUT_STOP_HOOK_ACTIVE) is True or environ.get(SPINE_DISABLED_ENV_VAR):
+        return False
+    if environ.get(SPINE_TASK_GATE_ENV_VAR, "").strip().lower() == TASK_GATE_OFF_VALUE:
+        return False
+    return enforcement(environ=environ, transcript=_transcript_path(payload=payload)).refuses
 
 
 def _open_task(*, task_id: str | None) -> Task | None:
@@ -89,12 +96,8 @@ def build_context(
     session_id = str(raw_session) if raw_session else None
     sessions = SessionTasks() if session_id else None
     bound_id = sessions.current(session_id=session_id) if sessions and session_id else None
-    transcript = payload.get(INPUT_TRANSCRIPT_PATH)
-    turn = (
-        read_turn_tail(transcript_path=Path(transcript))
-        if isinstance(transcript, str) and transcript
-        else EMPTY_TURN
-    )
+    transcript = _transcript_path(payload=payload)
+    turn = read_turn_tail(transcript_path=Path(transcript)) if transcript else EMPTY_TURN
     reply = payload.get(INPUT_LAST_ASSISTANT_MESSAGE)
     return StopContext(
         session_id=session_id,
@@ -216,9 +219,7 @@ def decide(
     session_override: str | None = None,
 ) -> str | None:
     """The block reason for this Stop, or None to let the turn end. First failed check wins."""
-    if payload.get(INPUT_STOP_HOOK_ACTIVE) is True or environ.get(SPINE_DISABLED_ENV_VAR):
-        return None
-    if not is_enforced(environ=environ):
+    if not is_enforced(payload=payload, environ=environ):
         return None
     context = build_context(payload=payload, environ=environ, session_override=session_override)
     if _already_blocked(context=context):

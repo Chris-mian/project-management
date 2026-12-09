@@ -33,6 +33,11 @@ RULE_TEXT = (
 )
 LAYOUTS_TEXT = "Reply layouts. Use the one that fits."
 CODE_TEMPLATE_TEXT = "# Card template: code change"
+ATTENDED_ENV = {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ATTENDED": "1"}
+HEADLESS_ENV = {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "CLAUDE_CODE_SESSION_ATTENDED": "0"}
+HEADLESS_CAPTURE_PROMPT = "Track: every open PR and report its review state"
+STUB_SPINE_MARKER = "printed by the stub spine"
+DASH_SESSION = "-abc"
 GIT_CONFIG_TEXT = (
     "[user]\n\tname = Spine Test\n\temail = spine@example.invalid\n"
     + "[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n"
@@ -57,9 +62,26 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "CLAUDE_CODE_SESSION_ID",
         "CLAUDE_SESSION_ID",
         "SPINE_DISABLED",
+        "SPINE_TASK_GATE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_SESSION_ATTENDED",
     ):
         monkeypatch.delenv(name, raising=False)
     return config_dir
+
+
+@pytest.fixture
+def attended(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An attended terminal session: the only kind where a capture prefix saves a task."""
+    for name, value in ATTENDED_ENV.items():
+        monkeypatch.setenv(name, value)
+
+
+@pytest.fixture
+def headless(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unattended SDK session, as a scheduled job runs."""
+    for name, value in HEADLESS_ENV.items():
+        monkeypatch.setenv(name, value)
 
 
 def stored(task_id: str) -> Task:
@@ -122,7 +144,7 @@ def big_card_ready_task(*, kind: str = "code") -> str:
     ("prompt", "source", "text"),
     [
         ("later: check the writer", "later", "check the writer"),
-        ("  TRACK:  stalls on suno_main ", "later", "stalls on suno_main"),
+        ("  TRACK:  stalls on the main database ", "later", "stalls on the main database"),
         ("missed: the cron alert", "missed", "the cron alert"),
     ],
 )
@@ -161,24 +183,29 @@ def test_question_mark_alone_versus_in_a_sentence() -> None:
 # ---- captures ------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("attended")
 def test_later_saves_a_task_and_stops_the_prompt() -> None:
-    rendered = handle(payload=payload("later: Writer stalls on suno_main\nmore detail")).render()
+    rendered = handle(
+        payload=payload("later: Writer stalls on the main database\nmore detail")
+    ).render()
     decision = json.loads(rendered)
     assert decision == {
         "decision": "block",
-        "reason": "Saved as T1 · Writer stalls on suno_main · saved on this Mac, push pending",
+        "reason": "Saved as T1 · Writer stalls on the main database · saved on this Mac, push pending",
         "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True},
     }
     task = stored("T1")
-    assert (task.source, task.title) == ("later", "Writer stalls on suno_main")
-    assert task.request == "Writer stalls on suno_main\nmore detail"
+    assert (task.source, task.title) == ("later", "Writer stalls on the main database")
+    assert task.request == "Writer stalls on the main database\nmore detail"
 
 
+@pytest.mark.usefixtures("attended")
 def test_missed_saves_with_source_missed() -> None:
     handle(payload=payload("missed: the cron alert"))
     assert stored("T1").source == "missed"
 
 
+@pytest.mark.usefixtures("attended")
 def test_capture_says_on_github_when_the_push_lands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -198,6 +225,7 @@ def test_capture_says_on_github_when_the_push_lands(
     assert decision["reason"] == "Saved as T1 · on github · on GitHub"
 
 
+@pytest.mark.usefixtures("attended")
 def test_empty_capture_saves_nothing_and_keeps_the_prompt() -> None:
     decision = json.loads(handle(payload=payload("later:   ")).render())
     assert decision["decision"] == "block"
@@ -205,6 +233,7 @@ def test_empty_capture_saves_nothing_and_keeps_the_prompt() -> None:
     assert TaskStore().all() == ()
 
 
+@pytest.mark.usefixtures("attended")
 def test_capture_that_overruns_the_deadline_still_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(respond_module, "CAPTURE_DEADLINE_SECONDS", 0.05)
 
@@ -218,6 +247,7 @@ def test_capture_that_overruns_the_deadline_still_answers(monkeypatch: pytest.Mo
     assert decision["hookSpecificOutput"]["suppressOriginalPrompt"] is False
 
 
+@pytest.mark.usefixtures("attended")
 def test_capture_failure_keeps_the_prompt_for_copying(monkeypatch: pytest.MonkeyPatch) -> None:
     def explode(**_: object) -> str:
         raise OSError("disk full")
@@ -226,6 +256,52 @@ def test_capture_failure_keeps_the_prompt_for_copying(monkeypatch: pytest.Monkey
     decision = json.loads(handle(payload=payload("later: x")).render())
     assert "disk full" in decision["reason"]
     assert decision["hookSpecificOutput"]["suppressOriginalPrompt"] is False
+
+
+@pytest.mark.usefixtures("headless")
+def test_capture_prefix_in_a_headless_session_runs_the_prompt() -> None:
+    output = handle(payload=payload(HEADLESS_CAPTURE_PROMPT))
+    assert output.block is None
+    assert LAYOUTS_TEXT in output.render()
+    assert TaskStore().all() == ()
+
+
+@pytest.mark.parametrize("attended_value", [None, "0", "true", ""])
+def test_capture_needs_the_attended_value_exactly(
+    monkeypatch: pytest.MonkeyPatch, attended_value: str | None
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+    if attended_value is not None:
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ATTENDED", attended_value)
+    assert handle(payload=payload("later: x")).block is None
+    assert TaskStore().all() == ()
+
+
+@pytest.mark.usefixtures("attended")
+@pytest.mark.parametrize(
+    "env",
+    [{"SPINE_TASK_GATE": "off"}, {"SPINE_TASK_GATE": " OFF "}, {"SPINE_DISABLED": "1"}],
+)
+def test_switched_off_hook_does_nothing(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, str]
+) -> None:
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert handle(payload=payload(HEADLESS_CAPTURE_PROMPT)).render() == ""
+    assert handle(payload=payload("what next")).render() == ""
+    assert TaskStore().all() == ()
+
+
+@pytest.mark.usefixtures("attended")
+def test_entry_point_prints_nothing_when_the_gate_is_off(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("SPINE_TASK_GATE", "off")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload("later: x"))))
+    monkeypatch.setattr(respond_module, "is_hook_disabled", lambda **_: False)
+    assert main(["taskprompt", "handle"]) == 0
+    assert capsys.readouterr().out == ""
+    assert TaskStore().all() == ()
 
 
 # ---- actions on the session's task ---------------------------------------------------------
@@ -409,10 +485,12 @@ def test_session_override_beats_the_payload(
 
 
 def run_hook(
-    *, stdin: str, extra_env: dict[str, str] | None = None
+    *, stdin: str, extra_env: dict[str, str] | None = None, spine_dir: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
+    """Run the hook script; `spine_dir` puts a stub `spine` first on the PATH."""
     environment = dict(os.environ)
-    environment["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{environment['PATH']}"
+    bin_dir = spine_dir or Path(sys.executable).parent
+    environment["PATH"] = f"{bin_dir}{os.pathsep}{environment['PATH']}"
     environment.update(extra_env or {})
     return subprocess.run(
         ["bash", str(HOOK_PATH)],
@@ -452,6 +530,7 @@ def test_hook_passes_the_shared_helpers_session_id(tmp_path: Path) -> None:
     assert "--session from-helper " in completed.stdout
 
 
+@pytest.mark.usefixtures("attended")
 def test_hook_emits_block_json_for_a_capture() -> None:
     completed = run_hook(stdin=json.dumps(payload("later: from the hook")))
     assert completed.returncode == 0
@@ -459,9 +538,15 @@ def test_hook_emits_block_json_for_a_capture() -> None:
     assert decision["reason"].startswith("Saved as T1 · from the hook")
 
 
+@pytest.mark.usefixtures("attended")
 @pytest.mark.parametrize(
     ("stdin", "extra_env"),
-    [("not json", None), ("", None), (json.dumps(payload("later: x")), {"SPINE_DISABLED": "1"})],
+    [
+        ("not json", None),
+        ("", None),
+        (json.dumps(payload("later: x")), {"SPINE_DISABLED": "1"}),
+        (json.dumps(payload("later: x")), {"SPINE_TASK_GATE": "off"}),
+    ],
 )
 def test_hook_exits_zero_and_quiet_on_bad_input_or_disabled(
     stdin: str, extra_env: dict[str, str] | None
@@ -469,3 +554,65 @@ def test_hook_exits_zero_and_quiet_on_bad_input_or_disabled(
     completed = run_hook(stdin=stdin, extra_env=extra_env)
     assert (completed.returncode, completed.stdout) == (0, "")
     assert TaskStore().all() == ()
+
+
+def stub_spine(directory: Path, *, body: str) -> Path:
+    """A directory holding an executable `spine` shell script with `body`."""
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / "spine"
+    script.write_text("#!/usr/bin/env bash\n" + body + "\n")
+    script.chmod(0o755)
+    return directory
+
+
+@pytest.mark.usefixtures("headless")
+def test_hook_runs_a_headless_capture_prompt_untouched() -> None:
+    completed = run_hook(stdin=json.dumps(payload(HEADLESS_CAPTURE_PROMPT)))
+    assert completed.returncode == 0
+    assert "Saved as" not in completed.stdout
+    assert '"decision"' not in completed.stdout
+    assert TaskStore().all() == ()
+
+
+@pytest.mark.parametrize("value", ["off", "OFF"])
+def test_hook_script_checks_the_gate_before_running_spine(tmp_path: Path, value: str) -> None:
+    spine_dir = stub_spine(tmp_path / "bin", body=f"cat >/dev/null; echo '{STUB_SPINE_MARKER}'")
+    completed = run_hook(
+        stdin=json.dumps(payload("what next")),
+        extra_env={"SPINE_TASK_GATE": value},
+        spine_dir=spine_dir,
+    )
+    assert (completed.returncode, completed.stdout) == (0, "")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"cat >/dev/null; echo '{STUB_SPINE_MARKER}'; exit 1",
+        f"echo '{STUB_SPINE_MARKER}'; exit 2",
+        "cat >/dev/null; exit 0",
+        "exit 0",
+    ],
+)
+def test_hook_is_quiet_when_spine_fails_or_prints_nothing(tmp_path: Path, body: str) -> None:
+    spine_dir = stub_spine(tmp_path / "bin", body=body)
+    completed = run_hook(stdin=json.dumps(payload("later: x")), spine_dir=spine_dir)
+    assert (completed.returncode, completed.stdout) == (0, "")
+
+
+def test_hook_passes_values_as_name_equals_value(tmp_path: Path) -> None:
+    spine_dir = stub_spine(tmp_path / "bin", body='cat >/dev/null; printf "%s\\n" "$@"')
+    completed = run_hook(
+        stdin=json.dumps(payload("what next")),
+        extra_env={"SPINE_SESSION_ID": DASH_SESSION},
+        spine_dir=spine_dir,
+    )
+    assert completed.stdout.splitlines() == ["taskprompt", "handle", f"--session={DASH_SESSION}"]
+
+
+def test_hook_handles_a_session_id_starting_with_a_dash() -> None:
+    completed = run_hook(
+        stdin=json.dumps(payload("what next")), extra_env={"SPINE_SESSION_ID": DASH_SESSION}
+    )
+    assert completed.returncode == 0
+    assert f"--session {DASH_SESSION} " in completed.stdout

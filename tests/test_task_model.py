@@ -18,7 +18,7 @@ from spine.task.model import (
 HAND_WRITTEN = (
     "---\n"
     "id: T42\n"
-    "title: Writer stalls on suno_main\n"
+    "title: Writer stalls on the main database\n"
     "kind: investigation\n"
     "size:   small   \n"
     "step: working\n"

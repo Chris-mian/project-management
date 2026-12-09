@@ -16,7 +16,7 @@ from spine.task.store import TaskStore
 from spine.taskfresh.run import FreshReport, run_fresh
 from spine.taskfresh.sources import ticket_from_branch, ticket_from_title
 
-REPO_URL = "https://github.com/suno-ai/glockenspiel/pull/"
+REPO_URL = "https://github.com/example-org/example-repo/pull/"
 
 
 class FakeGh:

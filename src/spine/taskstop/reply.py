@@ -9,11 +9,13 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 from ..constants import TASK_REPLY_MAX_LINES_WITHOUT_HEADER
 from .limits import (
     ASKED_WORD_MAX_CHARS,
     ASKED_WORDS_MAX_FILE_BYTES,
+    MIN_UNEXPLAINED_LETTER_LABELS,
     PRIORITY_LETTER,
     PRIORITY_MAX_DIGIT,
     TASK_ID_LETTERS,
@@ -26,6 +28,8 @@ HEADER_PATTERN = re.compile(r"^\s{0,3}#{1,6}\s+\S")
 INLINE_CODE_PATTERN = re.compile(r"`+[^`\n]*`+")
 URL_PATTERN = re.compile(r"(?:https?://|www\.)\S+|\]\([^)\s]*\)")
 EMPHASIS_PATTERN = re.compile(r"\*+")
+# `card.py:L42`, `reply.py:12-40`: a file and line reference, never a label.
+FILE_LINE_PATTERN = re.compile(r"[\w./-]+\.\w+:L?\d+(?:[-–]L?\d+)?(?!\w)")
 # `A4`, `U5`, `R2`: one capital letter and one or two digits, standing alone as a word. An
 # en-dash range such as `Q1–Q8` is one match, so both ends share one explanation.
 LETTER_LABEL_PATTERN = re.compile(
@@ -52,6 +56,15 @@ KIND_NOUN_BEFORE_PATTERN = re.compile(
 COMMENT_PREFIX = "#"
 
 
+class LabelUse(NamedTuple):
+    """One label found in a line, where it sits, and whether it is a named label."""
+
+    label: str
+    start: int
+    end: int
+    is_named: bool
+
+
 def prose_lines(*, text: str) -> list[str]:
     """The reply's lines outside fenced code blocks."""
     lines: list[str] = []
@@ -66,8 +79,8 @@ def prose_lines(*, text: str) -> list[str]:
 
 
 def _scannable(*, line: str) -> str:
-    """A prose line with inline code, links and emphasis marks blanked out."""
-    for pattern in (INLINE_CODE_PATTERN, URL_PATTERN):
+    """A prose line with inline code, links, file:line references and emphasis blanked out."""
+    for pattern in (INLINE_CODE_PATTERN, URL_PATTERN, FILE_LINE_PATTERN):
         line = pattern.sub(lambda match: " " * len(match.group(0)), line)
     return EMPHASIS_PATTERN.sub("", line)
 
@@ -97,28 +110,54 @@ def _is_exempt_letter_label(*, letter: str, digits: str) -> bool:
     return letter == PRIORITY_LETTER and len(digits) == 1 and int(digits) <= PRIORITY_MAX_DIGIT
 
 
-def _label_occurrences(*, line: str) -> list[tuple[str, int, int]]:
-    found: list[tuple[str, int, int]] = []
+def _label_occurrences(*, line: str) -> list[LabelUse]:
+    """Every label in the line, in the order they appear."""
+    found: list[LabelUse] = []
     for match in LETTER_LABEL_PATTERN.finditer(line):
         ends = [(match.group(1), match.group(2)), (match.group(3), match.group(4))]
         for letter, digits in ends:
             if letter and not _is_exempt_letter_label(letter=letter, digits=digits):
-                found.append((f"{letter}{digits}", match.start(), match.end()))
+                found.append(
+                    LabelUse(
+                        label=f"{letter}{digits}",
+                        start=match.start(),
+                        end=match.end(),
+                        is_named=False,
+                    )
+                )
     for match in NAMED_LABEL_PATTERN.finditer(line):
         label = " ".join(match.group(0).split())
-        found.append((label[0].upper() + label[1:], match.start(), match.end()))
-    return found
+        found.append(
+            LabelUse(
+                label=label[0].upper() + label[1:],
+                start=match.start(),
+                end=match.end(),
+                is_named=True,
+            )
+        )
+    return sorted(found, key=lambda use: use.start)
 
 
 def unexplained_labels(*, lines: Sequence[str]) -> tuple[str, ...]:
-    """Labels used in the reply that no occurrence in the reply explains, in first-use order."""
-    seen: dict[str, bool] = {}
+    """Labels the reply never explains, in first-use order, when there are enough to flag.
+
+    A named label (`option 4`) is flagged on its own; letter labels (`R2`) only when at
+    least MIN_UNEXPLAINED_LETTER_LABELS distinct ones go unexplained, since one alone is
+    most often a product name.
+    """
+    explained: dict[str, bool] = {}
+    named: set[str] = set()
     for raw_line in lines:
         line = _scannable(line=raw_line)
-        for label, start, end in _label_occurrences(line=line):
-            is_explained = _is_explained_at(line=line, start=start, end=end)
-            seen[label] = seen.get(label, False) or is_explained
-    return tuple(label for label, is_explained in seen.items() if not is_explained)
+        for use in _label_occurrences(line=line):
+            is_explained = _is_explained_at(line=line, start=use.start, end=use.end)
+            explained[use.label] = explained.get(use.label, False) or is_explained
+            if use.is_named:
+                named.add(use.label)
+    unexplained = [label for label, is_explained in explained.items() if not is_explained]
+    letter_count = sum(1 for label in unexplained if label not in named)
+    keeps_letters = letter_count >= MIN_UNEXPLAINED_LETTER_LABELS
+    return tuple(label for label in unexplained if label in named or keeps_letters)
 
 
 def _word_pattern(*, word: str) -> re.Pattern[str]:

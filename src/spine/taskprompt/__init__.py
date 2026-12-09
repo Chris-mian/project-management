@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from .. import paths as spine_paths
 from ..cli import EXIT_OK
 from .reading import PromptReading, read_prompt
-from .respond import HookOutput, append_line, handle
+from .respond import HookOutput, append_line, handle, is_hook_disabled
 from .transcript import last_assistant_reply
 
 __all__ = [
@@ -28,6 +29,8 @@ COMMENT_PREFIX = "#"
 
 def _handle_prompt(args: argparse.Namespace) -> int:
     """Read the hook JSON on stdin and print what the hook should emit; never fails."""
+    if is_hook_disabled(environ=os.environ):
+        return EXIT_OK
     try:
         payload = json.loads(sys.stdin.read() or "{}")
         if not isinstance(payload, dict):

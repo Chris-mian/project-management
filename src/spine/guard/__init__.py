@@ -7,7 +7,11 @@ import os
 import sys
 
 from ..cli import EXIT_OK
-from ..constants import SPINE_DISABLED_ENV_VAR, SPINE_SESSION_ID_ENV_VAR
+from ..constants import (
+    SPINE_DISABLED_ENV_VAR,
+    SPINE_SESSION_ID_ENV_VAR,
+    TASK_GATE_REFUSE_EXIT_CODE,
+)
 from ..live.model import LiveSession, SessionState, SteeringAction
 from .checks import ALLOWED, GuardVerdict, check_edit, check_publish
 
@@ -111,7 +115,10 @@ def _handle_card(args: argparse.Namespace) -> int:
     except Exception as failure:  # noqa: BLE001 - a gate failure must never block work
         print(f"spine: card gate error, allowing: {failure!r}", file=sys.stderr)
         return EXIT_OK
-    return _report(verdict=verdict)
+    if verdict.has_message:
+        print(f"spine: {verdict.message}", file=sys.stderr)
+    # A dedicated code: argparse exits 2 on a usage error, which must never refuse.
+    return EXIT_OK if verdict.is_allowed else TASK_GATE_REFUSE_EXIT_CODE
 
 
 def register_subcommand(subparsers: argparse._SubParsersAction) -> None:

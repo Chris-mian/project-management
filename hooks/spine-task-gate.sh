@@ -3,7 +3,14 @@
 # agent launch until this session's task has a card on record (`spine guard card`). Exit 2
 # refuses with the reason on stderr; every other path exits 0 so a gate problem never blocks
 # ordinary work.
+#
+# `spine guard card` exits REFUSE_EXIT_CODE (TASK_GATE_REFUSE_EXIT_CODE in
+# src/spine/constants.py) only for a deliberate refusal. Argparse exits 2 on a usage error, so
+# a 2 from spine allows like any other status. Every value is passed as --name=value so a
+# leading dash is never read as a flag.
 set -uo pipefail
+
+REFUSE_EXIT_CODE=10
 
 [[ -n "${SPINE_DISABLED:-}" ]] && exit 0
 [[ "${SPINE_TASK_GATE:-}" == "off" ]] && exit 0
@@ -46,13 +53,14 @@ for value in values:
 } <<< "$fields"
 [[ -z "${tool_name:-}" ]] && exit 0
 
-args=(guard card --tool "$tool_name")
-[[ -n "$session_id" ]] && args+=(--session "$session_id")
-[[ -n "${file_path:-}" ]] && args+=(--path "$file_path")
-[[ -n "${agent_type:-}" ]] && args+=(--agent-type "$agent_type")
-[[ -n "${transcript_path:-}" ]] && args+=(--transcript "$transcript_path")
+args=(guard card "--tool=$tool_name")
+[[ -n "$session_id" ]] && args+=("--session=$session_id")
+[[ -n "${file_path:-}" ]] && args+=("--path=$file_path")
+[[ -n "${agent_type:-}" ]] && args+=("--agent-type=$agent_type")
+[[ -n "${transcript_path:-}" ]] && args+=("--transcript=$transcript_path")
 
-spine "${args[@]}"
+reason="$(spine "${args[@]}" 2>&1 >/dev/null)"
 status=$?
-[[ $status -eq 2 ]] && exit 2
+[[ -n "$reason" ]] && printf '%s\n' "$reason" >&2
+[[ $status -eq $REFUSE_EXIT_CODE && -n "$reason" ]] && exit 2
 exit 0

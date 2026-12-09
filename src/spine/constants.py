@@ -577,3 +577,22 @@ TASK_CHECKLIST_CAP = 7
 
 # Registry: per-project paths a card must show were read.
 REGISTRY_KEY_MUST_READ = "must_read"
+
+# Card gate (`spine guard card`).
+# The exit code for a deliberate refusal. Argparse exits 2 on a usage error, so the hook
+# refuses only on this code; every other status allows.
+TASK_GATE_REFUSE_EXIT_CODE = 10
+# Paths exempt wherever these appear in them.
+TASK_GATE_EXEMPT_PATH_FRAGMENTS_ANYWHERE: tuple[str, ...] = ("/scratchpad/", "/.claude/plans/")
+# Paths whose resolved location sits under one of these (or tempfile.gettempdir()) are exempt.
+TASK_GATE_TEMP_ROOTS: tuple[str, ...] = (
+    "/tmp",
+    "/private/tmp",
+    "/var/folders",
+    "/private/var/folders",
+)
+# A subagent writes its own transcript at <dir>/<session-id>/subagents/agent-*.jsonl, next to
+# the parent's <dir>/<session-id>.jsonl.
+SUBAGENT_TRANSCRIPT_DIR_NAME = "subagents"
+SUBAGENT_TRANSCRIPT_PREFIX = "agent-"
+TRANSCRIPT_FILE_SUFFIX = ".jsonl"

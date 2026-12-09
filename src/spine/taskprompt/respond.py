@@ -14,19 +14,24 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import paths as spine_paths
 from .. import task as task_module
 from ..constants import (
+    CLAUDE_CODE_ATTENDED_VALUE,
+    CLAUDE_CODE_SESSION_ATTENDED_ENV_VAR,
+    SPINE_DISABLED_ENV_VAR,
     SPINE_SESSION_ID_ENV_VAR,
+    SPINE_TASK_GATE_ENV_VAR,
     TASK_ASKED_ABOUT_EXCERPT_CHARS,
     TASK_CAPTURE_PUSH_WAIT_SECONDS,
     TASK_CARD_LAYOUTS_FILE_NAME,
     TASK_CARD_RULE_FILE_NAME,
     TASK_CARD_RULE_MAX_LINES,
+    TASK_GATE_OFF_VALUE,
     TASK_KINDS,
     TASK_PUSH_PENDING_MESSAGE,
     TASK_PUSHED_MESSAGE,
@@ -324,16 +329,37 @@ def standing_context(*, session_id: str) -> list[str]:
     return [block for block in blocks if block]
 
 
-def handle(*, payload: dict[str, object], session_override: str | None = None) -> HookOutput:
+def is_hook_disabled(*, environ: Mapping[str, str]) -> bool:
+    """True when `SPINE_DISABLED` is set or `SPINE_TASK_GATE` is `off`."""
+    if environ.get(SPINE_DISABLED_ENV_VAR):
+        return True
+    return environ.get(SPINE_TASK_GATE_ENV_VAR, "").strip().lower() == TASK_GATE_OFF_VALUE
+
+
+def is_capture_allowed(*, environ: Mapping[str, str]) -> bool:
+    """True only in a session a person is attending; other sessions never capture."""
+    return environ.get(CLAUDE_CODE_SESSION_ATTENDED_ENV_VAR) == CLAUDE_CODE_ATTENDED_VALUE
+
+
+def handle(
+    *,
+    payload: dict[str, object],
+    session_override: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> HookOutput:
     """Everything the hook does for one prompt.
 
     `session_override` is the id the hook script resolved with `spine-session-id.sh`; without
-    it the id is resolved here in the same order.
+    it the id is resolved here in the same order. A capture prefix in an unattended session is
+    left alone, so the prompt runs as typed.
     """
     started_at = time.monotonic()
+    env = os.environ if environ is None else environ
+    if is_hook_disabled(environ=env):
+        return HookOutput()
     prompt = payload.get("prompt")
     reading = read_prompt(prompt=prompt if isinstance(prompt, str) else "")
-    if reading.capture_source is not None:
+    if reading.capture_source is not None and is_capture_allowed(environ=env):
         return capture(
             text=reading.capture_text, source=reading.capture_source, started_at=started_at
         )
