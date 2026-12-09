@@ -93,7 +93,8 @@ class Project:
     code_path_globs: tuple[str, ...] = ()
     authors: tuple[str, ...] = ()
     linear_project: str | None = None
-    # Paths a session working this project's task must open before its card passes.
+    # Paths a session working this project's task must open before its card passes. A relative
+    # path is taken from docs_dir; `spine.context.render.must_read_paths` resolves them.
     must_read: tuple[str, ...] = ()
 
 

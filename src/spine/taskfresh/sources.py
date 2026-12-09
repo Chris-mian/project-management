@@ -12,6 +12,7 @@ import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -31,6 +32,10 @@ GIT_DIR_NAME = ".git"
 # of a path segment. Anywhere else a lower-case `word-123` is too often not a ticket.
 LOWER_CASE_BRANCH_TICKET_PATTERN = re.compile(r"(?:^|/)([a-z]{2,6})-(\d+)(?=$|[-/_.])")
 PR_NUMBER_PATTERN = re.compile(r"(?:/pull/|#|^)(\d+)/?\s*$")
+# Prefixes that look like a ticket key (`UTF-8`, `SHA-256`, `ISO-8601`) but name a standard.
+NOT_TICKET_PREFIXES = frozenset(
+    {"AES", "CVE", "GPT", "HTTP", "IEEE", "ISO", "MD", "PEP", "RFC", "RSA", "SHA", "SSL", "TLS", "UTF"}
+)
 
 
 class GhRunner(Protocol):
@@ -128,21 +133,37 @@ def is_pull_request_url(*, value: str) -> bool:
     return value.startswith(URL_PREFIXES) and pr_number_from_value(value=value) is not None
 
 
+def _first_ticket(*, pattern: str | re.Pattern[str], text: str) -> str:
+    """The first `PREFIX-123` match whose prefix is not a standard's name, upper-cased."""
+    for match in re.finditer(pattern, text):
+        prefix = match.group(1).upper()
+        if prefix not in NOT_TICKET_PREFIXES:
+            number = match.group(0).rsplit("-", 1)[1]
+            return f"{prefix}-{number}"
+    return ""
+
+
 def ticket_from_title(*, title: str) -> str:
     """The first ticket key such as `COP-212` in a pull request title, or ""."""
-    match = re.search(TICKET_KEY_PATTERN, title)
-    return match.group(0) if match is not None else ""
+    return _first_ticket(pattern=TICKET_KEY_PATTERN, text=title)
 
 
 def ticket_from_branch(*, branch: str) -> str:
     """The first ticket key in a branch name, upper-cased, or ""."""
-    match = re.search(TICKET_KEY_PATTERN, branch)
-    if match is not None:
-        return match.group(0)
-    lower = LOWER_CASE_BRANCH_TICKET_PATTERN.search(branch)
-    if lower is not None:
-        return f"{lower.group(1).upper()}-{lower.group(2)}"
-    return ""
+    return _first_ticket(pattern=TICKET_KEY_PATTERN, text=branch) or _first_ticket(
+        pattern=LOWER_CASE_BRANCH_TICKET_PATTERN, text=branch
+    )
+
+
+def parse_stamp(*, value: str) -> datetime | None:
+    """A timestamp (task or GitHub, `Z` allowed) as an aware datetime; naive reads as local."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.astimezone()
 
 
 def gh_directory(*, worktree: str) -> Path | None:

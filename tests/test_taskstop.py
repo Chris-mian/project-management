@@ -130,6 +130,10 @@ def _bound_task(*, title: str = "Writer stalls") -> str:
     return task.task_id
 
 
+def _record_step(*, task_id: str) -> None:
+    assert main(["task", "step", "--id", task_id, "--result", "halfway"]) == 0
+
+
 def _future() -> datetime:
     return datetime.now(UTC) + timedelta(minutes=10)
 
@@ -149,16 +153,60 @@ def test_a_task_left_untouched_by_a_working_turn_asks_for_a_step(tmp_path: Path)
     assert f"spine task step --id {task_id}" in reason
 
 
-def test_a_task_updated_during_the_turn_passes(tmp_path: Path) -> None:
-    _bound_task()
+def test_a_step_recorded_during_the_turn_passes(tmp_path: Path) -> None:
+    task_id = _bound_task()
     transcript = _transcript(tmp_path=tmp_path, tool_calls=5, start=_past())
+    _record_step(task_id=task_id)
     assert decide(payload=_payload(transcript=transcript), environ=ATTENDED) is None
+
+
+def test_a_step_recorded_before_the_turn_does_not_count(tmp_path: Path) -> None:
+    task_id = _bound_task()
+    _record_step(task_id=task_id)
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=5, start=_future())
+    reason = decide(payload=_payload(transcript=transcript), environ=ATTENDED)
+    assert reason is not None and f"spine task step --id {task_id}" in reason
+
+
+def test_writes_by_hooks_during_the_turn_do_not_count_as_a_step(tmp_path: Path) -> None:
+    task_id = _bound_task()
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=5, start=_past())
+    store = TaskStore()
+    store.log(task_id=task_id, event="go from chris")
+    store.log(task_id=task_id, event="taskfresh: pull request merged")
+    store.update(task_id=task_id, step="working")
+    reason = decide(payload=_payload(transcript=transcript), environ=ATTENDED)
+    assert reason is not None and f"spine task step --id {task_id}" in reason
+
+
+@pytest.mark.parametrize(("offset_seconds", "is_blocked"), [(0, False), (-2, True)])
+def test_a_step_in_the_same_second_as_the_turn_start_counts(
+    tmp_path: Path, offset_seconds: int, is_blocked: bool
+) -> None:
+    task_id = _bound_task()
+    start = _past().replace(microsecond=532_000)
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=3, start=start)
+    step_moment = start.replace(microsecond=0) + timedelta(seconds=offset_seconds)
+    stamp = step_moment.astimezone().isoformat(timespec="seconds")
+    TaskStore().append(task_id=task_id, section="Log", line=f"- {stamp} step working")
+    reason = decide(payload=_payload(transcript=transcript), environ=ATTENDED)
+    assert (reason is not None) is is_blocked
 
 
 def test_fewer_than_three_tool_calls_does_not_ask_for_a_step(tmp_path: Path) -> None:
     _bound_task()
     transcript = _transcript(tmp_path=tmp_path, tool_calls=2, start=_future())
     assert decide(payload=_payload(transcript=transcript), environ=ATTENDED) is None
+
+
+def test_the_session_override_picks_the_task(tmp_path: Path) -> None:
+    task = TaskStore().add(title="Override task", request="Override task", source="t")
+    SessionTasks().bind(session_id="session-override", task_id=task.task_id)
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=3, start=_future())
+    payload = _payload(transcript=transcript)
+    assert decide(payload=payload, environ=ATTENDED) is None
+    reason = decide(payload=payload, environ=ATTENDED, session_override="session-override")
+    assert reason is not None and f"--id {task.task_id}" in reason
 
 
 def test_tool_calls_from_an_earlier_turn_are_not_counted(tmp_path: Path) -> None:
@@ -218,11 +266,33 @@ def test_an_unattended_session_is_left_alone(tmp_path: Path) -> None:
     assert decide(payload=_payload(transcript=transcript), environ=UNATTENDED) is None
     attended_but_sdk = {"CLAUDE_CODE_SESSION_ATTENDED": "1", "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}
     assert decide(payload=_payload(transcript=transcript), environ=attended_but_sdk) is None
+    terminal_but_unattended = {"CLAUDE_CODE_ENTRYPOINT": "cli"}
+    assert decide(payload=_payload(transcript=transcript), environ=terminal_but_unattended) is None
+
+
+def test_spine_disabled_skips_everything(tmp_path: Path) -> None:
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=12, start=_past())
+    environ = {**ATTENDED, "SPINE_DISABLED": "1"}
+    assert decide(payload=_payload(transcript=transcript), environ=environ) is None
 
 
 def test_a_turn_is_blocked_at_most_once(tmp_path: Path) -> None:
     transcript = _transcript(tmp_path=tmp_path, tool_calls=12, start=_past())
     payload = _payload(transcript=transcript)
+    assert decide(payload=payload, environ=ATTENDED) is not None
+    assert decide(payload=payload, environ=ATTENDED) is None
+
+
+def test_a_later_turn_is_blocked_again(tmp_path: Path) -> None:
+    start = _past()
+    turn_a = _turn_entries(start=start, tool_calls=12, prefix="a", uuid="turn-a")
+    transcript = _write_transcript(path=tmp_path / "t.jsonl", entries=turn_a)
+    payload = _payload(transcript=transcript)
+    assert decide(payload=payload, environ=ATTENDED) is not None
+    turn_b = _turn_entries(
+        start=start + timedelta(minutes=1), tool_calls=8, prefix="b", uuid="turn-b"
+    )
+    _write_transcript(path=transcript, entries=turn_a + turn_b)
     assert decide(payload=payload, environ=ATTENDED) is not None
     assert decide(payload=payload, environ=ATTENDED) is None
 
@@ -282,6 +352,19 @@ def test_sidechain_meta_and_stop_feedback_entries_do_not_end_the_turn(tmp_path: 
         _tool_use(tool_id="now-tool-0", moment=later),
         _tool_use(tool_id="after-1", moment=later),
     ]
+    transcript = _write_transcript(path=tmp_path / "t.jsonl", entries=entries)
+    turn = read_turn_tail(transcript_path=transcript)
+    assert turn.turn_id == "turn-now"
+    assert turn.tool_calls == 3
+
+
+def test_a_compact_summary_does_not_end_the_turn(tmp_path: Path) -> None:
+    start = _past()
+    entries = _turn_entries(start=start, tool_calls=2, prefix="now", uuid="turn-now")
+    later = start + timedelta(seconds=30)
+    summary = _user_prompt(text="This session is being continued", moment=later, uuid="summary")
+    summary["isCompactSummary"] = True
+    entries += [summary, _tool_use(tool_id="after-1", moment=later)]
     transcript = _write_transcript(path=tmp_path / "t.jsonl", entries=entries)
     turn = read_turn_tail(transcript_path=transcript)
     assert turn.turn_id == "turn-now"
@@ -409,11 +492,7 @@ def _run_hook(
     *, tmp_path: Path, payload: dict, extra_env: dict[str, str]
 ) -> subprocess.CompletedProcess:
     home = tmp_path / "home"
-    hooks_dir = home / ".claude" / "hooks"
-    hooks_dir.mkdir(parents=True, exist_ok=True)
-    helper = hooks_dir / "spine-session-id.sh"
-    if not helper.exists():
-        helper.symlink_to(REPO_ROOT / "hooks" / "spine-session-id.sh")
+    home.mkdir(exist_ok=True)
     env = {key: value for key, value in os.environ.items() if key not in SCRUBBED_ENV_VARS}
     env.update({"HOME": str(home), "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin"})
     env.update(extra_env)
@@ -440,13 +519,28 @@ def test_the_hook_script_blocks_and_honours_spine_disabled(tmp_path: Path) -> No
     assert json.loads(blocked.stdout)["decision"] == "block"
 
 
+def test_the_hook_script_passes_the_session_from_its_own_helper(tmp_path: Path) -> None:
+    task = TaskStore().add(title="Env task", request="Env task", source="t")
+    SessionTasks().bind(session_id="session-from-env", task_id=task.task_id)
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=3, start=_future())
+    extra_env = {**ATTENDED, "SPINE_SESSION_ID": "session-from-env"}
+    result = _run_hook(
+        tmp_path=tmp_path, payload=_payload(transcript=transcript), extra_env=extra_env
+    )
+    assert result.returncode == 0
+    assert f"--id {task.task_id}" in json.loads(result.stdout)["reason"]
+
+
 def test_the_hook_script_exits_zero_without_spine(tmp_path: Path) -> None:
+    """Smoke test: with no `spine` on PATH, a payload that would block prints nothing."""
+    transcript = _transcript(tmp_path=tmp_path, tool_calls=12, start=_past())
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", **ATTENDED}
     result = subprocess.run(
         ["bash", str(HOOK_PATH)],
-        input="{}",
+        input=json.dumps(_payload(transcript=transcript)),
         capture_output=True,
         text=True,
-        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        env=env,
         timeout=30,
         check=False,
     )

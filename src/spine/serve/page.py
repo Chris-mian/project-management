@@ -499,7 +499,9 @@ async function taskAct(path,fields){
 function taskActions(t){
   const acts=el('div','acts');
   const setState=action=>()=>taskAct('/api/task/state',{id:t.id,action:action});
-  if(TASK_GO_STEPS.includes(t.step))acts.append(taskButton('Go',()=>taskAct('/api/task/go',{id:t.id})));
+  // updated_at lets the server refuse a Go when the card changed after this page loaded.
+  if(TASK_GO_STEPS.includes(t.step))acts.append(taskButton('Go',
+    ()=>taskAct('/api/task/go',{id:t.id,updated_at:t.updated_at})));
   if(t.step==='suggested')acts.append(taskButton('Keep',setState('keep')),
     taskButton('Discard',setState('discard')));
   if(!TASK_CLOSED_STEPS.includes(t.step))acts.append(taskButton('Done',setState('done')),

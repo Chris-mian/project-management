@@ -44,7 +44,8 @@ projects="$(spine context which --cwd "$PWD" --session "$session_id" 2>/dev/null
 spine live declare --session "$session_id" --project "$projects" --intent "$intent" >/dev/null 2>&1
 
 # Task-relevant documents: chosen once per session, or once per task when one is bound (a new
-# task picks again, naming its goal's must-read files first). Silent on every other prompt.
+# task, or a goal set on one, picks again, naming the goal's must-read files first). Silent on
+# every other prompt.
 payload="$(spine context task --task "$intent" --cwd "$PWD" --session "$session_id" 2>/dev/null)" || exit 0
 [[ -n "$payload" ]] && printf '%s\n' "$payload"
 exit 0

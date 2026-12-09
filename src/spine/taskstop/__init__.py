@@ -14,7 +14,7 @@ import re
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .. import paths as spine_paths
@@ -26,18 +26,26 @@ from ..constants import (
     CLAUDE_CODE_SESSION_ATTENDED_ENV_VAR,
     SPINE_DISABLED_ENV_VAR,
     SPINE_TASK_ID_ENV_VAR,
+    TASK_SECTION_LOG,
     TASK_STOP_MIN_TOOL_CALLS_WITH_TASK,
     TASK_STOP_MIN_TOOL_CALLS_WITHOUT_TASK,
 )
 from ..task.model import Task
 from ..task.store import SessionTasks, TaskStore
-from .limits import BLOCK_MARKER_DIR_NAME, BLOCK_MARKER_SUFFIX, UPDATED_AT_TOLERANCE_SECONDS
+from .limits import (
+    BLOCK_MARKER_DIR_NAME,
+    BLOCK_MARKER_SUFFIX,
+    STEP_ENTRY_TOLERANCE_SECONDS,
+    STEP_LOG_EVENT,
+)
 from .reply import load_asked_words, reply_problems
 from .transcript import EMPTY_TURN, TurnTail, parse_stamp, read_turn_tail
 
 __all__ = ["StopContext", "decide", "register_subcommand"]
 
 DECISION_BLOCK = "block"
+# `- <timestamp> step <step>`, as `Task.with_log_entry(event=f"step {task.step}")` writes it.
+STEP_LOG_LINE = re.compile(rf"^-\s+(?P<stamp>\S+)\s+{STEP_LOG_EVENT}(?:\s+\S+)?$")
 INPUT_STOP_HOOK_ACTIVE = "stop_hook_active"
 INPUT_SESSION_ID = "session_id"
 INPUT_TRANSCRIPT_PATH = "transcript_path"
@@ -99,17 +107,35 @@ def build_context(
     )
 
 
+def _last_step_at(*, task: Task) -> datetime | None:
+    """When the newest `spine task step` entry in the task's Log was written, or None."""
+    latest: datetime | None = None
+    for line in task.section(name=TASK_SECTION_LOG).splitlines():
+        match = STEP_LOG_LINE.match(line.strip())
+        if match is None:
+            continue
+        stamp = parse_stamp(value=match.group("stamp"))
+        if stamp is not None and (latest is None or stamp > latest):
+            latest = stamp
+    return latest
+
+
 def _is_stale(*, task: Task, turn: TurnTail) -> bool:
-    """True when the task file's `updated_at` is older than the turn's first message."""
-    updated_at = parse_stamp(value=task.updated_at)
-    if updated_at is None or turn.started_at is None:
+    """True when the task's Log has no `spine task step` entry from this turn.
+
+    Other writes (go, feedback, taskfresh) do not count. An unknown turn start is not stale.
+    """
+    if turn.started_at is None:
         return False
-    tolerance = timedelta(seconds=UPDATED_AT_TOLERANCE_SECONDS)
-    return updated_at + tolerance < turn.started_at
+    stepped_at = _last_step_at(task=task)
+    if stepped_at is None:
+        return True
+    tolerance = timedelta(seconds=STEP_ENTRY_TOLERANCE_SECONDS)
+    return stepped_at + tolerance < turn.started_at
 
 
 def stale_task_reason(*, context: StopContext) -> str | None:
-    """Check (a): a turn that did work but left the task record untouched."""
+    """Check (a): a turn that did work but did not run `spine task step`."""
     task = context.task
     calls = context.turn.tool_calls
     if task is None or calls < TASK_STOP_MIN_TOOL_CALLS_WITH_TASK:

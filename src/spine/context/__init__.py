@@ -139,11 +139,11 @@ def task_context_for(*, cwd: Path, session_id: str | None, task: str, budget: in
     """Task-relevant documents for a session, chosen and recorded.
 
     A session with no bound task picks once. A session with a bound task picks once per task
-    id, so binding a new task picks again. Returns empty when nothing attaches, when this
+    id and goal, so binding a new task, or setting its goal, picks again. Returns empty when nothing attaches, when this
     session (or this task) already had a pick, or when nothing scored above the floor.
     """
     from ..picker.record import has_pick_for_session
-    from .bound import bound_task, last_picked_task, remember_picked_task
+    from .bound import bound_task, last_picked_task, pick_key, remember_picked_task
 
     if not session_id or not task.strip():
         return ""
@@ -152,13 +152,14 @@ def task_context_for(*, cwd: Path, session_id: str | None, task: str, budget: in
         if has_pick_for_session(session_id=session_id):
             return ""
         return _task_payload(cwd=cwd, session_id=session_id, topic=task, budget=budget) or ""
-    if last_picked_task(session_id=session_id) == bound.task_id:
+    key = pick_key(task=bound)
+    if last_picked_task(session_id=session_id) == key:
         return ""
     topic = "\n".join(part for part in (bound.title, task) if part.strip())
     payload = _task_payload(cwd=cwd, session_id=session_id, topic=topic, budget=budget)
     if payload is None:
         return ""
-    remember_picked_task(session_id=session_id, task_id=bound.task_id)
+    remember_picked_task(session_id=session_id, key=key)
     return payload
 
 

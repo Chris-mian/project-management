@@ -15,9 +15,12 @@ import pytest
 
 from spine.classify.client import ModelUnavailableError
 from spine.cli import main
+from spine.task import store as store_module
 from spine.task.store import TaskStore
 from spine.tasksweep import run_sweep
+from spine.tasksweep.finder import WantFinder, matching_span
 from spine.tasksweep.memory import SweptMemory
+from spine.tasksweep.sweep import Sweeper
 from spine.tasksweep.transcripts import (
     clean_typed_text,
     has_privilege_stamp,
@@ -27,7 +30,7 @@ from spine.tasksweep.transcripts import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PLIST_PATH = REPO_ROOT / "launchd" / "com.chrisliu.spine-task-sweep.plist"
+PLIST_PATH = REPO_ROOT / "launchd" / "com.chrisliu.spine-task-sweep.plist.template"
 WANT = "We should also add retries to the uploader at some point."
 MAIN_REQUEST = "Fix the flaky login test."
 
@@ -222,6 +225,35 @@ def test_legacy_lines_without_origin_count_only_in_interactive_sessions(isolated
     session = read_session(path=path, since=datetime.now(UTC) - timedelta(hours=1))
     assert session is not None
     assert [message.text for message in session.messages] == [MAIN_REQUEST]
+    for entrypoint in ("vscode", ""):
+        other = [typed(MAIN_REQUEST, origin=None, promptSource=None, entrypoint=entrypoint)]
+        path = write_transcript(isolated_env, "-Users-chrisliu-dev", other, session="sess-ide")
+        assert read_session(path=path, since=datetime.now(UTC) - timedelta(hours=1)) is None
+
+
+def test_meta_lines_are_skipped_even_when_they_look_typed(isolated_env: Path) -> None:
+    lines = [
+        typed(MAIN_REQUEST, minutes_ago=30),
+        typed("Base directory for this skill: /x. Do the thing.", isMeta=True, origin=None),
+    ]
+    path = write_transcript(isolated_env, "-Users-chrisliu-dev", lines)
+    session = read_session(path=path, since=datetime.now(UTC) - timedelta(hours=1))
+    assert session is not None
+    assert [message.text for message in session.messages] == [MAIN_REQUEST]
+
+
+def test_main_request_is_the_first_typed_message_even_outside_the_window(
+    isolated_env: Path,
+) -> None:
+    lines = [
+        typed("The real first request.", minutes_ago=180),
+        typed("A recent message.", minutes_ago=10),
+    ]
+    path = write_transcript(isolated_env, "-Users-chrisliu-dev", lines)
+    session = read_session(path=path, since=datetime.now(UTC) - timedelta(hours=1))
+    assert session is not None
+    assert session.main_request == "The real first request."
+    assert [message.text for message in session.messages] == ["A recent message."]
 
 
 # ---- the run -----------------------------------------------------------------------------
@@ -241,7 +273,7 @@ def test_run_adds_suggested_tasks_with_sentence_session_and_time(isolated_env: P
     assert task.field(key="session") == "sess-1"
     assert task.field(key="said_at")
     assert task.field(key="said_in") == "/Users/chrisliu/dev/glockenspiel"
-    assert "sess-1" in task.section(name="Log")
+    assert "created from sweep" in task.section(name="Log")
     payload = client.payloads()[0]
     assert payload["main_request"] == MAIN_REQUEST
 
@@ -361,13 +393,136 @@ def test_api_error_logs_one_line_exits_zero_and_retries_next_time(
     assert len(TaskStore().all()) == 1
 
 
-def test_refused_batch_is_counted_and_not_retried(isolated_env: Path) -> None:
+def test_refused_batch_is_counted_and_not_retried(
+    isolated_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     write_transcript(isolated_env, "-Users-chrisliu-dev-glockenspiel", standard_session())
     sweep(client=FakeClient(stop_reason="refusal"))
+    assert "1 batch(es) declined" in capsys.readouterr().err
     assert TaskStore().all() == ()
     again = FakeClient()
     sweep(client=again)
     assert again.calls == []
+
+
+def test_a_sentence_must_match_whole_words_and_the_request_is_chris_text() -> None:
+    assert matching_span(sentence="add retries", text="we should readd retries later") is None
+    assert matching_span(sentence="add retr", text="we should add retries later") is None
+    assert (
+        matching_span(sentence="we SHOULD add  retries.", text="ok. We should\nadd retries. Bye")
+        == "We should add retries."
+    )
+    assert matching_span(sentence="add retries!", text="please add retries") == "add retries"
+
+
+def test_stored_request_is_the_span_chris_typed_not_the_model_text(isolated_env: Path) -> None:
+    write_transcript(isolated_env, "-Users-chrisliu-dev-glockenspiel", standard_session())
+    client = FakeClient()
+    original = client.create
+
+    def lowercase(**request: object) -> SimpleNamespace:
+        response = original(**request)
+        wants = json.loads(response.content[0].text)["wants"]
+        for want in wants:
+            want["sentence"] = want["sentence"].lower()
+        response.content[0].text = json.dumps({"wants": wants})
+        return response
+
+    client.messages = SimpleNamespace(create=lowercase)
+    sweep(client=client)
+    (task,) = TaskStore().all()
+    assert task.request == WANT
+
+
+def test_each_suggestion_is_one_write_and_one_commit(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    messages: list[str] = []
+    real_sync = store_module.sync
+
+    def counting_sync(**kwargs: object) -> object:
+        messages.append(str(kwargs["message"]))
+        return real_sync(**kwargs)
+
+    monkeypatch.setattr(store_module, "sync", counting_sync)
+    write_transcript(isolated_env, "-Users-chrisliu-dev-glockenspiel", standard_session())
+    sweep(client=FakeClient())
+    assert len(messages) == 1
+    (task,) = TaskStore().all()
+    assert task.field(key="session") == "sess-1"
+
+
+def test_privileged_task_titles_are_never_sent(isolated_env: Path) -> None:
+    TaskStore().add(title="A/C PRIV review", request="x", source="later")
+    TaskStore().add(title="Plain chore", request="y", source="later")
+    write_transcript(isolated_env, "-Users-chrisliu-dev-glockenspiel", standard_session())
+    client = FakeClient()
+    sweep(client=client)
+    assert client.payloads()[0]["existing_tasks"] == ["Plain chore"]
+
+
+def test_a_dropped_suggestion_is_not_suggested_again_from_a_new_message(
+    isolated_env: Path,
+) -> None:
+    write_transcript(isolated_env, "-Users-chrisliu-dev-glockenspiel", standard_session())
+    sweep(client=FakeClient())
+    (first,) = TaskStore().all()
+    TaskStore().update(task_id=first.task_id, step="dropped")
+    write_transcript(
+        isolated_env,
+        "-Users-chrisliu-dev",
+        [typed("Other work.", uuid="u-o"), typed(WANT, uuid="u-again")],
+        session="sess-2",
+    )
+    sweep(client=FakeClient())
+    assert [task.step for task in TaskStore().all()] == ["dropped"]
+
+
+def test_the_same_sentence_twice_in_one_run_adds_one_task(
+    isolated_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_transcript(
+        isolated_env,
+        "-Users-chrisliu-dev-glockenspiel",
+        [
+            typed(MAIN_REQUEST, minutes_ago=30, uuid="u-main"),
+            typed(f"First. {WANT}", minutes_ago=20, uuid="u-1"),
+            typed(f"Again. {WANT}", minutes_ago=10, uuid="u-2"),
+        ],
+    )
+    sweep(client=FakeClient(), dry_run=True)
+    assert "would add 1 suggestion(s)" in capsys.readouterr().err
+    sweep(client=FakeClient())
+    assert len(TaskStore().all()) == 1
+
+
+def test_after_failed_runs_the_next_run_reaches_back_to_the_last_success(
+    isolated_env: Path,
+) -> None:
+    now = datetime.now(UTC)
+
+    def sweeper(*, client: FakeClient) -> Sweeper:
+        return Sweeper(finder=WantFinder(client=client), store=TaskStore(), memory=SweptMemory())
+
+    sweeper(client=FakeClient()).run(
+        root=isolated_env, since=timedelta(hours=1), now=now - timedelta(hours=3)
+    )
+    write_transcript(
+        isolated_env,
+        "-Users-chrisliu-dev-glockenspiel",
+        [
+            typed(MAIN_REQUEST, minutes_ago=170, uuid="u-main"),
+            typed(f"Looks good. {WANT}", minutes_ago=150, uuid="u-want"),
+        ],
+    )
+    failing = FakeClient()
+    failing.failure = RuntimeError("overloaded")
+    with pytest.raises(ModelUnavailableError):
+        sweeper(client=failing).run(
+            root=isolated_env, since=timedelta(hours=1), now=now - timedelta(hours=1)
+        )
+    sweeper(client=FakeClient()).run(root=isolated_env, since=timedelta(hours=1), now=now)
+    assert [task.request for task in TaskStore().all()] == [WANT]
 
 
 # ---- CLI and plist -----------------------------------------------------------------------
@@ -415,6 +570,7 @@ def test_plist_runs_the_sweep_hourly() -> None:
     command = plist["ProgramArguments"][-1]
     assert "tasksweep run --since" in command
     assert "--dry-run" not in command
+    assert "$HOME" not in command and "__HOME__/.local/bin/spine" in command
 
 
 def test_memory_holds_no_message_text(tmp_path: Path) -> None:

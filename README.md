@@ -118,7 +118,13 @@ The menu bar shows how many need you.
 keeping its project as the goal and its due date and priority. `spine taskimport nightshift
 --file ~/nightshift/TASKS.md` does the same for `todo` and `blocked` lines, with the worktree
 name and the indented details. Neither changes its source, `--dry-run` shows what would happen,
-and running either again skips whatever it already moved.
+and running either again skips whatever it already moved, even after a run that was cut short.
+
+**Wants mentioned in passing.** `spine tasksweep run` reads the last hour or two of Claude Code
+transcripts, asks a model which sentences you typed are things you want done later, and adds each
+as a `suggested` task holding your own words. It runs hourly under launchd; after a failed run the
+next one reaches back to the last run that finished, so an outage loses nothing. `--dry-run`
+prints what it would add.
 
 ### Always on
 
@@ -210,9 +216,9 @@ dashboard shows them per project card.
 ### Scheduling
 
 `spine refresh` is the whole maintenance loop: observe what shipped, classify documents that
-declare no kind, rebuild the graph, draft proposals. Three launchd agents keep it running —
-the hourly sweep, the dashboard, and the menu bar app. `launchd/install.sh` renders them for
-this checkout and loads them:
+declare no kind, rebuild the graph, draft proposals. launchd agents keep it running — the
+hourly sweep, the dashboard, the menu bar app, and the hourly task sweep. `launchd/install.sh`
+renders every `launchd/*.plist.template` for this checkout and loads it:
 
 ```sh
 ./launchd/install.sh

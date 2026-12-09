@@ -13,6 +13,7 @@ from ..constants import (
 )
 from ..task.model import Task
 from .reconcile import Mismatch
+from .sources import parse_stamp
 
 AUDIT_TITLE = "# Task audit"
 GENERATED_LINE_PREFIX = "Written by `spine taskfresh run` at "
@@ -41,17 +42,6 @@ def _describe_age(*, age: timedelta) -> str:
     if hours < HOURS_PER_DAY:
         return f"{hours} hours"
     return f"{hours // HOURS_PER_DAY} days"
-
-
-def parse_stamp(*, value: str) -> datetime | None:
-    """A task timestamp as an aware datetime; a naive one is read as local time."""
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else parsed.astimezone()
 
 
 def _age(*, task: Task, now: datetime) -> timedelta | None:

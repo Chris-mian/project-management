@@ -7,6 +7,7 @@ The lead moves them when the build lands.
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 
 # Where Claude Code keeps transcripts: one folder per working directory, `<session>.jsonl` each.
 SPINE_CLAUDE_PROJECTS_DIR_ENV_VAR = "SPINE_CLAUDE_PROJECTS_DIR"
@@ -82,6 +83,8 @@ MACHINE_TEXT_PREFIXES: tuple[str, ...] = (
 DURATION_PATTERN = re.compile(r"^\s*(\d+)\s*([mhdw])\s*$")
 DURATION_UNIT_SECONDS: dict[str, int] = {"m": 60, "h": 3600, "d": 86400, "w": 604800}
 DEFAULT_SINCE = "1h"
+# After failed runs the next one reaches back to the last success, but no further than this.
+MAX_CATCH_UP = timedelta(days=7)
 
 # What one run sends to the model.
 MAX_MESSAGE_CHARS = 2000

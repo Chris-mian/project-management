@@ -12,8 +12,14 @@ from pathlib import Path
 import pytest
 
 from spine.cli import main
+from spine.task import store as store_module
 from spine.task.store import TaskStore
-from spine.taskimport.ledger import IMPORTED_FROM_FIELD, imported_keys
+from spine.taskimport.ledger import (
+    IMPORT_LOCK_DIR_NAME,
+    IMPORTED_FROM_FIELD,
+    imported_keys,
+    run_import,
+)
 from spine.taskimport.nightshift import nightshift_items, parse_nightshift
 from spine.taskimport.todos import read_open_todos
 from spine.todo.store import TodoStore, todos_db_path
@@ -107,7 +113,7 @@ def test_todos_import_open_rows_as_saved_tasks(
     assert rbac.field(key="priority") == "P0"
     assert rbac.field(key=IMPORTED_FROM_FIELD) == "todo:1"
     assert rbac.request == "Enterprise RBAC doc"
-    assert "imported from spine todo 1" in rbac.section(name="Log")
+    assert "created from import" in rbac.section(name="Log")
     chore = tasks[1]
     assert (chore.goal, chore.field(key="due"), chore.field(key="priority")) == ("", "", "P2")
     assert "due" not in chore.fields
@@ -202,7 +208,7 @@ def test_nightshift_import_keeps_worktree_and_details(
     assert (docs.step, docs.source, docs.go_by, docs.goal) == ("saved", "import", "", "")
     assert docs.request.startswith("- cover the three flags")
     assert docs.field(key=IMPORTED_FROM_FIELD).startswith("nightshift:")
-    assert "imported from nightshift (blocked" in tasks[1].section(name="Log")
+    assert tasks[1].field(key=IMPORTED_FROM_FIELD).startswith("nightshift:")
     assert _digest(path=nightshift_file) == before
     assert "imported 3, already imported 0" in capsys.readouterr().out
 
@@ -250,6 +256,86 @@ def test_an_unreadable_task_file_still_counts_as_imported(
     assert len(TaskStore().all()) == 2
 
 
+def test_an_unbalanced_fence_in_details_hides_no_later_task_and_keeps_the_file_whole(
+    isolated_env: Path,
+) -> None:
+    source = isolated_env / "TASKS.md"
+    source.write_text(
+        "- [todo] [tree-e] Has an open fence\n"
+        + "  ```sh\n"
+        + "  make test\n"
+        + "- [todo] [tree-e] After the fence\n"
+    )
+    entries = parse_nightshift(text=source.read_text())
+    assert [entry.title for entry in entries] == ["Has an open fence", "After the fence"]
+    assert entries[0].detail == "```sh\nmake test\n```"
+    assert main(["taskimport", "nightshift", "--file", str(source)]) == 0
+    first, second = TaskStore().all()
+    assert first.request == "```sh\nmake test\n```"
+    assert "Log" in first.section_names
+    assert "created from import" in first.section(name="Log")
+    assert second.title == "After the fence"
+
+
+def test_the_same_row_twice_in_one_file_imports_once(
+    isolated_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = isolated_env / "TASKS.md"
+    source.write_text("- [todo] [tree-z] Same title\n- [todo] [tree-z] Same title\n")
+    assert main(["taskimport", "nightshift", "--file", str(source), "--dry-run"]) == 0
+    assert capsys.readouterr().out.count("would import\t") == 1
+    assert main(["taskimport", "nightshift", "--file", str(source)]) == 0
+    assert len(TaskStore().all()) == 1
+
+
+def test_a_held_import_lock_stops_the_run_and_writes_nothing(
+    nightshift_file: Path,
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    tasks_dir = isolated_env / "tasks"
+    tasks_dir.mkdir()
+    (tasks_dir / IMPORT_LOCK_DIR_NAME).mkdir()
+    monkeypatch.setattr(store_module, "TASK_LOCK_TIMEOUT_SECONDS", 0)
+    assert main(["taskimport", "nightshift", "--file", str(nightshift_file)]) == 1
+    assert "import stopped" in capsys.readouterr().err
+    assert TaskStore().all() == ()
+
+
+def test_an_interrupted_import_leaves_a_marked_task_that_is_not_imported_again(
+    nightshift_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted_sync(**kwargs: object) -> object:
+        raise RuntimeError("interrupted during the commit")
+
+    items = nightshift_items(entries=parse_nightshift(text=nightshift_file.read_text()))
+    with monkeypatch.context() as patch:
+        patch.setattr(store_module, "sync", interrupted_sync)
+        with pytest.raises(RuntimeError):
+            run_import(store=TaskStore(), items=items, dry_run=False)
+    (left_behind,) = TaskStore().all()
+    assert left_behind.field(key=IMPORTED_FROM_FIELD) == items[0].key
+    assert main(["taskimport", "nightshift", "--file", str(nightshift_file)]) == 0
+    assert [task.title for task in TaskStore().all()] == [item.title for item in items]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads files whatever their mode")
+def test_a_task_file_that_cannot_be_read_stops_a_real_import(
+    nightshift_file: Path, isolated_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["taskimport", "nightshift", "--file", str(nightshift_file)]) == 0
+    unreadable = isolated_env / "tasks" / "T1.md"
+    unreadable.chmod(0)
+    try:
+        capsys.readouterr()
+        assert main(["taskimport", "nightshift", "--file", str(nightshift_file)]) == 1
+        assert "import stopped" in capsys.readouterr().err
+    finally:
+        unreadable.chmod(0o644)
+    assert len(TaskStore().all()) == 3
+
+
 # ---- the `t` shell function -----------------------------------------------------------------
 
 
@@ -276,12 +362,31 @@ def test_t_function_calls_spine_task_add_and_prints_the_result(tmp_path: Path) -
     assert calls.read_text().splitlines() == [
         "task",
         "add",
-        "fix the writer stall",
         "--source",
         "t",
         "--wait-push",
         "5",
+        "--",
+        "fix the writer stall",
     ]
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh is not installed")
+def test_t_function_does_not_claim_a_save_when_spine_printed_no_task_id(tmp_path: Path) -> None:
+    fake_spine = tmp_path / "fake-spine"
+    fake_spine.write_text('#!/bin/sh\nprintf "usage: spine task add [-h] title\\n"\n')
+    fake_spine.chmod(0o755)
+    environment = {**os.environ, "SPINE_BIN": str(fake_spine)}
+    completed = subprocess.run(
+        ["zsh", "-fc", f'source "{T_FUNCTION_FILE}" && t -h is a title'],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+    )
+    assert completed.returncode == 1
+    assert "Saved as" not in completed.stdout
+    assert "nothing was saved" in completed.stderr
 
 
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh is not installed")

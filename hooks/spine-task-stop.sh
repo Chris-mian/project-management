@@ -13,8 +13,9 @@ payload="$(cat 2>/dev/null || true)"
 [[ -z "$payload" ]] && exit 0
 
 session_id=""
-session_helper="$HOME/.claude/hooks/spine-session-id.sh"
-if [[ -f "$session_helper" ]]; then
+hooks_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || hooks_dir=""
+session_helper="$hooks_dir/spine-session-id.sh"
+if [[ -n "$hooks_dir" && -f "$session_helper" ]]; then
   # shellcheck source=/dev/null
   source "$session_helper" 2>/dev/null && session_id="$(spine_session_id "$payload" 2>/dev/null || true)"
 fi

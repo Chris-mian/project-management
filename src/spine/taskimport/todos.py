@@ -59,7 +59,6 @@ def todo_items(*, todos: tuple[Todo, ...]) -> tuple[ImportItem, ...]:
             request=todo.title,
             goal=todo.project_slug or None,
             fields={DUE_FIELD: todo.due or "", PRIORITY_FIELD: todo.priority},
-            log_event=f"imported from spine todo {todo.todo_id}",
         )
         for todo in todos
     )

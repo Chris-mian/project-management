@@ -13,6 +13,7 @@ from ..paths import spine_home
 TASK_PICK_MARKERS_DIR_NAME = "context_task_picks"
 UNSAFE_FILE_NAME_CHARACTERS = re.compile(r"[^A-Za-z0-9._-]")
 UNSAFE_FILE_NAME_REPLACEMENT = "_"
+PICK_KEY_SEPARATOR = "\t"
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,13 +44,18 @@ def bound_task(*, session_id: str | None) -> BoundTask | None:
     )
 
 
+def pick_key(*, task: BoundTask) -> str:
+    """What a pick is remembered by: the task id and its goal, so setting a goal picks again."""
+    return f"{task.task_id}{PICK_KEY_SEPARATOR}{task.goal or ''}"
+
+
 def _marker_path(*, session_id: str) -> Path:
     safe_name = UNSAFE_FILE_NAME_CHARACTERS.sub(UNSAFE_FILE_NAME_REPLACEMENT, session_id)
     return spine_home() / TASK_PICK_MARKERS_DIR_NAME / safe_name
 
 
 def last_picked_task(*, session_id: str) -> str | None:
-    """The task id this session's documents were last picked for, if any."""
+    """The pick key this session's documents were last picked for, if any."""
     try:
         recorded = _marker_path(session_id=session_id).read_text(encoding="utf-8").strip()
     except OSError:
@@ -57,11 +63,11 @@ def last_picked_task(*, session_id: str) -> str | None:
     return recorded or None
 
 
-def remember_picked_task(*, session_id: str, task_id: str) -> None:
-    """Record that documents were picked for this task. A failed write only costs a re-pick."""
+def remember_picked_task(*, session_id: str, key: str) -> None:
+    """Record the pick key documents were picked for. A failed write only costs a re-pick."""
     path = _marker_path(session_id=session_id)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(task_id, encoding="utf-8")
+        path.write_text(key, encoding="utf-8")
     except OSError:
         return

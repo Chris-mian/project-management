@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -107,8 +108,19 @@ def _project_from_table(*, slug: str, table: object) -> Project:
         ),
         authors=_string_tuple(slug=slug, table=table, key=REGISTRY_KEY_AUTHORS),
         linear_project=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_LINEAR_PROJECT),
-        must_read=_string_tuple(slug=slug, table=table, key=REGISTRY_KEY_MUST_READ),
+        must_read=_lenient_string_tuple(slug=slug, table=table, key=REGISTRY_KEY_MUST_READ),
     )
+
+
+def _lenient_string_tuple(
+    *, slug: str, table: Mapping[str, object], key: str
+) -> tuple[str, ...]:
+    """Like `_string_tuple`, but a malformed value counts as empty and says so on stderr."""
+    try:
+        return _string_tuple(slug=slug, table=table, key=key)
+    except RegistryError as error:
+        print(f"spine: {error}; treating it as empty", file=sys.stderr)
+        return ()
 
 
 def _required_string(*, slug: str, table: Mapping[str, object], key: str) -> str:

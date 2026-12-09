@@ -98,6 +98,7 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     apply.set_defaults(handler=_handle_apply)
 
     undo = verbs.add_parser("undo", help="Remove a Permanent checklist line for good.")
-    undo.add_argument("--kind", required=True, choices=CARD_KINDS)
+    # No argparse `choices`: an unknown kind must exit EXIT_UNKNOWN_KIND, not argparse's 2.
+    undo.add_argument("--kind", required=True, help=f"One of: {', '.join(CARD_KINDS)}.")
     undo.add_argument("--line", required=True, type=int, help="Line number, counting from 1.")
     undo.set_defaults(handler=_handle_undo)

@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -70,12 +71,21 @@ def gate_installed() -> None:
     since_file.write_text(f"{time.time() - 3600}\n", encoding="utf-8")
 
 
+def _header_line(*, started: datetime) -> str:
+    return json.dumps({"type": "user", "timestamp": started.isoformat()}) + "\n"
+
+
 @pytest.fixture
 def transcript(tmp_path: Path) -> Path:
-    """A transcript created now, so the session is newer than the gate."""
+    """A transcript whose first timestamp is now, so the session is newer than the gate."""
     path = tmp_path / "transcript.jsonl"
-    path.write_text("", encoding="utf-8")
+    path.write_text(_header_line(started=datetime.now().astimezone()), encoding="utf-8")
     return path
+
+
+def _append(*, transcript: Path, text: str) -> None:
+    with transcript.open("a", encoding="utf-8") as handle:
+        handle.write(text)
 
 
 def _bound_task(
@@ -109,9 +119,14 @@ def _check(
     )
 
 
-def _read_line(*, file_path: str) -> str:
-    block = {"type": "tool_use", "name": "Read", "input": {"file_path": file_path}}
+def _read_line(*, file_path: str, call_id: str = "toolu_read") -> str:
+    block = {"type": "tool_use", "id": call_id, "name": "Read", "input": {"file_path": file_path}}
     return json.dumps({"type": "assistant", "message": {"content": [block]}}) + "\n"
+
+
+def _failed_result_line(*, call_id: str) -> str:
+    block = {"type": "tool_result", "tool_use_id": call_id, "is_error": True, "content": "nope"}
+    return json.dumps({"type": "user", "message": {"content": [block]}}) + "\n"
 
 
 # ---- refusal and warning ------------------------------------------------------------------
@@ -172,6 +187,44 @@ def test_an_unknown_session_start_is_only_warned() -> None:
     assert "start time is unknown" in verdict.message
 
 
+@pytest.mark.usefixtures("attended", "gate_installed")
+def test_the_session_start_comes_from_the_first_transcript_timestamp(tmp_path: Path) -> None:
+    """The file was created just now, but the session's first line is two hours old."""
+    old = tmp_path / "old-session.jsonl"
+    old.write_text(
+        '{"type": "summary"}\n'
+        + _header_line(started=datetime.now().astimezone() - timedelta(hours=2))
+        + _header_line(started=datetime.now().astimezone()),
+        encoding="utf-8",
+    )
+    verdict = _check(transcript=old)
+    assert verdict.is_allowed is True
+    assert "started before the gate" in verdict.message
+
+
+@pytest.mark.usefixtures("attended", "gate_installed")
+def test_a_transcript_with_no_timestamp_and_no_birth_time_is_only_warned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bare = tmp_path / "bare.jsonl"
+    bare.write_text('{"type": "summary"}\n', encoding="utf-8")
+    monkeypatch.setattr(card_module, "_birth_time", lambda **_: None)
+    verdict = _check(transcript=bare)
+    assert verdict.is_allowed is True
+    assert "start time is unknown" in verdict.message
+
+
+@pytest.mark.skipif(
+    not hasattr(os.stat("."), "st_birthtime"), reason="this OS records no file birth time"
+)
+def test_without_a_timestamp_the_birth_time_is_the_session_start(tmp_path: Path) -> None:
+    bare = tmp_path / "bare.jsonl"
+    bare.write_text('{"type": "summary"}\n', encoding="utf-8")
+    started = card_module.session_start_time(transcript=str(bare))
+    assert started is not None
+    assert abs(started.timestamp() - bare.stat().st_birthtime) < 1
+
+
 @pytest.mark.usefixtures("attended")
 def test_an_iso_since_time_is_understood(transcript: Path) -> None:
     since_file = task_gate_since_path()
@@ -208,8 +261,12 @@ def test_exempt_paths_pass(transcript: Path, path: str) -> None:
 
 
 @pytest.mark.usefixtures("attended", "gate_installed")
-def test_the_tasks_dir_is_exempt(transcript: Path, tmp_path: Path) -> None:
-    assert _check(transcript=transcript, path=str(tmp_path / "tasks" / "T1.md")).is_allowed
+def test_the_tasks_dir_is_exempt(transcript: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The path matches no exempt fragment, so only the tasks-dir rule can let it through."""
+    task_file = "/Users/someone/dev/docs/tasks/T1.md"
+    assert _check(transcript=transcript, path=task_file).is_allowed is False
+    monkeypatch.setenv(SPINE_TASKS_DIR_ENV_VAR, "/Users/someone/dev/docs/tasks")
+    assert _check(transcript=transcript, path=task_file).is_allowed is True
 
 
 @pytest.mark.usefixtures("attended", "gate_installed")
@@ -236,6 +293,14 @@ def test_a_small_task_passes_once_its_card_is_on_file(transcript: Path) -> None:
     assert _check(transcript=transcript).is_allowed is False
     TaskStore().set_section(task_id=task.task_id, section="Card", text=CARD_TEXT)
     assert _check(transcript=transcript).message == ""
+
+
+@pytest.mark.usefixtures("attended", "gate_installed")
+def test_a_go_does_not_stand_in_for_a_small_tasks_card(transcript: Path) -> None:
+    _bound_task(size="small", go=True)
+    verdict = _check(transcript=transcript)
+    assert verdict.is_allowed is False
+    assert "has no card on record" in verdict.message
 
 
 @pytest.mark.usefixtures("attended", "gate_installed")
@@ -296,13 +361,87 @@ def test_a_card_that_skipped_a_must_read_does_not_pass(transcript: Path, tmp_pat
         body=_registry_with_must_read(docs_dir=docs, must_read='["README.md", "/abs/policy.md"]')
     )
     _bound_task(size="small", card=True, goal="alpha")
-    transcript.write_text(_read_line(file_path=str(docs / "README.md")), encoding="utf-8")
+    _append(transcript=transcript, text=_read_line(file_path=str(docs / "README.md")))
     verdict = _check(transcript=transcript)
     assert verdict.is_allowed is False
     assert "/abs/policy.md" in verdict.message
     assert "README.md" not in verdict.message.split("not opened")[1]
-    with transcript.open("a", encoding="utf-8") as handle:
-        handle.write(_read_line(file_path="/abs/policy.md"))
+    _append(transcript=transcript, text=_read_line(file_path="/abs/policy.md"))
+    assert _check(transcript=transcript).message == ""
+
+
+@pytest.mark.usefixtures("attended", "gate_installed")
+def test_a_glob_entry_clears_once_a_matching_file_is_read(transcript: Path, tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    _write_registry(
+        body=_registry_with_must_read(docs_dir=docs, must_read=f'["{docs}/policy/*.md"]')
+    )
+    _bound_task(size="small", card=True, goal="alpha")
+    _append(transcript=transcript, text=_read_line(file_path=str(docs / "other" / "a.md")))
+    assert _check(transcript=transcript).is_allowed is False
+    _append(transcript=transcript, text=_read_line(file_path=str(docs / "policy" / "a.md")))
+    assert _check(transcript=transcript).message == ""
+
+
+@pytest.mark.usefixtures("attended", "gate_installed")
+def test_a_directory_entry_clears_once_a_file_inside_it_is_read(
+    transcript: Path, tmp_path: Path
+) -> None:
+    policy = tmp_path / "docs" / "policy"
+    policy.mkdir(parents=True)
+    _write_registry(
+        body=_registry_with_must_read(docs_dir=tmp_path / "docs", must_read=f'["{policy}"]')
+    )
+    _bound_task(size="small", card=True, goal="alpha")
+    _append(transcript=transcript, text=_read_line(file_path=str(policy), call_id="toolu_dir"))
+    assert _check(transcript=transcript).is_allowed is False
+    _append(transcript=transcript, text=_read_line(file_path=str(policy / "rules.md")))
+    assert _check(transcript=transcript).message == ""
+
+
+@pytest.mark.usefixtures("attended", "gate_installed")
+def test_a_read_that_failed_does_not_count(transcript: Path, tmp_path: Path) -> None:
+    _write_registry(
+        body=_registry_with_must_read(docs_dir=tmp_path, must_read='["/abs/policy.md"]')
+    )
+    _bound_task(size="small", card=True, goal="alpha")
+    _append(transcript=transcript, text=_read_line(file_path="/abs/policy.md", call_id="toolu_1"))
+    _append(transcript=transcript, text=_failed_result_line(call_id="toolu_1"))
+    assert _check(transcript=transcript).is_allowed is False
+    _append(transcript=transcript, text=_read_line(file_path="/abs/policy.md", call_id="toolu_2"))
+    assert _check(transcript=transcript).message == ""
+
+
+@pytest.mark.usefixtures("attended", "gate_installed")
+def test_only_the_transcript_tail_is_scanned_for_reads(
+    transcript: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_registry(
+        body=_registry_with_must_read(docs_dir=tmp_path, must_read='["/abs/policy.md"]')
+    )
+    _bound_task(size="small", card=True, goal="alpha")
+    _append(transcript=transcript, text=_read_line(file_path="/abs/policy.md"))
+    _append(transcript=transcript, text=json.dumps({"filler": "x" * 4096}) + "\n")
+    monkeypatch.setattr(card_module, "TRANSCRIPT_TAIL_BYTES", 2048)
+    assert _check(transcript=transcript).is_allowed is False
+    _append(transcript=transcript, text=_read_line(file_path="/abs/policy.md"))
+    assert _check(transcript=transcript).message == ""
+
+
+@pytest.mark.usefixtures("attended", "gate_installed")
+def test_a_failing_must_read_helper_requires_nothing(
+    transcript: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from spine.context import render
+
+    def broken(**keywords: object) -> None:
+        raise RuntimeError("boom")
+
+    _write_registry(
+        body=_registry_with_must_read(docs_dir=tmp_path, must_read='["/abs/policy.md"]')
+    )
+    _bound_task(size="small", card=True, goal="alpha")
+    monkeypatch.setattr(render, "must_read_paths", broken)
     assert _check(transcript=transcript).message == ""
 
 
@@ -410,6 +549,21 @@ def test_the_hook_passes_the_agent_type_from_tool_input_then_top_level(
     passed = args_file.read_text(encoding="utf-8").splitlines()
     assert passed[passed.index("--agent-type") + 1] == "plan-pressure-tester"
     assert passed[passed.index("--session") + 1] == SESSION
+
+
+@pytest.mark.usefixtures("attended", "gate_installed")
+def test_the_hook_passes_a_notebook_path_as_the_path(tmp_path: Path) -> None:
+    args_file = tmp_path / "args.txt"
+    environment = _hook_env(tmp_path=tmp_path, spine_body=f'printf "%s\\n" "$@" > "{args_file}"')
+    edit = {
+        "session_id": SESSION,
+        "tool_name": "NotebookEdit",
+        "tool_input": {"notebook_path": "/Users/someone/dev/repo/nb.ipynb"},
+    }
+    _run_hook(payload=json.dumps(edit), environment=environment)
+    passed = args_file.read_text(encoding="utf-8").splitlines()
+    assert passed[passed.index("--tool") + 1] == "NotebookEdit"
+    assert passed[passed.index("--path") + 1] == "/Users/someone/dev/repo/nb.ipynb"
 
 
 @pytest.mark.parametrize("payload", ["", "not json", "[1, 2]", '{"tool_input": {}}'])

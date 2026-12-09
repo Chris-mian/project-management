@@ -268,23 +268,47 @@ class CardLearner:
             )
             return None
 
+    def _undone_lines(self, *, kind: str) -> tuple[str, ...]:
+        """Lines undone before plus the repeats of them blocked earlier in this run."""
+        lines = [*self.ledger.blocked_lines(kind=kind)]
+        keys = {normalized_line(text=line) for line in lines}
+        for block_kind, line in self._new_blocks:
+            if block_kind == kind and normalized_line(text=line) not in keys:
+                keys.add(normalized_line(text=line))
+                lines.append(line)
+        return tuple(lines)
+
+    def _repeats_undone(self, *, kind: str, line: str) -> bool:
+        """Whether `line` is, word for word or in the model's judgment, an undone line."""
+        if self._is_blocked(kind=kind, line=line):
+            return True
+        undone = self._undone_lines(kind=kind)
+        return self._judged_match(kind=kind, correction=line, earlier=undone) is not None
+
     def learn(self, *, item: FeedbackItem) -> None:
-        """File one correction: promote, propose, refresh, or add under Recently corrected."""
+        """File one correction: promote, propose, refresh, or add under Recently corrected.
+
+        Undone lines are judged first; a repeat of one is filed and blocked, never promoted.
+        """
         card = self.card(kind=item.kind)
         checklist_keys = {normalized_line(text=line) for line in card.checklist}
         if normalized_line(text=item.text) in checklist_keys:
             return
-        undone = self.ledger.blocked_lines(kind=item.kind)
-        earlier = (*(entry.text for entry in card.recent), *undone)
-        index = self._judged_match(kind=item.kind, correction=item.text, earlier=earlier)
-        if index is not None and index >= len(card.recent):
+        recent = tuple(entry.text for entry in card.recent)
+        if self._repeats_undone(kind=item.kind, line=item.text):
             self._new_blocks.append((item.kind, item.text))
-            index = None
+            index = self._judged_match(kind=item.kind, correction=item.text, earlier=recent)
+            if index is None:
+                self._add(item=item, card=card)
+            else:
+                self._new_blocks.append((item.kind, recent[index]))
+                self._refresh(item=item, card=card, index=index, action=ACTION_REPEATED_UNDONE)
+            return
+        index = self._judged_match(kind=item.kind, correction=item.text, earlier=recent)
         if index is None:
             self._add(item=item, card=card)
-        elif self._is_blocked(kind=item.kind, line=card.recent[index].text) or self._is_blocked(
-            kind=item.kind, line=item.text
-        ):
+        elif self._repeats_undone(kind=item.kind, line=recent[index]):
+            self._new_blocks.append((item.kind, recent[index]))
             self._refresh(item=item, card=card, index=index, action=ACTION_REPEATED_UNDONE)
         elif len(card.checklist) >= self.checklist_cap:
             entry = self._refresh(item=item, card=card, index=index, action=None)

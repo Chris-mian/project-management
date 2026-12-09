@@ -11,9 +11,14 @@ from __future__ import annotations
 TRANSCRIPT_TAIL_MAX_BYTES = 8 * 1024 * 1024
 TRANSCRIPT_TAIL_CHUNK_BYTES = 64 * 1024
 
-# Task `updated_at` is stamped to the second while transcript times carry milliseconds, so
-# an update in the same second as the turn's first message must not count as stale.
-UPDATED_AT_TOLERANCE_SECONDS = 1.0
+# Task Log entries are stamped to the second while transcript times carry milliseconds, so
+# a `step` entry in the same second as the turn's first message must not count as stale.
+STEP_ENTRY_TOLERANCE_SECONDS = 1.0
+
+# The Log event `spine task step` writes: `- <timestamp> step <step>`. Only this entry counts
+# as the task being updated this turn; writes by hooks or spine itself (go from the prompt
+# hook, card feedback, taskfresh) carry other events.
+STEP_LOG_EVENT = "step"
 
 # A user entry whose text starts with this is Claude Code feeding a Stop block back to the
 # model: the same turn continues, it does not start a new one.

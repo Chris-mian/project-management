@@ -1,4 +1,5 @@
-"""What the sweep already looked at, so a message is sent once and a sentence suggested once.
+"""What the sweep already looked at, so a message is sent once and a sentence suggested once,
+and when a run last finished.
 
 Holds hashes, session ids and times only; no message text is stored.
 """
@@ -8,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ..paths import spine_home
@@ -33,11 +35,23 @@ CREATE_SQL = (
         suggested_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS sweep_state (
+        name TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )
+    """,
 )
 SELECT_MESSAGE_SQL = "SELECT 1 FROM swept_messages WHERE message_hash = ?"
 INSERT_MESSAGE_SQL = "INSERT OR IGNORE INTO swept_messages VALUES (?, ?, ?)"
 SELECT_SENTENCE_SQL = "SELECT 1 FROM suggested_sentences WHERE sentence_hash = ?"
 INSERT_SENTENCE_SQL = "INSERT OR IGNORE INTO suggested_sentences VALUES (?, ?, ?, ?)"
+LAST_SUCCESS_STATE = "last_success"
+SELECT_STATE_SQL = "SELECT value FROM sweep_state WHERE name = ?"
+UPSERT_STATE_SQL = (
+    "INSERT INTO sweep_state (name, value) VALUES (?, ?) "
+    + "ON CONFLICT(name) DO UPDATE SET value = excluded.value"
+)
 
 
 def sweep_db_path() -> Path:
@@ -96,3 +110,20 @@ class SweptMemory:
         row = (sentence_fingerprint(sentence=sentence), session_id, task_id, now_stamp())
         with self._connect() as connection:
             connection.execute(INSERT_SENTENCE_SQL, row)
+
+    def last_success(self) -> datetime | None:
+        """When the last run that finished started; None before the first one."""
+        with self._connect() as connection:
+            row = connection.execute(SELECT_STATE_SQL, (LAST_SUCCESS_STATE,)).fetchone()
+        if row is None:
+            return None
+        try:
+            parsed = datetime.fromisoformat(row[0])
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+    def mark_success(self, *, at: datetime) -> None:
+        """Record that a run started at `at` finished."""
+        with self._connect() as connection:
+            connection.execute(UPSERT_STATE_SQL, (LAST_SUCCESS_STATE, at.isoformat()))

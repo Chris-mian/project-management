@@ -39,7 +39,7 @@ from ..task.store import SessionTasks, TaskStore
 from .reading import PromptReading, read_prompt
 from .transcript import last_assistant_reply
 
-# Same order as hooks/spine-session-id.sh: an explicit override, the payload, then the env.
+# Same order as hooks/spine-session-id.sh: `$SPINE_SESSION_ID`, the payload, then these.
 FALLBACK_SESSION_ENV_VARS = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID")
 SESSION_PLACEHOLDER = "{session}"
 UNKNOWN_SESSION_TEXT = "<session id>"
@@ -140,7 +140,11 @@ def _run_with_deadline(*, work: Callable[[], str], deadline_seconds: float) -> s
 
 
 def capture(*, text: str, source: str, started_at: float) -> HookOutput:
-    """Save a `later:`/`track:`/`missed:` task and stop the prompt."""
+    """Save a `later:`/`track:`/`missed:` task and stop the prompt.
+
+    Only a confirmed save hides the typed text. An empty capture, a save error and a save
+    still running at the deadline all keep it on screen so Chris can copy it.
+    """
     if not text:
         empty = "Nothing saved: write the task after the prefix, e.g. `later: check the writer`."
         return HookOutput(block=block_decision(reason=empty, is_prompt_suppressed=False))
@@ -154,7 +158,11 @@ def capture(*, text: str, source: str, started_at: float) -> HookOutput:
         failed = f"Not saved ({failure}). Your text is below; copy it and try again."
         return HookOutput(block=block_decision(reason=failed, is_prompt_suppressed=False))
     if saved is None:
-        saved = "Still saving after several seconds; check `spine task list` for the new task."
+        late = (
+            "Still saving after several seconds; check `spine task list` for the new task. "
+            + "Your text is below in case it did not land."
+        )
+        return HookOutput(block=block_decision(reason=late, is_prompt_suppressed=False))
     return HookOutput(block=block_decision(reason=saved, is_prompt_suppressed=True))
 
 
@@ -290,20 +298,38 @@ def task_line(*, view: dict[str, object]) -> str:
     return SEPARATOR.join(parts)
 
 
-def standing_context(*, session_id: str) -> list[str]:
-    """Card rule, layouts, the session's task line and its kind's template."""
-    blocks = [card_rule(session_id=session_id), _read_card_file(name=TASK_CARD_LAYOUTS_FILE_NAME)]
+def _task_blocks(*, session_id: str) -> list[str]:
+    """The session's task line and its kind's template; empty without a bound task."""
     view = current_task_view(session_id=session_id) if session_id else None
-    if view is not None:
-        blocks.append(task_line(view=view))
-        kind = str(view["kind"])
-        if kind in TASK_KINDS and kind != TASK_UNSET:
-            blocks.append(_read_card_file(name=f"{kind}.md"))
+    if view is None:
+        return []
+    blocks = [task_line(view=view)]
+    kind = str(view["kind"])
+    if kind in TASK_KINDS and kind != TASK_UNSET:
+        blocks.append(_read_card_file(name=f"{kind}.md"))
+    return blocks
+
+
+def standing_context(*, session_id: str) -> list[str]:
+    """Card rule, layouts, the session's task line and its kind's template.
+
+    The task lookup has its own try block: a task that cannot be read costs one stderr line,
+    never the rule and layouts.
+    """
+    blocks = [card_rule(session_id=session_id), _read_card_file(name=TASK_CARD_LAYOUTS_FILE_NAME)]
+    try:
+        blocks.extend(_task_blocks(session_id=session_id))
+    except Exception as failure:  # noqa: BLE001 - hooks never fail the prompt
+        print(f"spine taskprompt: {failure}", file=sys.stderr)
     return [block for block in blocks if block]
 
 
-def handle(*, payload: dict[str, object]) -> HookOutput:
-    """Everything the hook does for one prompt."""
+def handle(*, payload: dict[str, object], session_override: str | None = None) -> HookOutput:
+    """Everything the hook does for one prompt.
+
+    `session_override` is the id the hook script resolved with `spine-session-id.sh`; without
+    it the id is resolved here in the same order.
+    """
     started_at = time.monotonic()
     prompt = payload.get("prompt")
     reading = read_prompt(prompt=prompt if isinstance(prompt, str) else "")
@@ -311,7 +337,7 @@ def handle(*, payload: dict[str, object]) -> HookOutput:
         return capture(
             text=reading.capture_text, source=reading.capture_source, started_at=started_at
         )
-    session_id = resolve_session_id(payload=payload)
+    session_id = session_override or resolve_session_id(payload=payload)
     transcript = payload.get("transcript_path")
     notes = apply_actions(
         reading=reading,

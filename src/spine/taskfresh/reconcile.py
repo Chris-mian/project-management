@@ -15,6 +15,7 @@ from .sources import (
     PullRequest,
     WorktreeEntry,
     normalize_path,
+    parse_stamp,
     pr_number_from_value,
     ticket_from_branch,
     ticket_from_title,
@@ -29,6 +30,7 @@ FIELD_BRANCH = "branch"
 FIELD_WORKTREE = "worktree"
 FIELD_TICKET = "ticket"
 FIELD_STEP = "step"
+MERGED_BEFORE_CREATED = "merged before the task was created"
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,9 +148,18 @@ class _Draft:
         )
 
 
+def merged_before_created(*, task: Task, pull_request: PullRequest) -> bool:
+    """True when the pull request merged before the task existed, so it is not the task's."""
+    merged_at = parse_stamp(value=pull_request.merged_at)
+    created_at = parse_stamp(value=task.created_at)
+    if merged_at is None or created_at is None:
+        return False
+    return merged_at < created_at
+
+
 def _pick_pull_request(*, draft: _Draft, observed: Observed) -> PullRequest | None:
-    """Choose the task's pull request from GitHub's list; record when the one the task or the
-    registry names is not on it."""
+    """Choose the task's pull request from GitHub's list. Record a mismatch, and choose none,
+    when the named one is not listed or the chosen one merged before the task was created."""
     if not observed.pull_requests:
         return None
     entry = observed.registry_entry
@@ -160,7 +171,22 @@ def _pick_pull_request(*, draft: _Draft, observed: Observed) -> PullRequest | No
         listed = ", ".join(pr.label for pr in observed.pull_requests)
         named_by = draft.task.pr if task_number is not None else f"#{registry_number}"
         draft.mismatch(field_name=FIELD_PR, current=named_by, other=listed, source=SOURCE_GITHUB)
+    elif merged_before_created(task=draft.task, pull_request=chosen):
+        draft.mismatch(
+            field_name=FIELD_STEP,
+            current=draft.task.step,
+            other=f"{chosen.label} {MERGED_BEFORE_CREATED}",
+            source=SOURCE_GITHUB,
+        )
+        return None
     return chosen
+
+
+def _names_an_earlier_merge(*, task: Task, observed: Observed, number: int) -> bool:
+    return any(
+        pr.number == number and merged_before_created(task=task, pull_request=pr)
+        for pr in observed.pull_requests
+    )
 
 
 def _plan_step(*, draft: _Draft, pull_request: PullRequest) -> None:
@@ -194,19 +220,23 @@ def plan_task(*, task: Task, observed: Observed) -> TaskPlan:
             proposed=pull_request.url or pull_request.label,
             source=SOURCE_GITHUB,
         )
-    if entry is not None and entry.pr_number is not None:
+    if (
+        entry is not None
+        and entry.pr_number is not None
+        and not _names_an_earlier_merge(task=task, observed=observed, number=entry.pr_number)
+    ):
         draft.propose(field_name=FIELD_PR, proposed=f"#{entry.pr_number}", source=SOURCE_REGISTRY)
+    draft.propose(
+        field_name=FIELD_TICKET,
+        proposed=ticket_from_branch(branch=draft.value(field_name=FIELD_BRANCH)),
+        source=SOURCE_BRANCH,
+    )
     if pull_request is not None:
         draft.propose(
             field_name=FIELD_TICKET,
             proposed=ticket_from_title(title=pull_request.title),
             source=SOURCE_PR_TITLE,
         )
-    draft.propose(
-        field_name=FIELD_TICKET,
-        proposed=ticket_from_branch(branch=draft.value(field_name=FIELD_BRANCH)),
-        source=SOURCE_BRANCH,
-    )
     if pull_request is not None and task.is_open:
         _plan_step(draft=draft, pull_request=pull_request)
     return TaskPlan(

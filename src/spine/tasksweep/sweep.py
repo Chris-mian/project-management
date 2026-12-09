@@ -12,6 +12,7 @@ from ..constants import TASK_STEP_DROPPED, TASK_STEP_SUGGESTED
 from ..task.model import Task, TaskSource
 from ..task.store import TaskStore
 from .constants import (
+    MAX_CATCH_UP,
     MAX_EXISTING_TITLES,
     MAX_MESSAGES_PER_CALL,
     MAX_SESSIONS_PER_RUN,
@@ -84,25 +85,20 @@ def recent_sessions(*, root: Path, since: datetime) -> tuple[SessionMessages, ..
 
 
 def add_suggestion(*, store: TaskStore, want: Want) -> Task:
-    """Write the want as a task with step suggested and source sweep, saying where it came from."""
+    """Write the want as a task with step suggested and source sweep, saying where it came
+    from. The origin fields land in the same write and commit as the task."""
     message = want.message
     said_at = message.said_at.astimezone().isoformat(timespec="seconds")
-    task = store.add(
+    return store.add(
         title=want.title,
         request=want.sentence,
         source=str(TaskSource.SWEEP),
         step=TASK_STEP_SUGGESTED,
-    )
-    origin = {
-        SWEEP_FIELD_SESSION: message.session_id,
-        SWEEP_FIELD_SAID_AT: said_at,
-        SWEEP_FIELD_SAID_IN: message.cwd,
-    }
-    event = f"suggested by the sweep from session {message.session_id}, said {said_at}"
-    return store.edit(
-        task_id=task.task_id,
-        message="sweep origin",
-        change=lambda current: current.with_fields(fields=dict(origin)).with_log_entry(event=event),
+        extra={
+            SWEEP_FIELD_SESSION: message.session_id,
+            SWEEP_FIELD_SAID_AT: said_at,
+            SWEEP_FIELD_SAID_IN: message.cwd,
+        },
     )
 
 
@@ -159,9 +155,20 @@ class Sweeper:
                 session_id=session.session_id,
             )
 
+    def cutoff(self, *, since: timedelta, now: datetime) -> datetime:
+        """`now - since`, reaching back to the last successful run when that is earlier, so
+        runs that failed in between lose nothing. Never further back than MAX_CATCH_UP."""
+        cutoff = now - since
+        last_success = self.memory.last_success()
+        if last_success is not None and last_success < cutoff:
+            cutoff = max(last_success, now - MAX_CATCH_UP)
+        return cutoff
+
     def run(self, *, root: Path, since: timedelta, now: datetime | None = None) -> SweepOutcome:
-        """Sweep sessions touched within `since` of `now`. Model errors propagate."""
-        cutoff = (now or datetime.now(UTC)) - since
+        """Sweep sessions touched since `cutoff`. Model errors propagate, and only a run
+        that finishes is recorded as the last success."""
+        started = now or datetime.now(UTC)
+        cutoff = self.cutoff(since=since, now=started)
         known = known_tasks(tasks=self.store.all())
         outcome = SweepOutcome()
         for session in recent_sessions(root=root, since=cutoff):
@@ -173,4 +180,6 @@ class Sweeper:
             ]
             for batch in _batches(messages=pending):
                 self._sweep_batch(session=session, batch=batch, known=known, outcome=outcome)
+        if not self.dry_run:
+            self.memory.mark_success(at=started)
         return outcome

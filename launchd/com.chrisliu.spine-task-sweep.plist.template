@@ -2,9 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Hourly task sweep: reads the last two hours of Claude Code transcripts and suggests tasks for
      wants Chris mentioned in passing. The window overlaps the interval so a late run misses
-     nothing; the sweep remembers what it already sent, so nothing is suggested twice.
+     nothing, and after failed runs the next one reaches back to the last run that finished.
+     The sweep remembers what it already sent, so nothing is suggested twice.
      launchd gives a job no shell profile, so the Anthropic key is read from the same file
-     bin/run-refresh.sh reads. Without it the sweep logs one line and exits 0. -->
+     bin/run-refresh.sh reads. Without it the sweep logs one line and exits 0.
+     launchd/install.sh renders this template and loads it with the other agents. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -14,7 +16,7 @@
   <array>
     <string>/bin/bash</string>
     <string>-c</string>
-    <string>KEY_FILE="$HOME/.config/anthropic/env.zsh"; if [[ -r "$KEY_FILE" ]]; then source "$KEY_FILE"; export ANTHROPIC_API_KEY; fi; printf '=== task sweep %s ===\n' "$(date '+%Y-%m-%d %H:%M:%S')"; exec "$HOME/.local/bin/spine" tasksweep run --since 2h</string>
+    <string>KEY_FILE="__HOME__/.config/anthropic/env.zsh"; if [[ -r "$KEY_FILE" ]]; then source "$KEY_FILE"; export ANTHROPIC_API_KEY; fi; printf '=== task sweep %s ===\n' "$(date '+%Y-%m-%d %H:%M:%S')"; exec "__HOME__/.local/bin/spine" tasksweep run --since 2h</string>
   </array>
 
   <key>StartInterval</key>

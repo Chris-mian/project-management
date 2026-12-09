@@ -3,7 +3,9 @@
 Every imported task carries an `imported_from` front matter key naming where it came from
 (`todo:5`, `nightshift:<hash>`). A second run reads those keys back from the tasks dir and
 skips anything already there, so importing twice never duplicates a task. The key lives in
-the task file itself, so no separate record can drift from what is on disk.
+the task file itself, written in the same write and commit that creates the file, so no
+separate record can drift from what is on disk and an interrupted run cannot leave a task
+without its key.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..constants import TASK_SECTION_REQUEST, TASK_STEP_SAVED
+from ..constants import TASK_STEP_SAVED
 from ..task.model import Task
 from ..task.store import TaskStore, directory_lock
 
@@ -31,7 +33,7 @@ class ImportItem:
     """One row of an old list, ready to become a task.
 
     `key` is stable across runs for the same row; `fields` are extra front matter values
-    (empty values are left out); `log_event` goes in the new task's Log.
+    (empty values are left out).
     """
 
     key: str
@@ -39,7 +41,6 @@ class ImportItem:
     request: str
     goal: str | None = None
     fields: dict[str, str] = field(default_factory=dict)
-    log_event: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,7 +57,8 @@ def imported_keys(*, store: TaskStore) -> dict[str, str]:
     """Every `imported_from` key in the tasks dir, mapped to the task id that holds it.
 
     Task files that do not parse are read as raw text too, so a damaged file cannot make an
-    item look new and get imported a second time.
+    item look new and get imported a second time. A file that cannot be read at all raises
+    OSError, which stops the import: its key is unknown, so nothing is safe to call new.
     """
     found: dict[str, str] = {}
     for task in store.all():
@@ -65,37 +67,28 @@ def imported_keys(*, store: TaskStore) -> dict[str, str]:
             found.setdefault(key, task.task_id)
     for problem in store.problems():
         path = Path(problem.source)
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
         for match in IMPORTED_FROM_LINE.finditer(text):
             found.setdefault(match.group(1), path.stem)
     return found
 
 
 def _write_item(*, store: TaskStore, item: ImportItem) -> Task:
-    """Add the task, then set its marker, extra fields and Request in one edit.
+    """Write the task with its marker and extra fields in one write and one commit.
 
-    The Request goes through `with_section`, which demotes a `## ` line in imported text so
-    it cannot split the file into a new section.
+    The store demotes a `## ` line in the imported Request so it cannot split the file into
+    a new section.
     """
-    task = store.add(
+    extra = {key: value for key, value in item.fields.items() if value}
+    extra[IMPORTED_FROM_FIELD] = item.key
+    return store.add(
         title=item.title,
-        request=item.title,
+        request=item.request,
         source=IMPORT_SOURCE,
         goal=item.goal,
         step=TASK_STEP_SAVED,
+        extra=extra,
     )
-    extra = {key: value for key, value in item.fields.items() if value}
-    extra[IMPORTED_FROM_FIELD] = item.key
-    event = item.log_event or f"imported from {item.key}"
-
-    def finish(current: Task) -> Task:
-        with_request = current.with_section(name=TASK_SECTION_REQUEST, text=item.request)
-        return with_request.with_fields(fields=dict(extra)).with_log_entry(event=event)
-
-    return store.edit(task_id=task.task_id, message=event, change=finish)
 
 
 def run_import(

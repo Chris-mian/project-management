@@ -80,6 +80,7 @@ TASK_PARAM = "task"
 TITLE_PARAM = "title"
 DUE_PARAM = "due"
 PRIORITY_PARAM = "priority"
+UPDATED_AT_PARAM = "updated_at"
 
 HTTP_OK = 200
 HTTP_NOT_FOUND = 404
@@ -232,7 +233,10 @@ def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
     if path == TASK_ADD_PATH:
         return task_add_payload(title=_first(params=params, name=TITLE_PARAM))
     if path == TASK_GO_PATH:
-        return task_go_payload(task_id=_first(params=params, name=ID_PARAM))
+        return task_go_payload(
+            task_id=_first(params=params, name=ID_PARAM),
+            updated_at=_first(params=params, name=UPDATED_AT_PARAM),
+        )
     if path == TASK_STATE_PATH:
         return task_state_payload(
             task_id=_first(params=params, name=ID_PARAM),

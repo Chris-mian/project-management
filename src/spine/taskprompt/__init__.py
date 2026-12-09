@@ -32,7 +32,7 @@ def _handle_prompt(args: argparse.Namespace) -> int:
         payload = json.loads(sys.stdin.read() or "{}")
         if not isinstance(payload, dict):
             return EXIT_OK
-        output = handle(payload=payload).render()
+        output = handle(payload=payload, session_override=args.session).render()
     except Exception as failure:  # noqa: BLE001 - a hook problem must never block a prompt
         print(f"spine taskprompt: {failure}", file=sys.stderr)
         return EXIT_OK
@@ -75,6 +75,7 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     verbs = parser.add_subparsers(dest="taskprompt_command", metavar="VERB")
 
     handler = verbs.add_parser("handle", help="Read UserPromptSubmit JSON on stdin; print output.")
+    handler.add_argument("--session", default=None, help="Overrides the input's session_id.")
     handler.set_defaults(handler=_handle_prompt)
 
     asked = verbs.add_parser("asked-word", help="Add a word the reply check should flag.")

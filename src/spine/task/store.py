@@ -10,7 +10,7 @@ import os
 import socket
 import sqlite3
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
@@ -29,6 +29,7 @@ from ..constants import (
     TASK_LOCK_TIMEOUT_SECONDS,
     TASK_MAX_TITLE_CHARS,
     TASK_NON_TASK_FILE_PREFIX,
+    TASK_SECTION_REQUEST,
     TASK_SESSIONS_DB_BUSY_TIMEOUT_SECONDS,
     TASK_STEP_SAVED,
     TASK_UNSET,
@@ -47,6 +48,8 @@ from .model import (
 from .sync import SyncResult, sync
 
 READ_ONLY_FIELDS = frozenset({TASK_FIELD_ID, TASK_FIELD_CREATED_AT, TASK_FIELD_UPDATED_AT})
+# Set by `add`'s own arguments, so `extra` may not set them too.
+ADD_ARGUMENT_FIELDS = frozenset({"title", "kind", "size", "step", "goal", "source"})
 TEMP_FILE_PREFIX = "."
 TEMP_FILE_SUFFIX = ".tmp"
 
@@ -221,26 +224,37 @@ class TaskStore:
         step: str = TASK_STEP_SAVED,
         size: str = TASK_UNSET,
         wait_push_seconds: float = 0.0,
+        extra: Mapping[str, str] | None = None,
     ) -> Task:
         """Mint the next id for this machine's prefix and write a new task file.
 
+        `extra` adds front matter keys (validated like any other) in the same write and the
+        same commit, so a task never exists on disk without them. It may not set the id,
+        the timestamps, or a field this method takes as an argument. A `## ` line in
+        `request` is demoted to `### ` so it cannot split the file into a new section.
         `wait_push_seconds` > 0 waits that long for the push; `last_sync.pushed` says
         whether it landed.
         """
         cleaned_title = clean_value(value=title)[:TASK_MAX_TITLE_CHARS]
         if not cleaned_title:
             raise InvalidTaskValueError("a task needs a title")
+        extra_fields = dict(extra or {})
+        refused = (READ_ONLY_FIELDS | ADD_ARGUMENT_FIELDS).intersection(extra_fields)
+        if refused:
+            raise InvalidTaskValueError(f"extra cannot set {', '.join(sorted(refused))}")
         with self._lock():
             task = new_task(
                 task_id=self._next_id(),
                 title=cleaned_title,
-                request=request or title,
+                request="",
                 source=source,
                 kind=kind,
                 size=size,
                 step=step,
                 goal=goal,
-            )
+            ).with_section(name=TASK_SECTION_REQUEST, text=(request or title).strip())
+            if extra_fields:
+                task = task.with_fields(fields=dict(extra_fields))
             path = self._write_file(task=task)
         self.last_sync = sync(
             paths=(path,),

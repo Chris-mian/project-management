@@ -1,6 +1,7 @@
 """Board buttons: add, go, keep, discard, done, drop, reopen.
 
 Each sets the same fields as the matching `spine task` verb; the log line says "from dashboard".
+Go calls the store's own go change, so the two cannot drift.
 """
 
 from __future__ import annotations
@@ -8,30 +9,43 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from ..constants import (
-    TASK_PRE_GO_STEPS,
     TASK_STEP_DONE,
     TASK_STEP_DROPPED,
-    TASK_STEP_GO,
     TASK_STEP_SAVED,
     TASK_STEP_SUGGESTED,
 )
-from ..task.model import Task, now_stamp
+from ..task import _apply_go as store_apply_go
+from ..task.model import Task
 from ..task.store import TaskStore
+from .board import parse_stamp
 
 DASHBOARD_GO_BY = "dashboard"
 DASHBOARD_SOURCE = "dashboard"
+
+
+CARD_CHANGED_MESSAGE = "the card changed, reload"
 
 
 class WrongStepError(ValueError):
     """keep or discard on a task that is not a suggestion."""
 
 
-def apply_go(*, task: Task, by: str) -> Task:
-    """Record the go; a task not yet started moves to the go step."""
-    task = task.with_fields(fields={"go_by": f"{by} {now_stamp()}"})
-    if task.step in TASK_PRE_GO_STEPS:
-        task = task.with_fields(fields={"step": TASK_STEP_GO})
-    return task.with_log_entry(event=f"go from {by}")
+class CardChangedError(ValueError):
+    """A dashboard Go for a card older than the one on file."""
+
+
+def _check_unchanged(*, task: Task, seen_updated_at: str) -> None:
+    """Refuse when the file is newer than the row the page showed, or the page sent no time."""
+    seen = parse_stamp(text=seen_updated_at)
+    on_file = parse_stamp(text=task.updated_at)
+    if seen is None or on_file is None or on_file > seen:
+        raise CardChangedError(f"{task.task_id}: {CARD_CHANGED_MESSAGE}")
+
+
+def apply_go(*, task: Task, by: str, seen_updated_at: str) -> Task:
+    """The store's go change, refused when the card changed after the page loaded."""
+    _check_unchanged(task=task, seen_updated_at=seen_updated_at)
+    return store_apply_go(task=task, by=by)
 
 
 def _settler(
@@ -61,12 +75,18 @@ def add_task(*, title: str, store: TaskStore | None = None) -> Task:
     return (store or TaskStore()).add(title=title, request=title, source=DASHBOARD_SOURCE)
 
 
-def go_task(*, task_id: str, store: TaskStore | None = None) -> Task:
-    """Record a go given on the dashboard."""
+def go_task(*, task_id: str, seen_updated_at: str, store: TaskStore | None = None) -> Task:
+    """Record a go given on the dashboard for the card the page showed (its `updated_at`).
+
+    The check runs under the store's lock, so a write between the check and the go cannot slip
+    in. `updated_at` is stamped to the second, so a change in the same second goes unseen.
+    """
     return (store or TaskStore()).edit(
         task_id=task_id,
         message=f"go from {DASHBOARD_GO_BY}",
-        change=lambda task: apply_go(task=task, by=DASHBOARD_GO_BY),
+        change=lambda task: apply_go(
+            task=task, by=DASHBOARD_GO_BY, seen_updated_at=seen_updated_at
+        ),
     )
 
 

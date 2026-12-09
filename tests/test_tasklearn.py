@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import spine.task.store
 from spine.classify.client import ModelUnavailableError
 from spine.cli import main
 from spine.task.store import TaskStore
@@ -66,6 +68,21 @@ class FakeJudge:
         return None
 
 
+class PairJudge:
+    """Matches only the given (correction, earlier line) pairs, in either order."""
+
+    def __init__(self, *, pairs: Sequence[tuple[str, str]]) -> None:
+        self.pairs = {frozenset(pair) for pair in pairs}
+        self.calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def same_as(self, *, kind: str, correction: str, earlier: Sequence[str]) -> int | None:
+        self.calls.append((correction, tuple(earlier)))
+        for index, text in enumerate(earlier):
+            if frozenset((correction, text)) in self.pairs:
+                return index
+        return None
+
+
 class RaisingMessages:
     def create(self, **keywords: object) -> object:
         raise RuntimeError("503 overloaded")
@@ -73,6 +90,21 @@ class RaisingMessages:
 
 class RaisingClient:
     messages = RaisingMessages()
+
+
+class AnsweringClient:
+    """A model client whose every call answers `answer` with `stop_reason`."""
+
+    def __init__(self, *, answer: str, stop_reason: str = "end_turn") -> None:
+        self.answer = answer
+        self.stop_reason = stop_reason
+        self.calls: list[dict[str, object]] = []
+        self.messages = SimpleNamespace(create=self._create)
+
+    def _create(self, **keywords: object) -> object:
+        self.calls.append(keywords)
+        block = SimpleNamespace(type="text", text=self.answer)
+        return SimpleNamespace(stop_reason=self.stop_reason, content=[block])
 
 
 @pytest.fixture(autouse=True)
@@ -286,9 +318,155 @@ def test_undo_removes_the_line_and_blocks_its_return(isolated_env: Path) -> None
     assert judge.calls[0][2] == (removed,)
 
 
+UNDONE_LINE = "Say next to every number which environment it comes from."
+EARLIER_REWORDING = "every number needs its environment"
+LATER_REWORDING = "number without environment again"
+
+
+def _card_with_recent(root: Path, *, lines: Sequence[str]) -> None:
+    yesterday = (TODAY - timedelta(days=1)).isoformat()
+    entries = "".join(f"- {yesterday} {line} (T{n})\n" for n, line in enumerate(lines, start=1))
+    (_cards(root) / "investigation.md").write_text(INVESTIGATION_CARD + entries, encoding="utf-8")
+
+
+def test_undo_blocks_a_rewording_already_in_recently_corrected(isolated_env: Path) -> None:
+    _card_with_recent(isolated_env, lines=[EARLIER_REWORDING])
+    undo_permanent_line(kind="investigation", line_number=3, today=TODAY)
+    _task_with_feedback(
+        kind="investigation", lines=[_feedback(day=TODAY, text=LATER_REWORDING)]
+    )
+    result = apply_feedback(judge=FakeJudge(keyword="environment"), today=TODAY)
+    card = _card(isolated_env)
+    assert len(card.checklist) == 2
+    assert [e.text for e in card.recent] == [EARLIER_REWORDING]
+    assert [c.action for c in result.changes] == [
+        "seen again in Recently corrected (undone before, so not promoted)"
+    ]
+    assert LearnLedger().is_blocked(kind="investigation", line=EARLIER_REWORDING)
+
+
+def test_recent_line_that_rewords_an_undone_line_is_not_promoted(isolated_env: Path) -> None:
+    _card_with_recent(isolated_env, lines=[EARLIER_REWORDING])
+    undo_permanent_line(kind="investigation", line_number=3, today=TODAY)
+    _task_with_feedback(
+        kind="investigation", lines=[_feedback(day=TODAY, text=LATER_REWORDING)]
+    )
+    judge = PairJudge(
+        pairs=[(LATER_REWORDING, EARLIER_REWORDING), (EARLIER_REWORDING, UNDONE_LINE)]
+    )
+    apply_feedback(judge=judge, today=TODAY)
+    assert len(_card(isolated_env).checklist) == 2
+    assert [e.text for e in _card(isolated_env).recent] == [EARLIER_REWORDING]
+    assert judge.calls[0] == (LATER_REWORDING, (UNDONE_LINE,))
+
+
+def test_repeat_of_an_undone_line_stays_blocked_in_a_later_run(isolated_env: Path) -> None:
+    undo_permanent_line(kind="investigation", line_number=3, today=TODAY)
+    _task_with_feedback(
+        kind="investigation",
+        lines=[_feedback(day=TODAY - timedelta(days=1), text=EARLIER_REWORDING)],
+    )
+    apply_feedback(judge=PairJudge(pairs=[(EARLIER_REWORDING, UNDONE_LINE)]), today=TODAY)
+    assert LearnLedger().is_blocked(kind="investigation", line=EARLIER_REWORDING)
+    _task_with_feedback(
+        kind="investigation", lines=[_feedback(day=TODAY, text=LATER_REWORDING)]
+    )
+    apply_feedback(judge=PairJudge(pairs=[(LATER_REWORDING, EARLIER_REWORDING)]), today=TODAY)
+    card = _card(isolated_env)
+    assert len(card.checklist) == 2
+    assert [e.text for e in card.recent] == [EARLIER_REWORDING]
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [('{"match": 1}', 0), ('{"match": 2}', 1), ('{"match": 0}', None), ('{"match": 3}', None)],
+)
+def test_model_judge_turns_the_answer_into_an_index(answer: str, expected: int | None) -> None:
+    client = AnsweringClient(answer=answer)
+    judge = ModelCorrectionJudge(client=client)
+    assert judge.same_as(kind="investigation", correction="C", earlier=("A", "B")) == expected
+    assert len(client.calls) == 1
+
+
+def test_model_judge_answer_promotes_the_chosen_recent_line(isolated_env: Path) -> None:
+    _card_with_recent(
+        isolated_env, lines=["Name the owner of each finding", "State the time range covered"]
+    )
+    _task_with_feedback(
+        kind="investigation", lines=[_feedback(day=TODAY, text="Say which window you looked at")]
+    )
+    client = AnsweringClient(answer='{"match": 2}')
+    apply_feedback(judge=ModelCorrectionJudge(client=client), today=TODAY)
+    card = _card(isolated_env)
+    assert card.checklist[-1] == "State the time range covered"
+    assert [e.text for e in card.recent] == ["Name the owner of each finding"]
+    assert len(client.calls) == 1
+
+
+def test_model_refusal_files_but_never_promotes(isolated_env: Path) -> None:
+    _task_with_feedback(
+        kind="investigation",
+        lines=[
+            _feedback(day=TODAY - timedelta(days=1), text="a"),
+            _feedback(day=TODAY, text="b"),
+        ],
+    )
+    client = AnsweringClient(answer='{"match": 1}', stop_reason="refusal")
+    result = apply_feedback(judge=ModelCorrectionJudge(client=client), today=TODAY)
+    card = _card(isolated_env)
+    assert [e.text for e in card.recent] == ["a", "b"]
+    assert len(card.checklist) == 3
+    assert any("declined" in note for note in result.notes)
+
+
+def test_correction_already_on_the_checklist_is_skipped(isolated_env: Path) -> None:
+    _task_with_feedback(
+        kind="investigation",
+        lines=[_feedback(day=TODAY, text="say next to every number  which environment it comes from")],
+    )
+    result = apply_feedback(judge=FakeJudge(), today=TODAY)
+    assert _card(isolated_env).recent == ()
+    assert result.changes == ()
+    assert apply_feedback(judge=FakeJudge(), today=TODAY).filed == 0
+    assert _card(isolated_env).recent == ()
+
+
+def test_corrections_are_handled_oldest_first(isolated_env: Path) -> None:
+    _task_with_feedback(
+        kind="investigation",
+        lines=[
+            _feedback(day=TODAY, text="numbers need the env next to them"),
+            _feedback(day=TODAY - timedelta(days=1), text="cite the env for numbers"),
+        ],
+    )
+    apply_feedback(judge=FakeJudge(keyword="env"), today=TODAY)
+    assert _card(isolated_env).checklist[-1] == "cite the env for numbers"
+
+
+def test_cli_apply_exits_8_while_another_run_holds_the_lock(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(spine.task.store, "TASK_LOCK_TIMEOUT_SECONDS", 0)
+    (isolated_env / "spine-home" / ".tasklearn.lock").mkdir(parents=True)
+    _task_with_feedback(kind="investigation", lines=[_feedback(day=date.today(), text="held")])
+    assert main(["tasklearn", "apply"]) == 8
+    assert _card(isolated_env).recent == ()
+
+
+def test_change_log_header_is_written_once(isolated_env: Path) -> None:
+    _task_with_feedback(kind="investigation", lines=[_feedback(day=TODAY, text="first")])
+    apply_feedback(judge=FakeJudge(), today=TODAY)
+    _task_with_feedback(kind="investigation", lines=[_feedback(day=TODAY, text="second")])
+    assert apply_feedback(judge=FakeJudge(), today=TODAY).changes
+    log = _changes(isolated_env)
+    assert log.count("# Card template changes") == 1
+    assert "· first ·" in log and "· second ·" in log
+
+
 def test_undo_rejects_unknown_line(isolated_env: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["tasklearn", "undo", "--kind", "investigation", "--line", "9"]) == 5
     assert main(["tasklearn", "undo", "--kind", "code", "--line", "1"]) == 4
+    assert main(["tasklearn", "undo", "--kind", "bogus", "--line", "1"]) == 4
     assert len(_card(isolated_env).checklist) == 3
 
 

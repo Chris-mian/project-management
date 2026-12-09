@@ -101,8 +101,22 @@ def render_task_context(*, project: Project, docs: tuple[Doc, ...]) -> str:
 
 
 def must_read_paths(*, project: Project) -> tuple[Path, ...]:
-    """The project's must-read paths with `~` expanded, in registry order."""
-    return tuple(Path(entry).expanduser() for entry in project.must_read)
+    """The project's must-read paths in registry order, as the card gate checks them.
+
+    Entries are stripped, blanks skipped, `~` expanded, and a relative path joined onto
+    docs_dir. A value that is not a list of strings counts as none.
+    """
+    entries = project.must_read
+    if not isinstance(entries, (tuple, list)):
+        return ()
+    base = Path(project.docs_dir).expanduser()
+    found: list[Path] = []
+    for entry in entries:
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        entry_path = Path(entry.strip()).expanduser()
+        found.append(entry_path if entry_path.is_absolute() else base / entry_path)
+    return tuple(found)
 
 
 def render_must_read(*, project: Project) -> str:

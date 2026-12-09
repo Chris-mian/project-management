@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -13,11 +14,11 @@ from pathlib import Path
 import pytest
 
 from spine.cli import main
-from spine.task.model import Task
+from spine.task.model import Task, TaskParseError
 from spine.task.store import SessionTasks, TaskStore
 from spine.taskprompt import read_prompt
 from spine.taskprompt import respond as respond_module
-from spine.taskprompt.respond import handle
+from spine.taskprompt.respond import handle, resolve_session_id
 from spine.taskprompt.transcript import last_assistant_reply
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -214,6 +215,7 @@ def test_capture_that_overruns_the_deadline_still_answers(monkeypatch: pytest.Mo
     monkeypatch.setattr(respond_module, "_save_capture", slow)
     decision = json.loads(handle(payload=payload("later: slow")).render())
     assert decision["reason"].startswith("Still saving")
+    assert decision["hookSpecificOutput"]["suppressOriginalPrompt"] is False
 
 
 def test_capture_failure_keeps_the_prompt_for_copying(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -362,15 +364,45 @@ def test_no_prefix_prompt_is_fast() -> None:
     assert time.monotonic() - started < NO_PREFIX_BUDGET_SECONDS
 
 
-def test_broken_tasks_dir_still_prints_the_rule(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_unreadable_task_still_prints_the_rule_and_layouts(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    blocker = tmp_path / "not-a-dir"
-    blocker.write_text("x")
-    monkeypatch.setenv("SPINE_TASKS_DIR", str(blocker))
-    SessionTasks().bind(session_id=SESSION, task_id="T9")
+    def unreadable(**_: object) -> None:
+        raise TaskParseError(source="T9.md", line_number=None, problem="no front matter")
+
+    monkeypatch.setattr(respond_module, "current_task_view", unreadable)
     rendered = handle(payload=payload("go")).render()
     assert "Task card" in rendered
+    assert LAYOUTS_TEXT in rendered
+    assert "This session's task" not in rendered
+    assert "cannot read task file T9.md: no front matter" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("env", "payload_session", "expected"),
+    [
+        ({"SPINE_SESSION_ID": "spine", "CLAUDE_CODE_SESSION_ID": "code"}, "payload", "spine"),
+        ({"CLAUDE_CODE_SESSION_ID": "code", "CLAUDE_SESSION_ID": "plain"}, "payload", "payload"),
+        ({"CLAUDE_CODE_SESSION_ID": "code", "CLAUDE_SESSION_ID": "plain"}, "", "code"),
+        ({"CLAUDE_SESSION_ID": "plain"}, "", "plain"),
+    ],
+)
+def test_session_id_order_matches_the_shared_helper(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, str], payload_session: str, expected: str
+) -> None:
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert resolve_session_id(payload={"session_id": payload_session}) == expected
+
+
+def test_session_override_beats_the_payload(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload("hello"))))
+    assert main(["taskprompt", "handle", "--session", "from-flag"]) == 0
+    printed = capsys.readouterr().out
+    assert "--session from-flag " in printed
+    assert f"--session {SESSION} " not in printed
 
 
 # ---- the hook script -----------------------------------------------------------------------
@@ -398,6 +430,26 @@ def test_hook_prints_context_for_an_ordinary_prompt() -> None:
     assert completed.returncode == 0
     assert "Task card" in completed.stdout
     assert f"--session {SESSION}" in completed.stdout
+
+
+def test_hook_passes_the_shared_helpers_session_id(tmp_path: Path) -> None:
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    shutil.copy(HOOK_PATH, hooks / HOOK_PATH.name)
+    (hooks / "spine-session-id.sh").write_text("spine_session_id() { printf 'from-helper'; }\n")
+    environment = dict(os.environ)
+    environment["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{environment['PATH']}"
+    completed = subprocess.run(
+        ["bash", str(hooks / HOOK_PATH.name)],
+        input=json.dumps(payload("what next")),
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=HOOK_SUBPROCESS_TIMEOUT_SECONDS,
+        check=False,
+    )
+    assert completed.returncode == 0
+    assert "--session from-helper " in completed.stdout
 
 
 def test_hook_emits_block_json_for_a_capture() -> None:

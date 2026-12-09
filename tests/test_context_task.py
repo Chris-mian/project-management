@@ -11,10 +11,20 @@ from pathlib import Path
 import pytest
 
 import spine.context as context_module
+import spine.session.checkout as checkout_module
+import spine.task as task_module
 from spine.cli import EXIT_ERROR, EXIT_OK, main
 from spine.constants import PICK_REASON_ALL_FIT
 from spine.context import task_context_for
-from spine.context.attach import TASK_SOURCE, attach
+from spine.context.attach import (
+    CHECKOUT_SOURCE,
+    INFERRED_SOURCE,
+    STAMP_SOURCE,
+    TASK_SOURCE,
+    attach,
+)
+from spine.context.render import must_read_paths
+from spine.guard.card import must_read_paths as gate_must_read_paths
 from spine.model import Project, Selection
 from spine.paths import registry_path
 from spine.picker.record import SqlitePickRecorder
@@ -111,11 +121,29 @@ def test_must_read_survives_a_rewrite_of_the_registry(isolated_state: Path) -> N
     assert "\nmust_read =" not in other_table
 
 
-def test_must_read_that_is_not_a_list_of_strings_is_an_error(isolated_state: Path) -> None:
+@pytest.mark.parametrize("value", ['"one.md"', '["a.md", 3]', "7"])
+def test_must_read_that_is_not_a_list_of_strings_counts_as_none(
+    value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        f'[projects.{GOAL_SLUG}]\nname = "A"\ndocs_dir = "/x"\nmust_read = "one.md"\n',
+        f'[projects.{GOAL_SLUG}]\nname = "A"\ndocs_dir = "/x"\nmust_read = {value}\n',
+        encoding="utf-8",
+    )
+    assert _registered(slug=GOAL_SLUG).must_read == ()
+    stderr_lines = capsys.readouterr().err.splitlines()
+    assert len(stderr_lines) == 1
+    assert "must_read" in stderr_lines[0]
+    assert main(["context", "mustread", "--project", GOAL_SLUG]) == EXIT_OK
+    assert capsys.readouterr().out == ""
+
+
+def test_other_malformed_keys_are_still_an_error() -> None:
+    path = registry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f'[projects.{GOAL_SLUG}]\nname = "A"\ndocs_dir = "/x"\nrepos = "one"\n',
         encoding="utf-8",
     )
     with pytest.raises(RegistryError):
@@ -138,6 +166,32 @@ def test_mustread_verb_prints_one_expanded_path_per_line(
     assert main(["context", "mustread", "--project", GOAL_SLUG]) == EXIT_OK
     lines = capsys.readouterr().out.splitlines()
     assert lines == [str(Path("~/notes/a.md").expanduser()), "/abs/b.md"]
+
+
+def test_must_read_paths_resolve_as_the_gate_checks_them(isolated_state: Path) -> None:
+    project = _register(
+        root=isolated_state,
+        slug=GOAL_SLUG,
+        must_read=("tracker.md", "  /abs/b.md  ", "   ", " notes/c.md", "~/d.md"),
+    )
+    resolved = must_read_paths(project=_registered(slug=GOAL_SLUG))
+    assert resolved == (
+        project.docs_dir / "tracker.md",
+        Path("/abs/b.md"),
+        project.docs_dir / "notes" / "c.md",
+        Path("~/d.md").expanduser(),
+    )
+    gate_paths = gate_must_read_paths(goal=GOAL_SLUG)
+    assert [str(path) for path in resolved] == [str(path) for path in gate_paths]
+
+
+def test_the_task_block_names_a_relative_must_read_under_the_docs_dir(
+    isolated_state: Path, fake_picker: list[str]
+) -> None:
+    project = _register(root=isolated_state, slug=GOAL_SLUG, must_read=(" tracker.md ",))
+    _bind_new_task(title="Writer stalls", goal=GOAL_SLUG)
+    payload = task_context_for(cwd=isolated_state, session_id=SESSION, task="go", budget=100)
+    assert f"`{project.docs_dir / 'tracker.md'}`" in payload
 
 
 def test_mustread_verb_on_an_unknown_project_fails_quietly(
@@ -169,6 +223,68 @@ def test_the_task_goal_beats_the_folder(isolated_state: Path) -> None:
     beta_checkout = isolated_state / f"{OTHER_SLUG}-checkout"
     beta_checkout.mkdir()
     assert [p.slug for p in attach(cwd=beta_checkout, session_id=SESSION).projects] == [GOAL_SLUG]
+
+
+def test_the_task_goal_beats_a_project_set_for_the_session(isolated_state: Path) -> None:
+    _register(root=isolated_state, slug=GOAL_SLUG)
+    _register(root=isolated_state, slug=OTHER_SLUG)
+    elsewhere = isolated_state / "home-folder"
+    elsewhere.mkdir()
+    code = main(
+        ["session", "set", "--project", OTHER_SLUG, "--session", SESSION, "--session-only"]
+    )
+    assert code == EXIT_OK
+    stamped = attach(cwd=elsewhere, session_id=SESSION)
+    assert [project.slug for project in stamped.projects] == [OTHER_SLUG]
+    assert stamped.source == STAMP_SOURCE
+
+    _bind_new_task(title="Fix the writer", goal=GOAL_SLUG)
+    attachment = attach(cwd=elsewhere, session_id=SESSION)
+    assert attachment.projects == (_registered(slug=GOAL_SLUG),)
+    assert attachment.source == TASK_SOURCE
+
+
+def test_the_task_goal_beats_the_folder_remembered_choice(
+    isolated_state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register(root=isolated_state, slug=GOAL_SLUG)
+    _register(root=isolated_state, slug=OTHER_SLUG)
+    worktree = isolated_state / "some-worktree"
+    worktree.mkdir()
+    monkeypatch.setattr(checkout_module, "linked_worktree_root", lambda *, cwd: worktree)
+    assert checkout_module.remember_choice(cwd=worktree, project_slugs=(OTHER_SLUG,)) == worktree
+    remembered = attach(cwd=worktree, session_id=SESSION)
+    assert [project.slug for project in remembered.projects] == [OTHER_SLUG]
+    assert remembered.source == CHECKOUT_SOURCE
+
+    _bind_new_task(title="Fix the writer", goal=GOAL_SLUG)
+    attachment = attach(cwd=worktree, session_id=SESSION)
+    assert attachment.projects == (_registered(slug=GOAL_SLUG),)
+    assert attachment.source == TASK_SOURCE
+
+
+def test_which_survives_a_broken_task_store(
+    isolated_state: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _register(root=isolated_state, slug=GOAL_SLUG)
+    checkout = isolated_state / f"{GOAL_SLUG}-checkout"
+    checkout.mkdir()
+
+    def broken(*, session_id: str) -> None:
+        raise OSError("task store unreadable")
+
+    monkeypatch.setattr(task_module, "current_task_view", broken)
+    capsys.readouterr()
+    code = main(["context", "which", "--cwd", str(checkout), "--session", SESSION])
+    captured = capsys.readouterr()
+    assert code == EXIT_OK
+    assert captured.out.splitlines() == [f"{GOAL_SLUG}\t{INFERRED_SOURCE}"]
+    warnings = [
+        line
+        for line in captured.err.splitlines()
+        if line.startswith("spine: could not read the session's task")
+    ]
+    assert len(warnings) == 1
 
 
 def test_a_session_without_a_task_attaches_by_folder_as_before(isolated_state: Path) -> None:
@@ -234,6 +350,37 @@ def test_documents_are_picked_again_when_the_task_changes(
     assert again == ""
     assert f"{PICKED_PREFIX} {OTHER_SLUG}" in switched
     assert fake_picker == ["Writer stalls\nlook at it", "Ledger totals\nnext"]
+
+
+def test_setting_the_goal_later_names_its_must_read_files(
+    isolated_state: Path, fake_picker: list[str]
+) -> None:
+    _register(root=isolated_state, slug=GOAL_SLUG, must_read=("/docs/tracker.md",))
+    task_id = _bind_new_task(title="No goal yet", goal=None)
+    cwd = isolated_state / f"{GOAL_SLUG}-checkout"
+    cwd.mkdir()
+    first = task_context_for(cwd=cwd, session_id=SESSION, task="go", budget=100)
+    assert MUST_READ_HEADER not in first
+
+    TaskStore().update(task_id=task_id, goal=GOAL_SLUG)
+    after_goal = task_context_for(cwd=cwd, session_id=SESSION, task="go on", budget=100)
+    again = task_context_for(cwd=cwd, session_id=SESSION, task="and on", budget=100)
+    assert MUST_READ_HEADER in after_goal
+    assert again == ""
+
+
+def test_nothing_attached_leaves_no_marker_so_a_later_registration_picks(
+    isolated_state: Path, fake_picker: list[str]
+) -> None:
+    _bind_new_task(title="Ghost work", goal="ghost")
+    elsewhere = isolated_state / "home-folder"
+    elsewhere.mkdir()
+    assert task_context_for(cwd=elsewhere, session_id=SESSION, task="go", budget=100) == ""
+
+    _register(root=isolated_state, slug="ghost")
+    payload = task_context_for(cwd=elsewhere, session_id=SESSION, task="go", budget=100)
+    assert f"{PICKED_PREFIX} ghost" in payload
+    assert len(fake_picker) == 1
 
 
 def test_a_task_goal_names_its_must_read_files_first(

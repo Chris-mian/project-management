@@ -11,7 +11,6 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
-import tomllib
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,9 +22,6 @@ from ..constants import (
     CLAUDE_CODE_ENTRYPOINT_ENV_VAR,
     CLAUDE_CODE_INTERACTIVE_ENTRYPOINT,
     CLAUDE_CODE_SESSION_ATTENDED_ENV_VAR,
-    REGISTRY_KEY_DOCS_DIR,
-    REGISTRY_KEY_MUST_READ,
-    REGISTRY_PROJECTS_TABLE,
     SPINE_DISABLED_ENV_VAR,
     SPINE_TASK_GATE_ENV_VAR,
     SPINE_TASK_ID_ENV_VAR,
@@ -48,6 +44,8 @@ GATED_AGENT_TOOLS = frozenset({"Agent", "Task", "Workflow"})
 READ_TOOL_NAME = "Read"
 # How much of the end of the transcript the must-read check scans.
 TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024
+# How many opening lines the session-start lookup scans for a `timestamp`.
+TRANSCRIPT_HEAD_LINES = 200
 GLOB_CHARACTERS = frozenset("*?[")
 
 WARNING_PREFIX = "card gate, warning only"
@@ -102,18 +100,51 @@ def gate_since() -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.astimezone()
 
 
-def transcript_birth_time(*, transcript: str | None) -> datetime | None:
-    """When the session's transcript file was created; None when that cannot be known."""
-    if not transcript:
-        return None
-    try:
-        stat = Path(transcript).expanduser().stat()
-    except OSError:
-        return None
-    birth = getattr(stat, "st_birthtime", None)
+def _first_timestamp(*, transcript: Path) -> datetime | None:
+    """The `timestamp` of the first transcript line that carries one, within the first lines."""
+    with transcript.open("rb") as handle:
+        for number, raw in enumerate(handle):
+            if number >= TRANSCRIPT_HEAD_LINES:
+                return None
+            if b'"timestamp"' not in raw:
+                continue
+            try:
+                entry = json.loads(raw)
+            except ValueError:
+                continue
+            value = entry.get("timestamp") if isinstance(entry, Mapping) else None
+            if not isinstance(value, str):
+                continue
+            try:
+                parsed = datetime.fromisoformat(value)
+            except ValueError:
+                continue
+            return parsed if parsed.tzinfo is not None else parsed.astimezone()
+    return None
+
+
+def _birth_time(*, transcript: Path) -> datetime | None:
+    """The transcript file's creation time where the OS records one (macOS, some BSDs)."""
+    birth = getattr(transcript.stat(), "st_birthtime", None)
     if not birth:
         return None
     return datetime.fromtimestamp(birth).astimezone()
+
+
+def session_start_time(*, transcript: str | None) -> datetime | None:
+    """When the session started; None when that cannot be known.
+
+    The first `timestamp` in the transcript, else the transcript file's birth time.
+    """
+    if not transcript:
+        return None
+    transcript_path = Path(transcript).expanduser()
+    try:
+        return _first_timestamp(transcript=transcript_path) or _birth_time(
+            transcript=transcript_path
+        )
+    except OSError:
+        return None
 
 
 def enforcement(*, environ: Mapping[str, str], transcript: str | None) -> Enforcement:
@@ -128,7 +159,7 @@ def enforcement(*, environ: Mapping[str, str], transcript: str | None) -> Enforc
     since = gate_since()
     if since is None:
         return Enforcement(refuses=False, reason_for_warning="the gate is not switched on yet")
-    born = transcript_birth_time(transcript=transcript)
+    born = session_start_time(transcript=transcript)
     if born is None:
         return Enforcement(
             refuses=False, reason_for_warning="this session's start time is unknown"
@@ -144,85 +175,91 @@ def enforcement(*, environ: Mapping[str, str], transcript: str | None) -> Enforc
 
 
 def must_read_paths(*, goal: str) -> tuple[str, ...]:
-    """The goal's `must_read` paths, read from the registry TOML; () when absent or malformed.
+    """The goal's must-read paths, as the context layer resolves them; () on any doubt.
 
-    A relative path is taken from the project's docs dir.
+    `spine.context.render.must_read_paths` owns the path rules. A failure to import it, load
+    the registry or resolve the entries means nothing is required.
     """
     if not goal:
         return ()
-    registry_file = spine_paths.registry_path()
-    if not registry_file.is_file():
-        return ()
     try:
-        with registry_file.open("rb") as handle:
-            document = tomllib.load(handle)
-    except (OSError, tomllib.TOMLDecodeError):
+        from ..context.render import must_read_paths as context_must_read_paths
+        from ..registry.store import TomlProjectRegistry
+
+        project = TomlProjectRegistry().get(slug=goal)
+        if project is None:
+            return ()
+        return tuple(str(path) for path in context_must_read_paths(project=project))
+    except Exception:  # noqa: BLE001 - an unreadable must-read list requires nothing
         return ()
-    projects = document.get(REGISTRY_PROJECTS_TABLE)
-    table = projects.get(goal) if isinstance(projects, Mapping) else None
-    if not isinstance(table, Mapping):
-        return ()
-    entries = table.get(REGISTRY_KEY_MUST_READ)
-    if not isinstance(entries, list):
-        return ()
-    docs_dir = table.get(REGISTRY_KEY_DOCS_DIR)
-    base = Path(docs_dir).expanduser() if isinstance(docs_dir, str) else None
-    found: list[str] = []
-    for entry in entries:
-        if not isinstance(entry, str) or not entry.strip():
-            continue
-        entry_path = Path(entry.strip()).expanduser()
-        if not entry_path.is_absolute() and base is not None:
-            entry_path = base / entry_path
-        found.append(str(entry_path))
-    return tuple(found)
 
 
-def _tool_uses(*, transcript: Path) -> Iterator[Mapping[str, object]]:
+def _transcript_lines(*, transcript: Path) -> Iterator[Mapping[str, object]]:
+    """Parsed lines from the tail of the transcript that hold a Read call or a failed result."""
     size = transcript.stat().st_size
     with transcript.open("rb") as handle:
         if size > TRANSCRIPT_TAIL_BYTES:
             handle.seek(size - TRANSCRIPT_TAIL_BYTES)
             handle.readline()
         for raw in handle:
-            if f'"{READ_TOOL_NAME}"'.encode() not in raw:
+            if f'"{READ_TOOL_NAME}"'.encode() not in raw and b'"is_error"' not in raw:
                 continue
             try:
                 entry = json.loads(raw)
             except ValueError:
                 continue
-            message = entry.get("message") if isinstance(entry, Mapping) else None
-            content = message.get("content") if isinstance(message, Mapping) else None
-            if not isinstance(content, list):
-                continue
-            for block in content:
-                if isinstance(block, Mapping) and block.get("type") == "tool_use":
-                    yield block
+            if isinstance(entry, Mapping):
+                yield entry
+
+
+def _content_blocks(*, entry: Mapping[str, object]) -> Iterator[Mapping[str, object]]:
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, Mapping) else None
+    if not isinstance(content, list):
+        return
+    for block in content:
+        if isinstance(block, Mapping):
+            yield block
 
 
 def paths_read(*, transcript: str | None) -> tuple[Path, ...]:
-    """Every file this session opened with Read, from the tail of its transcript."""
+    """Every path this session read successfully with Read, from the tail of its transcript.
+
+    A Read whose tool_result came back with `is_error` (missing file, denied, a directory)
+    does not count. A Read with a `limit` still counts as having opened the file.
+    """
     if not transcript:
         return ()
     transcript_path = Path(transcript).expanduser()
     if not transcript_path.is_file():
         return ()
-    found: list[Path] = []
-    for block in _tool_uses(transcript=transcript_path):
-        if block.get("name") != READ_TOOL_NAME:
-            continue
-        tool_input = block.get("input")
-        file_path = tool_input.get("file_path") if isinstance(tool_input, Mapping) else None
-        if isinstance(file_path, str) and file_path:
-            found.append(Path(file_path).expanduser().resolve(strict=False))
-    return tuple(found)
+    reads: list[tuple[object, Path]] = []
+    failed_ids: set[object] = set()
+    for entry in _transcript_lines(transcript=transcript_path):
+        for block in _content_blocks(entry=entry):
+            kind = block.get("type")
+            if kind == "tool_result" and block.get("is_error") is True:
+                failed_ids.add(block.get("tool_use_id"))
+                continue
+            if kind != "tool_use" or block.get("name") != READ_TOOL_NAME:
+                continue
+            tool_input = block.get("input")
+            file_path = tool_input.get("file_path") if isinstance(tool_input, Mapping) else None
+            if isinstance(file_path, str) and file_path:
+                reads.append((block.get("id"), Path(file_path).expanduser().resolve(strict=False)))
+    return tuple(
+        path for call_id, path in reads if call_id is None or call_id not in failed_ids
+    )
 
 
 def _was_read(*, required: str, read: tuple[Path, ...]) -> bool:
+    """A file entry needs that file read; a directory or glob entry, any one file under it."""
     if GLOB_CHARACTERS & set(required):
         return any(fnmatch.fnmatch(str(path), required) for path in read)
-    target = Path(required).resolve(strict=False)
-    return any(path == target or target in path.parents for path in read)
+    target = Path(required).expanduser().resolve(strict=False)
+    if target.is_dir():
+        return any(target in path.parents for path in read)
+    return any(path == target for path in read)
 
 
 def missing_must_reads(*, goal: str, transcript: str | None) -> tuple[str, ...]:
@@ -271,7 +308,7 @@ def _task_problem(*, task: Task, transcript: str | None) -> str:
             f"{label} is big and Chris has not said go yet. Wait for his go on the card; "
             + "read-only digging can continue meanwhile."
         )
-    if not task.has_card and not task.go_by:
+    if task.size != TASK_SIZE_BIG and not task.has_card:
         return (
             f"{label} has no card on record. Write the card for Chris, then run "
             + f"`spine task card --id {task.task_id} --stdin`."

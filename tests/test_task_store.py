@@ -209,3 +209,55 @@ def test_waiver_before_any_task_carries_onto_the_first() -> None:
 def test_session_db_lives_in_spine_home(tmp_path: Path) -> None:
     SessionTasks().bind(session_id="s", task_id="T1")
     assert (tmp_path / "spine-home" / "task_sessions.sqlite3").is_file()
+
+
+def test_add_writes_extra_front_matter_in_the_same_write_and_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writes: list[str] = []
+    syncs: list[str] = []
+    real_write = TaskStore._write_file
+    real_sync = store_module.sync
+
+    def counting_write(self: TaskStore, *, task: object) -> Path:
+        writes.append(task.task_id)
+        return real_write(self, task=task)
+
+    def counting_sync(**kwargs: object) -> object:
+        syncs.append(str(kwargs["message"]))
+        return real_sync(**kwargs)
+
+    monkeypatch.setattr(TaskStore, "_write_file", counting_write)
+    monkeypatch.setattr(store_module, "sync", counting_sync)
+    store = TaskStore()
+    task = store.add(
+        title="x",
+        request="x",
+        source="import",
+        extra={"imported_from": "todo:5", "worktree": "spine", "due": ""},
+    )
+    assert (writes, len(syncs)) == (["T1"], 1)
+    reread = store.get(task_id="T1")
+    assert reread is not None
+    assert reread.field(key="imported_from") == "todo:5"
+    assert reread.worktree == "spine"
+    assert reread.fields == task.fields
+
+
+def test_add_refuses_extra_keys_it_owns_and_writes_nothing(isolated_task_env: Path) -> None:
+    store = TaskStore()
+    for key in ("id", "step", "created_at"):
+        with pytest.raises(InvalidTaskValueError, match=key):
+            store.add(title="x", request="x", source="t", extra={key: "T9"})
+    with pytest.raises(InvalidTaskValueError):
+        store.add(title="x", request="x", source="t", extra={"bad key": "v"})
+    assert store.all() == ()
+
+
+def test_add_demotes_a_heading_in_the_request_so_the_file_keeps_its_sections() -> None:
+    store = TaskStore()
+    store.add(title="x", request="intro\n## Card\nnot a card", source="t")
+    task = store.get(task_id="T1")
+    assert task is not None
+    assert not task.has_card
+    assert task.request == "intro\n### Card\nnot a card"

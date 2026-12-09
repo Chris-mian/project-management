@@ -69,6 +69,15 @@ ACCEPTED_STEPS = frozenset(
     {TASK_STEP_GO, TASK_STEP_WORKING, TASK_STEP_NEEDS_YOU, TASK_STEP_IN_REVIEW, TASK_STEP_DONE}
 )
 CHECKLIST_PATTERN = re.compile(r"^\s*- \[( |x|X)\] (.*)$")
+# A card heading line: "Done means:", "**Plan**", or a `###` heading (a `##` demoted on save).
+CARD_HEADING_PATTERN = re.compile(
+    r"^\s*(?:#+\s*)?[*_]*\s*"
+    r"(understood|done means|plan|won['’]t do|need from you|read / not read|read)"
+    r"\s*[*_]*\s*(?::|$)",
+    re.IGNORECASE,
+)
+MARKDOWN_HEADING_PREFIX = "#"
+DONE_MEANS_HEADING = "done means"
 URL_PREFIXES = ("http://", "https://")
 ELLIPSIS = "…"
 CLAUSE_SEPARATOR = " · "
@@ -221,13 +230,27 @@ def age_text(*, then: datetime | None, now: datetime) -> str:
     return f"{hours // 24} d ago"
 
 
+def _heading_name(*, line: str) -> str | None:
+    """The card heading a line opens, lowercased; "" for any other markdown heading; else None."""
+    match = CARD_HEADING_PATTERN.match(line)
+    if match is not None:
+        return match.group(1).lower()
+    return "" if line.lstrip().startswith(MARKDOWN_HEADING_PREFIX) else None
+
+
 def checklist(*, card: str) -> tuple[tuple[bool, str], ...]:
-    """`- [ ]` / `- [x]` lines of the card (the "Done means" list), as (ticked, text)."""
+    """`- [ ]` / `- [x]` lines under the card's Done means heading, as (ticked, text)."""
     found: list[tuple[bool, str]] = []
+    in_done_means = False
     for line in card.splitlines():
         match = CHECKLIST_PATTERN.match(line)
         if match is not None:
-            found.append((match.group(1) != " ", match.group(2).strip()))
+            if in_done_means:
+                found.append((match.group(1) != " ", match.group(2).strip()))
+            continue
+        heading = _heading_name(line=line)
+        if heading is not None:
+            in_done_means = heading == DONE_MEANS_HEADING
     return tuple(found)
 
 
@@ -284,6 +307,9 @@ def group_key(*, task: Task, now: datetime) -> str | None:
     if step in (TASK_STEP_NEEDS_YOU, TASK_STEP_CARD_READY):
         return GROUP_NEEDS_YOU
     if step in ACTIVE_STEPS and task.open_question_count:
+        return GROUP_NEEDS_YOU
+    if step == TASK_STEP_SAVED and task.has_card and not task.go_by:
+        # Its status line says "say go", so it waits on Chris, not in a folded group.
         return GROUP_NEEDS_YOU
     if step in (TASK_STEP_GO, TASK_STEP_WORKING):
         return GROUP_WORKING

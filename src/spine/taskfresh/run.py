@@ -184,8 +184,9 @@ def run_fresh(
         if plan.has_changes and not is_dry_run:
             _write_plan(store=store, plan=plan, observed=observed, log=log)
     mismatches = tuple(mismatch for plan in plans for mismatch in plan.mismatches)
-    stale = stale_tasks(tasks=open_tasks, now=now)
-    unmoved = unmoved_tasks(tasks=open_tasks, now=now)
+    audited_tasks = open_tasks if is_dry_run else store.open_tasks()
+    stale = stale_tasks(tasks=audited_tasks, now=now)
+    unmoved = unmoved_tasks(tasks=audited_tasks, now=now)
     audit_text = render_audit(
         generated_at=now_stamp(),
         mismatches=mismatches,

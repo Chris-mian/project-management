@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -25,7 +26,7 @@ from ..classify.client import (
 )
 from ..constants import CLASSIFIER_EFFORT, CLASSIFIER_MAX_TOKENS, CLASSIFIER_MODEL_ID
 from .constants import MAX_SENTENCE_CHARS, MAX_TITLE_CHARS
-from .memory import normalized_sentence
+from .memory import TRAILING_PUNCTUATION
 from .transcripts import TypedMessage
 
 ANTHROPIC_API_KEY_ENV_VAR = "ANTHROPIC_API_KEY"
@@ -99,6 +100,31 @@ def build_user_prompt(
     return json.dumps(payload, ensure_ascii=False), by_short_id
 
 
+def _span_pattern(*, words: Sequence[str]) -> re.Pattern[str]:
+    """The words in order, any whitespace between them, case ignored, not inside a word."""
+    body = r"\s+".join(re.escape(word) for word in words)
+    start = r"(?<!\w)" if re.match(r"\w", words[0]) else ""
+    end = r"(?!\w)" if re.search(r"\w$", words[-1]) else ""
+    return re.compile(f"{start}{body}{end}", re.IGNORECASE)
+
+
+def matching_span(*, sentence: str, text: str) -> str | None:
+    """The part of `text` that says `sentence`, word for word, with its spacing collapsed.
+
+    Case and the amount of whitespace may differ; the match may not start or end inside a
+    word. End punctuation the model added or dropped is tolerated. None when it is absent.
+    """
+    candidates = (sentence, sentence.strip(TRAILING_PUNCTUATION))
+    for candidate in candidates:
+        words = candidate.split()
+        if not words:
+            continue
+        match = _span_pattern(words=words).search(text)
+        if match is not None:
+            return " ".join(match.group(0).split())
+    return None
+
+
 def _parse_want(*, entry: object, by_short_id: dict[str, TypedMessage]) -> Want | None:
     if not isinstance(entry, dict):
         return None
@@ -106,10 +132,11 @@ def _parse_want(*, entry: object, by_short_id: dict[str, TypedMessage]) -> Want 
     sentence = " ".join(str(entry.get(SENTENCE_FIELD, "")).split())
     if message is None or not sentence or len(sentence) > MAX_SENTENCE_CHARS:
         return None
-    if normalized_sentence(sentence=sentence) not in normalized_sentence(sentence=message.text):
+    said = matching_span(sentence=sentence, text=message.text)
+    if said is None:
         return None
     title = " ".join(str(entry.get(TITLE_FIELD, "")).split())[:MAX_TITLE_CHARS]
-    return Want(message=message, sentence=sentence, title=title or sentence[:MAX_TITLE_CHARS])
+    return Want(message=message, sentence=said, title=title or said[:MAX_TITLE_CHARS])
 
 
 def parse_wants(*, payload: str, by_short_id: dict[str, TypedMessage]) -> tuple[Want, ...]:

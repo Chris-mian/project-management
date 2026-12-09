@@ -24,14 +24,20 @@ from spine.serve.api import (
 )
 from spine.serve.page import render_page
 from spine.serve.server import build_server
-from spine.task.model import Task, new_task
+from spine.task.model import Task, new_task, parse_task, render_task
 from spine.task.store import TaskStore
 from spine.taskboard import build_board, render_board
+from spine.taskboard.board import group_key
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=timezone(timedelta(hours=-8)))
 LOOPBACK = "127.0.0.1"
 EPHEMERAL_PORT = 0
 CARD_WITH_CHECKLIST = "Goal: x\nDone means:\n- [x] reads the store\n- [ ] prints the board\n"
+CARD_WITH_OTHER_CHECKBOXES = (
+    "### Plan\n- [x] read the store\n- [ ] draw the rows\n"
+    + "### Done means\n- [ ] prints the board\n"
+    + "Need from you:\n- [ ] which machine\n"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -136,6 +142,40 @@ def test_a_working_row_counts_done_means_and_shows_the_result() -> None:
     assert row.missing == "- prints the board"
 
 
+def test_only_the_done_means_lines_count_as_done_means() -> None:
+    task = _task(task_id="T1", step="working", card=CARD_WITH_OTHER_CHECKBOXES)
+    row = build_board(tasks=[task], now=NOW).group(key="working").rows[0]
+    assert row.status == "0 of 1 done"
+    assert row.missing == "- prints the board"
+
+
+def test_a_written_missing_section_beats_the_unticked_lines() -> None:
+    task = _task(task_id="T1", step="working", card=CARD_WITH_CHECKLIST).with_section(
+        name="Missing", text="the terminal width"
+    )
+    row = build_board(tasks=[task], now=NOW).group(key="working").rows[0]
+    assert row.missing == "the terminal width"
+
+
+def test_an_unknown_step_lands_in_not_started() -> None:
+    known = _task(task_id="T1", step="saved")
+    text = render_task(task=known).replace("step: saved", "step: frobnicated", 1)
+    task = parse_task(text=text)
+    assert task.step == "frobnicated"
+    assert group_key(task=task, now=NOW) == "not_started"
+    row = build_board(tasks=[task], now=NOW).group(key="not_started").rows[0]
+    assert row.status.startswith("unknown step")
+
+
+def test_a_saved_task_with_a_card_waits_on_you_until_go() -> None:
+    with_card = _task(task_id="T1", step="saved", card="Understood: x")
+    without_card = _task(task_id="T2", step="saved")
+    assert group_key(task=with_card, now=NOW) == "needs_you"
+    assert group_key(task=without_card, now=NOW) == "not_started"
+    row = build_board(tasks=[with_card], now=NOW).group(key="needs_you").rows[0]
+    assert row.status == "card on file, say go"
+
+
 def test_silence_past_a_day_marks_active_tasks_stale_only() -> None:
     tasks = [
         _task(task_id="T1", step="working", hours_ago=25),
@@ -216,6 +256,14 @@ def test_the_terminal_layout_matches_the_product_doc() -> None:
     assert "Tiny: 0   No card: 0   Tasks on file: 3" in lines
 
 
+def test_show_all_lists_folded_groups_row_by_row() -> None:
+    board = build_board(tasks=[_task(task_id="T40", step="saved")], now=NOW)
+    lines = render_board(board=board, show_all=True).splitlines()
+    assert any(line.startswith("T40") for line in lines)
+    assert "NOT STARTED (1)" in lines
+    assert not any("DID YOU MEAN THESE? (0)   NOT STARTED (1)" in line for line in lines)
+
+
 def test_cli_prints_the_board_and_json_matches_the_api(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -241,12 +289,23 @@ def test_cli_prints_the_board_and_json_matches_the_api(
 
 def test_go_from_the_dashboard_records_the_go_and_moves_the_step() -> None:
     TaskStore().add(title="Big thing", request="r", source="later")
-    TaskStore().update(task_id="T1", step="card_ready")
-    payload = task_go_payload(task_id="T1")
+    shown = TaskStore().update(task_id="T1", step="card_ready")
+    payload = task_go_payload(task_id="T1", updated_at=shown.updated_at)
     assert payload == {"ok": True, "task_id": "T1", "step": "go"}
     task = _stored(task_id="T1")
     assert task.go_by.startswith("dashboard ")
     assert "go from dashboard" in task.section(name="Log")
+
+
+def test_go_is_refused_when_the_card_changed_after_the_page_loaded() -> None:
+    TaskStore().add(title="Big thing", request="r", source="later")
+    TaskStore().update(task_id="T1", step="card_ready")
+    seen = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat(timespec="seconds")
+    payload = task_go_payload(task_id="T1", updated_at=seen)
+    assert payload == {ERROR_FIELD: "T1: the card changed, reload"}
+    assert ERROR_FIELD in task_go_payload(task_id="T1", updated_at="")
+    task = _stored(task_id="T1")
+    assert (task.step, task.go_by) == ("card_ready", "")
 
 
 def test_keep_and_discard_only_apply_to_suggestions() -> None:
@@ -261,15 +320,28 @@ def test_keep_and_discard_only_apply_to_suggestions() -> None:
 def test_done_and_drop_clear_the_owner() -> None:
     store = TaskStore()
     store.add(title="A", request="r", source="later")
+    store.add(title="B", request="r", source="later")
     store.update(task_id="T1", step="working", owner="mac:s1")
+    store.update(task_id="T2", step="working", owner="mac:s1")
     assert task_state_payload(task_id="T1", action="done")["step"] == "done"
-    task = _stored(task_id="T1")
-    assert (task.step, task.owner) == ("done", "")
+    assert task_state_payload(task_id="T2", action="drop")["step"] == "dropped"
+    assert [(_stored(task_id=i).step, _stored(task_id=i).owner) for i in ("T1", "T2")] == [
+        ("done", ""),
+        ("dropped", ""),
+    ]
+
+
+def test_reopen_moves_a_done_task_back_to_saved() -> None:
+    store = TaskStore()
+    store.add(title="A", request="r", source="later")
+    store.update(task_id="T1", step="done")
+    assert task_state_payload(task_id="T1", action="reopen")["step"] == "saved"
+    assert "reopened from dashboard" in _stored(task_id="T1").section(name="Log")
 
 
 def test_bad_requests_are_errors_not_crashes() -> None:
     assert ERROR_FIELD in task_add_payload(title="   ")
-    assert ERROR_FIELD in task_go_payload(task_id="T404")
+    assert ERROR_FIELD in task_go_payload(task_id="T404", updated_at="")
     assert ERROR_FIELD in task_state_payload(task_id="T404", action="done")
     assert ERROR_FIELD in task_state_payload(task_id="T1", action="incinerate")
 
@@ -286,7 +358,28 @@ def test_the_menu_bar_json_carries_the_needs_you_count() -> None:
     TaskStore().update(task_id="T1", step="needs_you")
     payload = todos_payload()
     assert payload["task_needs_you_count"] == 1
+    assert (payload["task_board_ok"], payload["task_problem_count"]) == (True, 0)
     assert "attention_count" in payload
+
+
+def test_a_broken_board_never_breaks_the_todo_view(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken_board(**_kwargs: object) -> None:
+        raise RuntimeError("board is on fire")
+
+    monkeypatch.setattr("spine.taskboard.load_board", broken_board)
+    payload = todos_payload()
+    assert payload["task_needs_you_count"] == 0
+    assert payload["task_board_ok"] is False
+    assert "attention_count" in payload
+
+
+def test_an_unreadable_task_file_marks_the_count_as_partial() -> None:
+    store = TaskStore()
+    store.add(title="Q", request="r", source="later")
+    misnamed = store.path_for(task_id="T9")
+    misnamed.write_text(store.path_for(task_id="T1").read_text(encoding="utf-8"), encoding="utf-8")
+    payload = todos_payload()
+    assert (payload["task_board_ok"], payload["task_problem_count"]) == (False, 1)
 
 
 # ---- HTTP and page ---------------------------------------------------------------------------
@@ -322,7 +415,11 @@ def _post(*, server: ThreadingHTTPServer, path: str, fields: dict[str, str]) -> 
 def test_routes_add_go_and_list_tasks(running_server: ThreadingHTTPServer) -> None:
     added = _post(server=running_server, path="/api/task/add", fields={"title": "Writer"})
     assert added["ok"] is True
-    went = _post(server=running_server, path="/api/task/go", fields={"id": added["task_id"]})
+    with urlopen(_url(server=running_server, path="/api/tasks")) as response:
+        board = json.loads(response.read().decode("utf-8"))
+    not_started = next(group for group in board["groups"] if group["key"] == "not_started")
+    shown = {"id": added["task_id"], "updated_at": not_started["tasks"][0]["updated_at"]}
+    went = _post(server=running_server, path="/api/task/go", fields=shown)
     assert went["step"] == "go"
     with urlopen(_url(server=running_server, path="/api/tasks")) as response:
         board = json.loads(response.read().decode("utf-8"))
@@ -351,3 +448,4 @@ def test_the_page_puts_the_tasks_card_above_the_todo_card() -> None:
     for label in ("'Go'", "'Keep'", "'Discard'", "'Done'", "'Drop'"):
         assert label in page
     assert 'id="taskform"' in page and 'id="todoform"' in page
+    assert "updated_at:t.updated_at" in page
