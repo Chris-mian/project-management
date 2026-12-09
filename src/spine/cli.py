@@ -18,6 +18,37 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
 
+# Modules that may provide `register_subcommand`. A name whose module does not exist yet is
+# skipped, so units still being built can be listed here ahead of time.
+SUBCOMMAND_MODULES: tuple[str, ...] = (
+    "registry",
+    "docs",
+    "index",
+    "picker",
+    "session",
+    "classify",
+    "health",
+    "serve",
+    "context",
+    "facts",
+    "live",
+    "guard",
+    "proposals",
+    "critique",
+    "refresh",
+    "plan",
+    "decisions",
+    "todo",
+    "task",
+    "taskprompt",
+    "taskstop",
+    "taskboard",
+    "tasksweep",
+    "taskimport",
+    "taskfresh",
+    "tasklearn",
+)
+
 
 def _registrars() -> tuple[SubcommandRegistrar, ...]:
     """Collect subcommand registrars from modules that provide one.
@@ -26,7 +57,7 @@ def _registrars() -> tuple[SubcommandRegistrar, ...]:
     break the whole CLI, which the session hooks depend on.
     """
     found: list[SubcommandRegistrar] = []
-    for module_name in ("registry", "docs", "index", "picker", "session", "classify", "health", "serve", "context", "facts", "live", "guard", "proposals", "critique", "refresh", "plan", "decisions", "todo"):
+    for module_name in SUBCOMMAND_MODULES:
         try:
             module = __import__(f"spine.{module_name}", fromlist=["register_subcommand"])
         except ImportError:

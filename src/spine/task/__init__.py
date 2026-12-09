@@ -1,0 +1,604 @@
+"""Task ledger: one markdown file per thing Chris asked for, from capture to done."""
+
+from __future__ import annotations
+
+import argparse
+import functools
+import json
+import re
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+from ..cli import EXIT_OK
+from ..constants import (
+    TASK_DEFAULT_CLI_SOURCE,
+    TASK_FEEDBACK_GENERAL_LINE,
+    TASK_GO_BY_VALUES,
+    TASK_KINDS,
+    TASK_PRE_GO_STEPS,
+    TASK_PUSH_PENDING_MESSAGE,
+    TASK_PUSHED_MESSAGE,
+    TASK_SECTION_CARD,
+    TASK_SECTION_FEEDBACK,
+    TASK_SECTION_MISSING,
+    TASK_SECTION_NEEDS_YOU,
+    TASK_SECTION_RESULT,
+    TASK_SESSION_SOURCE,
+    TASK_SIZE_BIG,
+    TASK_SIZES,
+    TASK_SOURCES,
+    TASK_STEP_CARD_READY,
+    TASK_STEP_DONE,
+    TASK_STEP_DROPPED,
+    TASK_STEP_GO,
+    TASK_STEP_NEEDS_YOU,
+    TASK_STEP_SAVED,
+    TASK_STEP_SUGGESTED,
+    TASK_STEP_WORKING,
+    TASK_STEPS,
+    TASK_UNSET,
+    TASK_WAIVED_MARK,
+)
+from .model import (
+    InvalidTaskValueError,
+    Task,
+    TaskKind,
+    TaskParseError,
+    TaskSize,
+    TaskSource,
+    TaskStep,
+    new_task,
+    now_stamp,
+    parse_task,
+    render_task,
+    split_task_id,
+    task_to_dict,
+)
+from .store import (
+    SessionTasks,
+    TaskLockTimeoutError,
+    TaskNotFoundError,
+    TaskStore,
+    machine_name,
+    task_prefix,
+)
+from .sync import SyncResult, sync
+
+__all__ = [
+    "InvalidTaskValueError",
+    "SessionTasks",
+    "SyncResult",
+    "Task",
+    "TaskKind",
+    "TaskLockTimeoutError",
+    "TaskNotFoundError",
+    "TaskParseError",
+    "TaskSize",
+    "TaskSource",
+    "TaskStep",
+    "TaskStore",
+    "current_task_view",
+    "machine_name",
+    "new_task",
+    "now_stamp",
+    "parse_task",
+    "register_subcommand",
+    "render_task",
+    "split_task_id",
+    "sync",
+    "task_prefix",
+    "task_to_dict",
+]
+
+EXIT_UNKNOWN_TASK = 4
+EXIT_BAD_VALUE = 5
+EXIT_UNREADABLE_TASK = 6
+EXIT_WRONG_STEP = 7
+EXIT_LOCKED = 8
+FIELD_SEPARATOR = "\t"
+ANSWERED_QUESTION_TEMPLATE = "- [x] {question} — answer: {answer}"
+UNANSWERED_QUESTION_PREFIX = "- [ ] "
+QUESTION_LINE_PATTERN = re.compile(r"^- \[[ xX]\] ")
+
+Handler = Callable[[argparse.Namespace], int]
+
+
+def _guarded(handler: Handler) -> Handler:
+    """Turn the store's errors into one stderr line and a distinct exit code."""
+
+    @functools.wraps(handler)
+    def run(args: argparse.Namespace) -> int:
+        try:
+            return handler(args)
+        except TaskNotFoundError as missing:
+            print(str(missing), file=sys.stderr)
+            return EXIT_UNKNOWN_TASK
+        except TaskParseError as unreadable:
+            print(str(unreadable), file=sys.stderr)
+            return EXIT_UNREADABLE_TASK
+        except InvalidTaskValueError as bad:
+            print(str(bad), file=sys.stderr)
+            return EXIT_BAD_VALUE
+        except TaskLockTimeoutError as locked:
+            print(str(locked), file=sys.stderr)
+            return EXIT_LOCKED
+
+    return run
+
+
+def _field_updates(*, args: argparse.Namespace, names: tuple[str, ...]) -> dict[str, str]:
+    """The optional flags among `names` that were given on the command line."""
+    return {name: getattr(args, name) for name in names if getattr(args, name, None) is not None}
+
+
+def _print_task_line(*, task: Task) -> None:
+    print(
+        FIELD_SEPARATOR.join(
+            (task.task_id, task.step, task.size, task.kind, task.goal or "-", task.title)
+        )
+    )
+
+
+def _print_id_and_step(*, task: Task) -> None:
+    print(f"{task.task_id}{FIELD_SEPARATOR}{task.step}")
+
+
+def _push_message(*, store: TaskStore) -> str:
+    pushed = store.last_sync is not None and store.last_sync.pushed
+    return TASK_PUSHED_MESSAGE if pushed else TASK_PUSH_PENDING_MESSAGE
+
+
+# ---- handlers ------------------------------------------------------------------------------
+
+
+@_guarded
+def _handle_add(args: argparse.Namespace) -> int:
+    title = " ".join(args.title)
+    store = TaskStore()
+    task = store.add(
+        title=title,
+        request=args.request or title,
+        source=args.source,
+        kind=args.kind,
+        goal=args.goal,
+        step=args.step,
+        wait_push_seconds=args.wait_push,
+    )
+    print(task.task_id)
+    print(_push_message(store=store))
+    if store.last_sync is not None and not store.last_sync.pushed:
+        print(store.last_sync.reason, file=sys.stderr)
+    return EXIT_OK
+
+
+def _apply_start(*, task: Task, updates: dict[str, str], session_id: str) -> Task:
+    """Owner and flags; step becomes working unless the task is big with no go yet."""
+    task = task.with_fields(fields=updates)
+    if not (task.size == TASK_SIZE_BIG and not task.go_by):
+        task = task.with_fields(fields={"step": TASK_STEP_WORKING})
+    return task.with_log_entry(event=f"started by session {session_id}")
+
+
+@_guarded
+def _handle_start(args: argparse.Namespace) -> int:
+    title = " ".join(args.title or ()).strip()
+    if bool(args.id) == bool(title):
+        print("give either --id or a title, not both and not neither", file=sys.stderr)
+        return EXIT_BAD_VALUE
+    store = TaskStore()
+    task_id = (
+        args.id
+        or store.add(
+            title=title, request=title, source=TASK_SESSION_SOURCE, kind=args.kind or TASK_UNSET
+        ).task_id
+    )
+    updates = _field_updates(args=args, names=("kind", "size", "goal"))
+    updates["owner"] = f"{machine_name()}:{args.session}"
+    store.edit(
+        task_id=task_id,
+        message=f"start in session {args.session}",
+        change=lambda task: _apply_start(task=task, updates=updates, session_id=args.session),
+    )
+    SessionTasks().bind(session_id=args.session, task_id=task_id)
+    print(task_id)
+    return EXIT_OK
+
+
+def _read_card_text(*, args: argparse.Namespace) -> str:
+    if args.stdin:
+        return sys.stdin.read()
+    return Path(args.file).expanduser().read_text(encoding="utf-8")
+
+
+def _apply_card(*, task: Task, card: str, updates: dict[str, str]) -> Task:
+    """Card text and flags; a big task not yet cleared moves to card_ready."""
+    task = task.with_section(name=TASK_SECTION_CARD, text=card).with_fields(fields=updates)
+    if task.size == TASK_SIZE_BIG and task.step in TASK_PRE_GO_STEPS:
+        task = task.with_fields(fields={"step": TASK_STEP_CARD_READY})
+    return task.with_log_entry(event="card written")
+
+
+@_guarded
+def _handle_card(args: argparse.Namespace) -> int:
+    card = _read_card_text(args=args)
+    updates = _field_updates(args=args, names=("kind", "size", "goal", "ticket"))
+    task = TaskStore().edit(
+        task_id=args.id,
+        message="card",
+        change=lambda task: _apply_card(task=task, card=card, updates=updates),
+    )
+    _print_id_and_step(task=task)
+    return EXIT_OK
+
+
+def _apply_go(*, task: Task, by: str) -> Task:
+    task = task.with_fields(fields={"go_by": f"{by} {now_stamp()}"})
+    if task.step in TASK_PRE_GO_STEPS:
+        task = task.with_fields(fields={"step": TASK_STEP_GO})
+    return task.with_log_entry(event=f"go from {by}")
+
+
+@_guarded
+def _handle_go(args: argparse.Namespace) -> int:
+    task = TaskStore().edit(
+        task_id=args.id,
+        message=f"go from {args.by}",
+        change=lambda task: _apply_go(task=task, by=args.by),
+    )
+    _print_id_and_step(task=task)
+    return EXIT_OK
+
+
+def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
+    if args.result is not None:
+        task = task.with_section(name=TASK_SECTION_RESULT, text=args.result)
+    if args.missing is not None:
+        task = task.with_section(name=TASK_SECTION_MISSING, text=args.missing)
+    updates = _field_updates(args=args, names=("step", "pr", "branch", "worktree", "ticket"))
+    task = task.with_fields(fields=updates)
+    return task.with_log_entry(event=f"step {task.step}")
+
+
+@_guarded
+def _handle_step(args: argparse.Namespace) -> int:
+    task = TaskStore().edit(
+        task_id=args.id, message="step", change=lambda task: _apply_step(task=task, args=args)
+    )
+    _print_id_and_step(task=task)
+    return EXIT_OK
+
+
+def _apply_ask(*, task: Task, question: str) -> Task:
+    task = task.with_line_appended(
+        name=TASK_SECTION_NEEDS_YOU, line=f"{UNANSWERED_QUESTION_PREFIX}{question}"
+    )
+    return task.with_fields(fields={"step": TASK_STEP_NEEDS_YOU}).with_log_entry(event="asked")
+
+
+@_guarded
+def _handle_ask(args: argparse.Namespace) -> int:
+    question = " ".join(args.question.split())
+    task = TaskStore().edit(
+        task_id=args.id, message="ask", change=lambda task: _apply_ask(task=task, question=question)
+    )
+    print(f"{task.task_id}{FIELD_SEPARATOR}{len(task.questions())}")
+    return EXIT_OK
+
+
+def _answer_question(*, needs_you: str, number: int, answer: str) -> str:
+    """Mark the `number`th question line (1-based, answered ones counted) as answered."""
+    lines = needs_you.splitlines()
+    seen = 0
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if QUESTION_LINE_PATTERN.match(stripped) is None:
+            continue
+        seen += 1
+        if seen != number:
+            continue
+        if not stripped.startswith(UNANSWERED_QUESTION_PREFIX):
+            raise InvalidTaskValueError(f"question {number} is already answered")
+        question = stripped[len(UNANSWERED_QUESTION_PREFIX) :]
+        lines[index] = ANSWERED_QUESTION_TEMPLATE.format(question=question, answer=answer)
+        return "\n".join(lines)
+    raise InvalidTaskValueError(f"there is no question {number}; the task has {seen}")
+
+
+def _apply_answer(*, task: Task, number: int, answer: str) -> Task:
+    text = _answer_question(
+        needs_you=task.section(name=TASK_SECTION_NEEDS_YOU), number=number, answer=answer
+    )
+    task = task.with_section(name=TASK_SECTION_NEEDS_YOU, text=text)
+    if task.open_question_count == 0 and task.step == TASK_STEP_NEEDS_YOU:
+        task = task.with_fields(fields={"step": TASK_STEP_WORKING})
+    return task.with_log_entry(event=f"answered question {number}")
+
+
+@_guarded
+def _handle_answer(args: argparse.Namespace) -> int:
+    answer = " ".join(args.text.split())
+    task = TaskStore().edit(
+        task_id=args.id,
+        message=f"answer {args.n}",
+        change=lambda task: _apply_answer(task=task, number=args.n, answer=answer),
+    )
+    _print_id_and_step(task=task)
+    return EXIT_OK
+
+
+def _settle(
+    *, task_id: str, step: str, clear_owner: bool, event: str, only_from: str | None = None
+) -> int:
+    """Move a task to `step`; with `only_from`, refuse unless it is currently that step."""
+
+    def apply(task: Task) -> Task:
+        if only_from is not None and task.step != only_from:
+            raise _WrongStepError(f"{task_id} is {task.step}, not {only_from}")
+        fields = {"step": step, "owner": ""} if clear_owner else {"step": step}
+        return task.with_fields(fields=fields).with_log_entry(event=event)
+
+    try:
+        task = TaskStore().edit(task_id=task_id, message=event, change=apply)
+    except _WrongStepError as wrong:
+        print(str(wrong), file=sys.stderr)
+        return EXIT_WRONG_STEP
+    _print_id_and_step(task=task)
+    return EXIT_OK
+
+
+class _WrongStepError(Exception):
+    """keep or discard on a task that is not a suggestion."""
+
+
+@_guarded
+def _handle_done(args: argparse.Namespace) -> int:
+    return _settle(task_id=args.id, step=TASK_STEP_DONE, clear_owner=True, event="done")
+
+
+@_guarded
+def _handle_drop(args: argparse.Namespace) -> int:
+    return _settle(task_id=args.id, step=TASK_STEP_DROPPED, clear_owner=True, event="dropped")
+
+
+@_guarded
+def _handle_reopen(args: argparse.Namespace) -> int:
+    return _settle(task_id=args.id, step=TASK_STEP_SAVED, clear_owner=False, event="reopened")
+
+
+@_guarded
+def _handle_keep(args: argparse.Namespace) -> int:
+    return _settle(
+        task_id=args.id,
+        step=TASK_STEP_SAVED,
+        clear_owner=False,
+        event="kept",
+        only_from=TASK_STEP_SUGGESTED,
+    )
+
+
+@_guarded
+def _handle_discard(args: argparse.Namespace) -> int:
+    return _settle(
+        task_id=args.id,
+        step=TASK_STEP_DROPPED,
+        clear_owner=False,
+        event="discarded",
+        only_from=TASK_STEP_SUGGESTED,
+    )
+
+
+@_guarded
+def _handle_feedback(args: argparse.Namespace) -> int:
+    store = TaskStore()
+    line = " ".join((args.line or TASK_FEEDBACK_GENERAL_LINE).split())
+    text = " ".join(args.text.split())
+    task = store.append(
+        task_id=args.id, section=TASK_SECTION_FEEDBACK, line=f"- {now_stamp()} {line}: {text}"
+    )
+    print(task.task_id)
+    return EXIT_OK
+
+
+@_guarded
+def _handle_show(args: argparse.Namespace) -> int:
+    task = TaskStore().get(task_id=args.id)
+    if task is None:
+        raise TaskNotFoundError(task_id=args.id)
+    sys.stdout.write(render_task(task=task))
+    return EXIT_OK
+
+
+@_guarded
+def _handle_list(args: argparse.Namespace) -> int:
+    store = TaskStore()
+    tasks = store.open_tasks() if args.open else store.all()
+    if args.json:
+        print(json.dumps([task_to_dict(task=task) for task in tasks], indent=2))
+    else:
+        for task in tasks:
+            _print_task_line(task=task)
+    for problem in store.problems():
+        print(str(problem), file=sys.stderr)
+    return EXIT_OK
+
+
+@_guarded
+def _handle_bind(args: argparse.Namespace) -> int:
+    if TaskStore().get(task_id=args.id) is None:
+        raise TaskNotFoundError(task_id=args.id)
+    SessionTasks().bind(session_id=args.session, task_id=args.id)
+    print(f"{args.session}{FIELD_SEPARATOR}{args.id}")
+    return EXIT_OK
+
+
+def current_task_view(*, session_id: str) -> dict[str, object] | None:
+    """What `spine task current --json` prints: the session's task in brief, or None."""
+    sessions = SessionTasks()
+    task_id = sessions.current(session_id=session_id)
+    if task_id is None:
+        return None
+    task = TaskStore().get(task_id=task_id)
+    if task is None:
+        return None
+    return {
+        "id": task.task_id,
+        "title": task.title,
+        "step": task.step,
+        "size": task.size,
+        "kind": task.kind,
+        "goal": task.goal or None,
+        "has_card": task.has_card,
+        "go_by": task.go_by or None,
+        "waived": task.is_waived or sessions.is_waived(session_id=session_id),
+    }
+
+
+@_guarded
+def _handle_current(args: argparse.Namespace) -> int:
+    view = current_task_view(session_id=args.session)
+    if args.json:
+        print(json.dumps(view))
+    elif view is not None:
+        print(FIELD_SEPARATOR.join((str(view["id"]), str(view["step"]), str(view["title"]))))
+    return EXIT_OK
+
+
+@_guarded
+def _handle_waive(args: argparse.Namespace) -> int:
+    sessions = SessionTasks()
+    sessions.waive(session_id=args.session)
+    task_id = sessions.current(session_id=args.session)
+    store = TaskStore()
+    if task_id is not None and store.get(task_id=task_id) is not None:
+        store.edit(
+            task_id=task_id,
+            message="card waived",
+            change=lambda task: task.with_fields(
+                fields={"waived": f"{TASK_WAIVED_MARK} {now_stamp()}"}
+            ).with_log_entry(event="card waived"),
+        )
+    print(f"{args.session}{FIELD_SEPARATOR}{task_id or '-'}")
+    return EXIT_OK
+
+
+# ---- parser --------------------------------------------------------------------------------
+
+
+def _add_field_flags(parser: argparse.ArgumentParser, *, names: tuple[str, ...]) -> None:
+    choices = {"kind": TASK_KINDS, "size": TASK_SIZES}
+    for name in names:
+        parser.add_argument(f"--{name}", default=None, choices=choices.get(name))
+
+
+def _register_capture(verbs: argparse._SubParsersAction) -> None:
+    adder = verbs.add_parser("add", help="Capture a task. Prints the id, then the push state.")
+    adder.add_argument("title", nargs="+")
+    adder.add_argument("--request", default=None, help="Chris's words; defaults to the title.")
+    adder.add_argument("--source", default=TASK_DEFAULT_CLI_SOURCE, choices=TASK_SOURCES)
+    adder.add_argument("--kind", default=TASK_UNSET, choices=TASK_KINDS)
+    adder.add_argument("--goal", default=None, help="spine project slug.")
+    adder.add_argument(
+        "--step", default=TASK_STEP_SAVED, choices=(TASK_STEP_SAVED, TASK_STEP_SUGGESTED)
+    )
+    adder.add_argument(
+        "--wait-push",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help="Wait this long for the push to land (0: push in the background).",
+    )
+    adder.set_defaults(handler=_handle_add)
+
+    starter = verbs.add_parser("start", help="Bind a session to a task and start working it.")
+    starter.add_argument("title", nargs="*", help="Title of a new task, when --id is not given.")
+    starter.add_argument("--session", required=True)
+    starter.add_argument("--id", default=None)
+    _add_field_flags(starter, names=("kind", "size", "goal"))
+    starter.set_defaults(handler=_handle_start)
+
+    carder = verbs.add_parser("card", help="Put the card on file; a big task becomes card_ready.")
+    carder.add_argument("--id", required=True)
+    source = carder.add_mutually_exclusive_group(required=True)
+    source.add_argument("--file", default=None)
+    source.add_argument("--stdin", action="store_true")
+    _add_field_flags(carder, names=("kind", "size", "goal", "ticket"))
+    carder.set_defaults(handler=_handle_card)
+
+
+def _register_progress(verbs: argparse._SubParsersAction) -> None:
+    goer = verbs.add_parser("go", help="Record Chris's go.")
+    goer.add_argument("--id", required=True)
+    goer.add_argument("--by", required=True, choices=TASK_GO_BY_VALUES)
+    goer.set_defaults(handler=_handle_go)
+
+    stepper = verbs.add_parser("step", help="Record progress; with no flags, just marks activity.")
+    stepper.add_argument("--id", required=True)
+    stepper.add_argument("--step", default=None, choices=TASK_STEPS)
+    stepper.add_argument("--result", default=None)
+    stepper.add_argument("--missing", default=None)
+    for name in ("pr", "branch", "worktree", "ticket"):
+        stepper.add_argument(f"--{name}", default=None)
+    stepper.set_defaults(handler=_handle_step)
+
+    asker = verbs.add_parser("ask", help="Add a question for Chris; the step becomes needs_you.")
+    asker.add_argument("--id", required=True)
+    asker.add_argument("--question", required=True)
+    asker.set_defaults(handler=_handle_ask)
+
+    answerer = verbs.add_parser("answer", help="Answer question N (1-based) under Needs you.")
+    answerer.add_argument("--id", required=True)
+    answerer.add_argument("--n", type=int, required=True)
+    answerer.add_argument("--text", required=True)
+    answerer.set_defaults(handler=_handle_answer)
+
+    feedback = verbs.add_parser("feedback", help="Record Chris's correction to the card.")
+    feedback.add_argument("--id", required=True)
+    feedback.add_argument("--line", default=None, help='Card line it is about; default "general".')
+    feedback.add_argument("--text", required=True)
+    feedback.set_defaults(handler=_handle_feedback)
+
+
+def _register_settle(verbs: argparse._SubParsersAction) -> None:
+    for verb, help_text, handler in (
+        ("done", "Mark a task done.", _handle_done),
+        ("drop", "Drop a task without doing it.", _handle_drop),
+        ("reopen", "Move a done or dropped task back to saved.", _handle_reopen),
+        ("keep", "Keep a suggested task (it becomes saved).", _handle_keep),
+        ("discard", "Discard a suggested task (it becomes dropped).", _handle_discard),
+        ("show", "Print the task file.", _handle_show),
+    ):
+        parser = verbs.add_parser(verb, help=help_text)
+        parser.add_argument("--id", required=True)
+        parser.set_defaults(handler=handler)
+
+    lister = verbs.add_parser("list", help="Every task, or only open ones.")
+    lister.add_argument("--json", action="store_true")
+    lister.add_argument("--open", action="store_true")
+    lister.set_defaults(handler=_handle_list)
+
+
+def _register_sessions(verbs: argparse._SubParsersAction) -> None:
+    binder = verbs.add_parser("bind", help="Point a session at a task.")
+    binder.add_argument("--session", required=True)
+    binder.add_argument("--id", required=True)
+    binder.set_defaults(handler=_handle_bind)
+
+    current = verbs.add_parser("current", help="The session's task, if any.")
+    current.add_argument("--session", required=True)
+    current.add_argument("--json", action="store_true")
+    current.set_defaults(handler=_handle_current)
+
+    waiver = verbs.add_parser("waive", help='Record "no card" for the session\'s task.')
+    waiver.add_argument("--session", required=True)
+    waiver.set_defaults(handler=_handle_waive)
+
+
+def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
+    """Attach `spine task` to the CLI."""
+    parser = subparsers.add_parser("task", help="The task ledger: capture, card, go, done.")
+    verbs = parser.add_subparsers(dest="task_command", metavar="VERB")
+    _register_capture(verbs)
+    _register_progress(verbs)
+    _register_settle(verbs)
+    _register_sessions(verbs)

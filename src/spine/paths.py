@@ -6,13 +6,22 @@ import os
 from pathlib import Path
 
 from .constants import (
+    ASKED_ABOUT_FILE_NAME,
+    ASKED_ABOUT_WORDS_FILE_NAME,
     CHECKOUTS_DIR_NAME,
+    DEFAULT_CLAUDE_CONFIG_DIR,
     DEFAULT_SPINE_DIR_NAME,
+    DEFAULT_TASKS_DIR,
     GRAPH_DB_FILE_NAME,
     PICKS_DB_FILE_NAME,
     REGISTRY_FILE_NAME,
     SESSIONS_DIR_NAME,
+    SPINE_CLAUDE_CONFIG_DIR_ENV_VAR,
     SPINE_HOME_ENV_VAR,
+    SPINE_TASKS_DIR_ENV_VAR,
+    TASK_CARDS_DIR_NAME,
+    TASK_GATE_SINCE_FILE_NAME,
+    TASK_SESSIONS_DB_FILE_NAME,
 )
 
 XDG_STATE_HOME_ENV_VAR = "XDG_STATE_HOME"
@@ -47,6 +56,43 @@ def sessions_dir() -> Path:
 
 def checkouts_dir() -> Path:
     return spine_home() / CHECKOUTS_DIR_NAME
+
+
+def tasks_dir() -> Path:
+    """Where task files live: `$SPINE_TASKS_DIR`, else ~/dev/docs/tasks."""
+    override = os.environ.get(SPINE_TASKS_DIR_ENV_VAR)
+    return Path(override or DEFAULT_TASKS_DIR).expanduser()
+
+
+def session_tasks_db_path() -> Path:
+    """The sqlite file that binds a session id to the task it is working."""
+    return spine_home() / TASK_SESSIONS_DB_FILE_NAME
+
+
+def task_gate_since_path() -> Path:
+    """Holds the time the card gate was installed; older sessions are only warned."""
+    return spine_home() / TASK_GATE_SINCE_FILE_NAME
+
+
+def claude_config_dir() -> Path:
+    """Chris's claude-config folder: `$SPINE_CLAUDE_CONFIG_DIR`, else ~/dev/docs/claude-config."""
+    override = os.environ.get(SPINE_CLAUDE_CONFIG_DIR_ENV_VAR)
+    return Path(override or DEFAULT_CLAUDE_CONFIG_DIR).expanduser()
+
+
+def task_cards_dir() -> Path:
+    """Card templates, one `<kind>.md` per task kind, plus `_rule.md` and `_layouts.md`."""
+    return claude_config_dir() / TASK_CARDS_DIR_NAME
+
+
+def asked_about_path() -> Path:
+    """Where the prompt hook appends replies Chris asked about with a bare `?`."""
+    return claude_config_dir() / ASKED_ABOUT_FILE_NAME
+
+
+def asked_about_words_path() -> Path:
+    """Words the Stop hook's reply check flags because Chris has asked what they mean."""
+    return claude_config_dir() / ASKED_ABOUT_WORDS_FILE_NAME
 
 
 def ensure_spine_home() -> Path:

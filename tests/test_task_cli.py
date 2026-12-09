@@ -1,0 +1,169 @@
+"""`spine task …` verbs through the real argument parser, against temp dirs."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from spine.cli import SUBCOMMAND_MODULES, main
+from spine.task.store import SessionTasks, TaskStore
+
+EXIT_UNKNOWN_TASK = 4
+EXIT_WRONG_STEP = 7
+
+
+@pytest.fixture(autouse=True)
+def isolated_task_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    tasks_dir = tmp_path / "tasks"
+    monkeypatch.setenv("SPINE_HOME", str(tmp_path / "spine-home"))
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tasks_dir))
+    monkeypatch.delenv("SPINE_TASK_PREFIX", raising=False)
+    return tasks_dir
+
+
+def run(capsys: pytest.CaptureFixture[str], *arguments: str) -> tuple[int, list[str]]:
+    code = main(["task", *arguments])
+    return code, capsys.readouterr().out.splitlines()
+
+
+def test_cli_lists_every_planned_module() -> None:
+    for name in (
+        "task",
+        "taskprompt",
+        "taskstop",
+        "taskboard",
+        "tasksweep",
+        "taskimport",
+        "taskfresh",
+        "tasklearn",
+    ):
+        assert name in SUBCOMMAND_MODULES
+
+
+def test_add_prints_id_then_push_state(capsys: pytest.CaptureFixture[str]) -> None:
+    code, lines = run(capsys, "add", "Writer", "stalls", "--source", "later", "--kind", "data")
+    assert code == 0
+    assert lines == ["T1", "saved on this Mac, push pending"]
+    task = TaskStore().get(task_id="T1")
+    assert (task.title, task.source, task.kind, task.request) == (
+        "Writer stalls",
+        "later",
+        "data",
+        "Writer stalls",
+    )
+
+
+def test_big_task_flow_start_card_go(capsys: pytest.CaptureFixture[str]) -> None:
+    run(capsys, "add", "Big", "thing", "--request", "Chris's words")
+    code, lines = run(capsys, "start", "--session", "s1", "--id", "T1", "--size", "big")
+    assert (code, lines) == (0, ["T1"])
+    task = TaskStore().get(task_id="T1")
+    assert task.step == "saved", "big with no go must not start working"
+    assert task.owner.endswith(":s1")
+    card = Path(TaskStore().tasks_dir.parent / "card.md")
+    card.write_text("Goal: x\n- [ ] done means")
+    code, lines = run(capsys, "card", "--id", "T1", "--file", str(card), "--kind", "code")
+    assert lines == ["T1\tcard_ready"]
+    code, lines = run(capsys, "current", "--session", "s1", "--json")
+    view = json.loads(lines[0])
+    assert view == {
+        "id": "T1",
+        "title": "Big thing",
+        "step": "card_ready",
+        "size": "big",
+        "kind": "code",
+        "goal": None,
+        "has_card": True,
+        "go_by": None,
+        "waived": False,
+    }
+    code, lines = run(capsys, "go", "--id", "T1", "--by", "hook")
+    assert lines == ["T1\tgo"]
+    assert TaskStore().get(task_id="T1").go_by.startswith("hook ")
+
+
+def test_start_with_title_creates_and_binds_a_working_task(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code, lines = run(capsys, "start", "--session", "s9", "Quick", "fix", "--size", "tiny")
+    assert (code, lines) == (0, ["T1"])
+    task = TaskStore().get(task_id="T1")
+    assert (task.step, task.size, task.source) == ("working", "tiny", "session")
+    assert SessionTasks().current(session_id="s9") == "T1"
+
+
+def test_start_needs_exactly_one_of_id_or_title(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["task", "start", "--session", "s"]) != 0
+
+
+def test_card_from_stdin(capsys: pytest.CaptureFixture[str], monkeypatch) -> None:
+    run(capsys, "add", "x")
+    monkeypatch.setattr("sys.stdin", io.StringIO("the card\n"))
+    _, lines = run(capsys, "card", "--id", "T1", "--stdin", "--size", "small")
+    assert lines == ["T1\tsaved"]
+    assert TaskStore().get(task_id="T1").card == "the card"
+
+
+def test_step_ask_answer_feedback(capsys: pytest.CaptureFixture[str]) -> None:
+    run(capsys, "add", "x")
+    run(capsys, "step", "--id", "T1", "--step", "working", "--result", "half", "--pr", "u/1")
+    _, lines = run(capsys, "ask", "--id", "T1", "--question", "Which env?")
+    assert lines == ["T1\t1"]
+    assert TaskStore().get(task_id="T1").step == "needs_you"
+    _, lines = run(capsys, "answer", "--id", "T1", "--n", "1", "--text", "prod")
+    assert lines == ["T1\tworking"]
+    assert main(["task", "answer", "--id", "T1", "--n", "1", "--text", "again"]) == 5
+    run(capsys, "feedback", "--id", "T1", "--line", "Done means", "--text", "too vague")
+    task = TaskStore().get(task_id="T1")
+    assert task.section(name="Result so far") == "half"
+    assert task.pr == "u/1"
+    assert task.questions() == ((True, "Which env? — answer: prod"),)
+    assert task.section(name="Feedback").endswith("Done means: too vague")
+
+
+def test_done_drop_reopen(capsys: pytest.CaptureFixture[str]) -> None:
+    run(capsys, "add", "x")
+    assert run(capsys, "done", "--id", "T1")[1] == ["T1\tdone"]
+    assert run(capsys, "reopen", "--id", "T1")[1] == ["T1\tsaved"]
+    assert run(capsys, "drop", "--id", "T1")[1] == ["T1\tdropped"]
+
+
+def test_keep_and_discard_only_apply_to_suggestions(capsys: pytest.CaptureFixture[str]) -> None:
+    run(capsys, "add", "s1", "--source", "sweep", "--step", "suggested")
+    run(capsys, "add", "s2", "--source", "sweep", "--step", "suggested")
+    assert run(capsys, "keep", "--id", "T1")[1] == ["T1\tsaved"]
+    assert run(capsys, "discard", "--id", "T2")[1] == ["T2\tdropped"]
+    assert main(["task", "keep", "--id", "T1"]) == EXIT_WRONG_STEP
+
+
+def test_unknown_task_exits_four(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["task", "done", "--id", "T404"]) == EXIT_UNKNOWN_TASK
+    assert "no task" in capsys.readouterr().err
+
+
+def test_list_and_show(capsys: pytest.CaptureFixture[str]) -> None:
+    run(capsys, "add", "open", "one")
+    run(capsys, "add", "closed")
+    run(capsys, "done", "--id", "T2")
+    _, lines = run(capsys, "list")
+    assert lines == ["T1\tsaved\tunset\tunset\t-\topen one", "T2\tdone\tunset\tunset\t-\tclosed"]
+    _, lines = run(capsys, "list", "--open", "--json")
+    assert [row["id"] for row in json.loads("\n".join(lines))] == ["T1"]
+    _, lines = run(capsys, "show", "--id", "T1")
+    assert lines[0] == "---" and "id: T1" in lines
+
+
+def test_bind_current_waive(capsys: pytest.CaptureFixture[str]) -> None:
+    run(capsys, "add", "x")
+    assert run(capsys, "current", "--session", "s1", "--json")[1] == ["null"]
+    assert run(capsys, "current", "--session", "s1")[1] == []
+    assert main(["task", "bind", "--session", "s1", "--id", "T9"]) == EXIT_UNKNOWN_TASK
+    run(capsys, "bind", "--session", "s1", "--id", "T1")
+    assert run(capsys, "current", "--session", "s1")[1] == ["T1\tsaved\tx"]
+    run(capsys, "waive", "--session", "s1")
+    view = json.loads(run(capsys, "current", "--session", "s1", "--json")[1][0])
+    assert view["waived"] is True
+    assert TaskStore().get(task_id="T1").waived.startswith("no card ")

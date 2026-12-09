@@ -380,3 +380,200 @@ TODO_MAX_TITLE_CHARS = 200
 # Most urgent first; the dashboard's priority view renders in this order.
 TODO_PRIORITIES: tuple[str, ...] = ("P0", "P1", "P2", "P3")
 TODO_DEFAULT_PRIORITY = "P2"
+
+# --- Task ledger (spine task, and the units built on it) -------------------------------------
+# Environment variables.
+SPINE_TASKS_DIR_ENV_VAR = "SPINE_TASKS_DIR"
+SPINE_TASK_PREFIX_ENV_VAR = "SPINE_TASK_PREFIX"
+SPINE_TASK_GATE_ENV_VAR = "SPINE_TASK_GATE"
+SPINE_TASK_ID_ENV_VAR = "SPINE_TASK_ID"
+# Root of the cards, asked-about files; tests point it at a temp dir.
+SPINE_CLAUDE_CONFIG_DIR_ENV_VAR = "SPINE_CLAUDE_CONFIG_DIR"
+TASK_GATE_OFF_VALUE = "off"
+
+# Who is refused rather than warned: an attended interactive terminal session only.
+CLAUDE_CODE_ENTRYPOINT_ENV_VAR = "CLAUDE_CODE_ENTRYPOINT"
+CLAUDE_CODE_SESSION_ATTENDED_ENV_VAR = "CLAUDE_CODE_SESSION_ATTENDED"
+CLAUDE_CODE_INTERACTIVE_ENTRYPOINT = "cli"
+CLAUDE_CODE_ATTENDED_VALUE = "1"
+
+# Where task files and Chris's card config live.
+DEFAULT_TASKS_DIR = "~/dev/docs/tasks"
+DEFAULT_CLAUDE_CONFIG_DIR = "~/dev/docs/claude-config"
+TASK_CARDS_DIR_NAME = "cards"
+TASK_CARD_RULE_FILE_NAME = "_rule.md"
+TASK_CARD_LAYOUTS_FILE_NAME = "_layouts.md"
+ASKED_ABOUT_FILE_NAME = "asked-about.md"
+ASKED_ABOUT_WORDS_FILE_NAME = "asked-about-words.txt"
+# Files in the tasks dir that are not tasks start with this; the store skips them.
+TASK_NON_TASK_FILE_PREFIX = "_"
+TASK_AUDIT_FILE_NAME = "_audit.md"
+TASK_CARD_CHANGES_FILE_NAME = "_card-changes.md"
+TASK_FILE_SUFFIX = ".md"
+DEFAULT_TASK_PREFIX = "T"
+TASK_SESSIONS_DB_FILE_NAME = "task_sessions.sqlite3"
+TASK_SESSIONS_DB_BUSY_TIMEOUT_SECONDS = 5.0
+TASK_GATE_SINCE_FILE_NAME = "TASK_GATE_SINCE"
+
+# Field values. "unset" is the explicit not-yet-decided value for kind and size.
+TASK_UNSET = "unset"
+TASK_STEP_SUGGESTED = "suggested"
+TASK_STEP_SAVED = "saved"
+TASK_STEP_CARD_READY = "card_ready"
+TASK_STEP_GO = "go"
+TASK_STEP_WORKING = "working"
+TASK_STEP_NEEDS_YOU = "needs_you"
+TASK_STEP_IN_REVIEW = "in_review"
+TASK_STEP_DONE = "done"
+TASK_STEP_DROPPED = "dropped"
+TASK_STEPS: tuple[str, ...] = (
+    TASK_STEP_SUGGESTED,
+    TASK_STEP_SAVED,
+    TASK_STEP_CARD_READY,
+    TASK_STEP_GO,
+    TASK_STEP_WORKING,
+    TASK_STEP_NEEDS_YOU,
+    TASK_STEP_IN_REVIEW,
+    TASK_STEP_DONE,
+    TASK_STEP_DROPPED,
+)
+TASK_CLOSED_STEPS = frozenset({TASK_STEP_DONE, TASK_STEP_DROPPED})
+# Steps before Chris said go; a big task in one of these is not yet cleared to start.
+TASK_PRE_GO_STEPS = frozenset({TASK_STEP_SUGGESTED, TASK_STEP_SAVED, TASK_STEP_CARD_READY})
+TASK_SIZE_TINY = "tiny"
+TASK_SIZE_SMALL = "small"
+TASK_SIZE_BIG = "big"
+TASK_SIZES: tuple[str, ...] = (TASK_SIZE_TINY, TASK_SIZE_SMALL, TASK_SIZE_BIG, TASK_UNSET)
+TASK_KINDS: tuple[str, ...] = (
+    "investigation",
+    "code",
+    "review",
+    "design",
+    "doc",
+    "data",
+    "message",
+    TASK_UNSET,
+)
+TASK_SOURCES: tuple[str, ...] = (
+    "later",
+    "t",
+    "session",
+    "dashboard",
+    "sweep",
+    "missed",
+    "import",
+    "slack",
+)
+TASK_DEFAULT_CLI_SOURCE = "t"
+TASK_SESSION_SOURCE = "session"
+TASK_GO_BY_VALUES: tuple[str, ...] = ("hook", "dashboard", "cli")
+TASK_MAX_TITLE_CHARS = 200
+
+# Front matter keys, in the order a new task file writes them.
+TASK_FIELD_ID = "id"
+TASK_FIELD_CREATED_AT = "created_at"
+TASK_FIELD_UPDATED_AT = "updated_at"
+TASK_FIELDS: tuple[str, ...] = (
+    TASK_FIELD_ID,
+    "title",
+    "kind",
+    "size",
+    "step",
+    "goal",
+    "ticket",
+    "pr",
+    "branch",
+    "worktree",
+    "owner",
+    "go_by",
+    "waived",
+    "source",
+    TASK_FIELD_CREATED_AT,
+    TASK_FIELD_UPDATED_AT,
+)
+# Sections, in the order a new task file writes them.
+TASK_SECTION_REQUEST = "Request"
+TASK_SECTION_CARD = "Card"
+TASK_SECTION_RESULT = "Result so far"
+TASK_SECTION_MISSING = "Missing"
+TASK_SECTION_NEEDS_YOU = "Needs you"
+TASK_SECTION_FEEDBACK = "Feedback"
+TASK_SECTION_LOG = "Log"
+TASK_SECTIONS: tuple[str, ...] = (
+    TASK_SECTION_REQUEST,
+    TASK_SECTION_CARD,
+    TASK_SECTION_RESULT,
+    TASK_SECTION_MISSING,
+    TASK_SECTION_NEEDS_YOU,
+    TASK_SECTION_FEEDBACK,
+    TASK_SECTION_LOG,
+)
+TASK_FEEDBACK_GENERAL_LINE = "general"
+TASK_WAIVED_MARK = "no card"
+
+# Id minting and write lock: a mkdir lock inside the tasks dir (macOS has no flock).
+TASK_LOCK_DIR_NAME = ".spine-task.lock"
+TASK_LOCK_TIMEOUT_SECONDS = 5.0
+TASK_LOCK_STALE_SECONDS = 30.0
+TASK_LOCK_POLL_SECONDS = 0.02
+
+# Sync: add, commit only the given paths, one push. Never rebase, stash, reset or add -A.
+TASK_SYNC_INDEX_LOCK_RETRIES = 3
+TASK_SYNC_INDEX_LOCK_RETRY_SECONDS = 0.2
+TASK_SYNC_GIT_TIMEOUT_SECONDS = 10.0
+TASK_CAPTURE_PUSH_WAIT_SECONDS = 5.0
+TASK_PUSHED_MESSAGE = "on GitHub"
+TASK_PUSH_PENDING_MESSAGE = "saved on this Mac, push pending"
+
+# Gate.
+TASK_GATE_EXEMPT_AGENT_TYPES = frozenset(
+    {
+        "Explore",
+        "web-fetch",
+        "claude-code-guide",
+        "statusline-setup",
+        "plan-pressure-tester",
+        "impl-pressure-tester",
+    }
+)
+# Substrings of an absolute path that exempt it; the tasks dir itself is exempt too
+# (paths.tasks_dir()), and so is anything matching TASK_GATE_EXEMPT_PATH_GLOBS.
+TASK_GATE_EXEMPT_PATH_FRAGMENTS: tuple[str, ...] = (
+    "/scratchpad/",
+    "/tmp/",
+    "/var/folders/",
+    "/.claude/plans/",
+)
+TASK_GATE_EXEMPT_PATH_GLOBS: tuple[str, ...] = ("*/.claude/projects/*/memory/*",)
+
+# Prompt hook.
+TASK_PROMPT_CAPTURE_PREFIXES: dict[str, str] = {
+    "later:": "later",
+    "track:": "later",
+    "missed:": "missed",
+}
+TASK_PROMPT_FEEDBACK_PREFIX = "card:"
+TASK_PROMPT_GO_PHRASES: tuple[str, ...] = ("go", "go ahead", "yes go", "approved")
+TASK_PROMPT_WAIVE_PHRASE = "no card"
+TASK_PROMPT_REWRITE_TRIGGER = "?"
+TASK_PROMPT_CONFUSION_PHRASES: tuple[str, ...] = (
+    "what do you mean",
+    "no idea what you",
+    "what are you talking about",
+)
+TASK_ASKED_ABOUT_EXCERPT_CHARS = 400
+TASK_CARD_RULE_MAX_LINES = 15
+
+# Stop hook.
+TASK_STOP_MIN_TOOL_CALLS_WITH_TASK = 3
+TASK_STOP_MIN_TOOL_CALLS_WITHOUT_TASK = 8
+TASK_REPLY_MAX_LINES_WITHOUT_HEADER = 40
+
+# Freshness and learning.
+TASK_STALE_AFTER_HOURS = 24
+TASK_UNMOVED_AFTER_DAYS = 7
+TASK_RECENTLY_CORRECTED_EXPIRY_DAYS = 30
+TASK_CHECKLIST_CAP = 7
+
+# Registry: per-project paths a card must show were read.
+REGISTRY_KEY_MUST_READ = "must_read"
