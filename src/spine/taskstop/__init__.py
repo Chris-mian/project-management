@@ -63,6 +63,7 @@ class StopContext:
     is_session_waived: bool
     turn: TurnTail
     reply: str
+    closed_task: Task | None = None
 
 
 def _transcript_path(*, payload: Mapping[str, object]) -> str | None:
@@ -80,12 +81,9 @@ def is_enforced(*, payload: Mapping[str, object], environ: Mapping[str, str]) ->
     return enforcement(environ=environ, transcript=_transcript_path(payload=payload)).refuses
 
 
-def _open_task(*, task_id: str | None) -> Task | None:
-    """The task file, or None when it is missing or already done or dropped."""
-    if not task_id:
-        return None
-    task = TaskStore().get(task_id=task_id)
-    return task if task is not None and task.is_open else None
+def _bound_task(*, task_id: str | None) -> Task | None:
+    """The session's task file, open or closed, or None when there is none."""
+    return TaskStore().get(task_id=task_id) if task_id else None
 
 
 def build_context(
@@ -99,9 +97,11 @@ def build_context(
     transcript = _transcript_path(payload=payload)
     turn = read_turn_tail(transcript_path=Path(transcript)) if transcript else EMPTY_TURN
     reply = payload.get(INPUT_LAST_ASSISTANT_MESSAGE)
+    bound = _bound_task(task_id=environ.get(SPINE_TASK_ID_ENV_VAR) or bound_id)
     return StopContext(
         session_id=session_id,
-        task=_open_task(task_id=environ.get(SPINE_TASK_ID_ENV_VAR) or bound_id),
+        task=bound if bound is not None and bound.is_open else None,
+        closed_task=bound if bound is not None and not bound.is_open else None,
         is_session_waived=bool(
             sessions and session_id and sessions.is_waived(session_id=session_id)
         ),
@@ -162,6 +162,15 @@ def missing_card_reason(*, context: StopContext) -> str | None:
     if calls < TASK_STOP_MIN_TOOL_CALLS_WITHOUT_TASK:
         return None
     session = context.session_id
+    closed = context.closed_task
+    if closed is not None:
+        return (
+            f"This turn made {calls} tool calls and this session's task {closed.task_id} is "
+            + f"already {closed.step}. If this work continues that task, run "
+            + f"`spine task reopen --id {closed.task_id}`. If it is new work, write the card "
+            + f'for Chris and run `spine task start --session {session} "<title>"`. '
+            + "Then finish your turn in one line."
+        )
     return (
         f"This turn made {calls} tool calls and this session has no task on record. Write the "
         + "card for Chris, then run "

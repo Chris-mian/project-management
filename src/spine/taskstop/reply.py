@@ -54,6 +54,9 @@ KIND_NOUN_BEFORE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 COMMENT_PREFIX = "#"
+# `1. Retry the write` or `- 2) Rebuild`: a list item whose number an `option N` can point at.
+NUMBERED_ITEM_PATTERN = re.compile(r"^\s*(?:[-*+]\s+)?(\d{1,2})[.)]\s+\S")
+OPTION_NUMBER_PATTERN = re.compile(r"^option\s+(\d{1,2})$", re.IGNORECASE)
 
 
 class LabelUse(NamedTuple):
@@ -138,6 +141,12 @@ def _label_occurrences(*, line: str) -> list[LabelUse]:
     return sorted(found, key=lambda use: use.start)
 
 
+def _numbered_items(*, lines: Sequence[str]) -> frozenset[str]:
+    """The numbers of the reply's numbered list items; each explains its `option N`."""
+    matches = (NUMBERED_ITEM_PATTERN.match(line) for line in lines)
+    return frozenset(match.group(1) for match in matches if match is not None)
+
+
 def unexplained_labels(*, lines: Sequence[str]) -> tuple[str, ...]:
     """Labels the reply never explains, in first-use order, when there are enough to flag.
 
@@ -147,6 +156,7 @@ def unexplained_labels(*, lines: Sequence[str]) -> tuple[str, ...]:
     """
     explained: dict[str, bool] = {}
     named: set[str] = set()
+    listed_numbers = _numbered_items(lines=lines)
     for raw_line in lines:
         line = _scannable(line=raw_line)
         for use in _label_occurrences(line=line):
@@ -154,6 +164,9 @@ def unexplained_labels(*, lines: Sequence[str]) -> tuple[str, ...]:
             explained[use.label] = explained.get(use.label, False) or is_explained
             if use.is_named:
                 named.add(use.label)
+                option = OPTION_NUMBER_PATTERN.match(use.label)
+                if option is not None and option.group(1) in listed_numbers:
+                    explained[use.label] = True
     unexplained = [label for label, is_explained in explained.items() if not is_explained]
     letter_count = sum(1 for label in unexplained if label not in named)
     keeps_letters = letter_count >= MIN_UNEXPLAINED_LETTER_LABELS

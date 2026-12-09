@@ -236,12 +236,14 @@ def test_spine_task_id_applies_in_a_session_that_is_not_attended(tmp_path: Path)
     assert reason is not None and f"--id {task.task_id}" in reason
 
 
-def test_a_done_task_counts_as_no_task(tmp_path: Path) -> None:
+def test_a_done_task_is_named_and_offers_reopen(tmp_path: Path) -> None:
     task_id = _bound_task()
     TaskStore().update(task_id=task_id, step="done")
     transcript = _transcript(tmp_path=tmp_path, tool_calls=8, start=_future())
     reason = decide(payload=_payload(transcript=transcript), environ=ATTENDED)
-    assert reason is not None and "spine task start" in reason
+    assert reason is not None and "no task on record" not in reason
+    assert f"task {task_id} is already done" in reason
+    assert f"spine task reopen --id {task_id}" in reason and "spine task start" in reason
 
 
 # ---- (b) no task on record ----------------------------------------------------------------
@@ -446,6 +448,25 @@ def test_unexplained_labels_fail() -> None:
     problems = reply_problems(text="A4 is done and R2 is next; Plan B stays.", asked_words=())
     assert len(problems) == 1
     assert "A4, R2, Plan B" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Two ways to fix it:\n1. Retry the write.\n2. Rebuild the index.\nI'd go with option 1.",
+        "Choices:\n- 1) Retry the write.\n- 2) Rebuild the index.\nOption 2 is safer.",
+        "Moved uploads to Cloudflare R2 and the L2 cache is warm.",
+        "This is a P1 for the team and a P2 for us.",
+    ],
+)
+def test_a_numbered_list_explains_its_options_and_common_names_pass(reply: str) -> None:
+    assert reply_problems(text=reply, asked_words=()) == ()
+
+
+def test_an_option_number_missing_from_the_list_still_fails() -> None:
+    reply = "Two ways:\n1. Retry the write.\n2. Rebuild the index.\nI'd go with option 3."
+    problems = reply_problems(text=reply, asked_words=())
+    assert problems and "explains: Option 3." in problems[0]
 
 
 @pytest.mark.parametrize(

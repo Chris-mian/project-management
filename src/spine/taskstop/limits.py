@@ -31,8 +31,11 @@ BLOCK_MARKER_SUFFIX = ".turn"
 
 # Labels shaped like `A4` that are well-known names, not labels made up in a reply.
 WELL_KNOWN_LABELS = frozenset(
-    {"S3", "Q1", "Q2", "Q3", "Q4", "H1", "H2", "M1", "M2", "M3", "M4", "V8", "X11"}
-)
+    {
+        "S3", "Q1", "Q2", "Q3", "Q4", "H1", "H2", "M1", "M2", "M3", "M4", "V8", "X11",
+        "L1", "L2", "L3", "P0", "P1", "P2", "P3", "B2", "C4",
+    }
+)  # fmt: skip
 # One unexplained letter label is most often a product name (`Cloudflare R2`); this many
 # distinct ones look like a label scheme the reply made up.
 MIN_UNEXPLAINED_LETTER_LABELS = 2

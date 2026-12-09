@@ -585,6 +585,15 @@ def test_a_subagent_transcript_maps_to_its_parent(tmp_path: Path) -> None:
     assert card_module.parent_transcript(transcript=str(subagent)) == str(parent)
 
 
+def test_a_workflow_agent_transcript_maps_to_its_parent(tmp_path: Path) -> None:
+    subagent = _subagent_transcript(tmp_path=tmp_path, parent_started=datetime.now())
+    nested = subagent.parent / "workflows" / "wf_example" / "agent-def456.jsonl"
+    nested.parent.mkdir(parents=True)
+    nested.write_text(subagent.read_text(encoding="utf-8"), encoding="utf-8")
+    parent = tmp_path / "project" / f"{SESSION}.jsonl"
+    assert card_module.parent_transcript(transcript=str(nested)) == str(parent)
+
+
 def test_a_subagent_transcript_without_a_parent_is_left_alone(tmp_path: Path) -> None:
     subagent = _subagent_transcript(tmp_path=tmp_path, parent_started=None)
     assert card_module.parent_transcript(transcript=str(subagent)) == str(subagent)

@@ -153,20 +153,21 @@ def _birth_time(*, transcript: Path) -> datetime | None:
 def parent_transcript(*, transcript: str | None) -> str | None:
     """The parent session's transcript when `transcript` is a subagent's own file.
 
-    A subagent's file is `<dir>/<session-id>/subagents/agent-*.jsonl`; when the parent's
-    `<dir>/<session-id>.jsonl` exists it is returned, otherwise `transcript` is unchanged.
+    A subagent's file sits somewhere under `<dir>/<session-id>/subagents/` (workflow agents
+    nest deeper); when the parent's `<dir>/<session-id>.jsonl` exists it is returned,
+    otherwise `transcript` is unchanged.
     """
     if not transcript:
         return transcript
     path = Path(transcript).expanduser()
-    is_subagent_file = (
-        path.parent.name == SUBAGENT_TRANSCRIPT_DIR_NAME
-        and path.name.startswith(SUBAGENT_TRANSCRIPT_PREFIX)
-        and path.suffix == TRANSCRIPT_FILE_SUFFIX
-    )
-    if not is_subagent_file:
+    if not path.name.startswith(SUBAGENT_TRANSCRIPT_PREFIX) or path.suffix != TRANSCRIPT_FILE_SUFFIX:
         return transcript
-    session_dir = path.parent.parent
+    subagents_dir = next(
+        (folder for folder in path.parents if folder.name == SUBAGENT_TRANSCRIPT_DIR_NAME), None
+    )
+    if subagents_dir is None:
+        return transcript
+    session_dir = subagents_dir.parent
     parent = session_dir.parent / f"{session_dir.name}{TRANSCRIPT_FILE_SUFFIX}"
     try:
         return str(parent) if parent.is_file() else transcript
