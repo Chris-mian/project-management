@@ -142,19 +142,29 @@ spine taskrun status              # what is running on this machine
 A message before go redoes the card; one after go reaches the run that is working, or starts
 it again where it stopped.
 
-A background run is held by `spine guard worker`, a hook on every tool call that refuses on
-any doubt. A card run only reads. A work run may edit inside its own worktree or results
-folder, commit, push its own branch and open a draft pull request; it may not merge, mark a
-pull request ready, comment, push elsewhere, touch `.git`, CI workflows or secrets, or use an
-outside tool that is not listed as read-only in the settings. Before the first run, and again
-whenever the command line or the guard changes, the runner starts a test run that is told to
-create files and checks that none appeared. The guard is a guardrail, not a sandbox: a test
-command it allows runs the repository's own code.
+A background run sits behind two walls that do not trust each other. `spine guard worker` is a
+hook on every tool call that refuses on any doubt: a card run only reads; a work run may edit
+inside its own worktree or results folder and commit, and may not touch `.git`, CI workflows or
+secrets, or use an outside tool that is not listed as read-only in the settings. Under it, the
+run's shell is in the operating system's sandbox: it can write only in its own folders, cannot
+read where logins are kept (SSH keys, the keychain, the code host's token), and reaches no
+network beyond the hosts a repository's settings list.
+
+So a run cannot push, merge or comment, whatever it tries: it has no login. When a code run
+ends, the runner itself pushes the task's branch (never forced, no repository hooks) and opens
+the draft pull request from the title and description the run returned. It refuses to push
+commits that change CI workflows or `.claude`.
+
+Before the first run, and again whenever the command line or this code changes, the runner
+starts two test runs: one behind the guard that is told to create files, and one without the
+guard that is told to write outside its folder. No run starts unless neither file appears.
+Inside its worktree an allowed test command still runs the repository's own code.
 
 The runner is off until `task-runner.json` exists beside the card templates and lists this
 machine under `enabled_on`. That file also names the repositories it may work in, their test
-commands, the read-only outside tools, and the time and spend limit per run. It stays out of
-this repository.
+commands, what their tests need beyond the worktree (`sandbox_write` for a package cache,
+`sandbox_domains` for a package index), the read-only outside tools, and the time and spend
+limit per run. It stays out of this repository.
 
 ### Always on
 

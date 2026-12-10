@@ -31,10 +31,17 @@ WORK_SCHEMA: dict[str, object] = {
             "type": "string",
             "description": "Result, Checked how (command and output), Not checked.",
         },
-        "pr_url": {"type": "string", "description": "The draft pull request, or empty."},
+        "pr_title": {
+            "type": "string",
+            "description": "For a code change: the pull request's title. Otherwise empty.",
+        },
+        "pr_body": {
+            "type": "string",
+            "description": "For a code change: Summary, Risk and Test plan. Otherwise empty.",
+        },
         "questions": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["outcome", "result", "pr_url", "questions"],
+    "required": ["outcome", "result", "pr_title", "pr_body", "questions"],
     "additionalProperties": False,
 }
 
@@ -108,27 +115,32 @@ Your final reply is the JSON object and nothing else.
 """
 
 
-def _place_and_finish(*, cwd: Path, results_dir: Path, branch: str, base: str) -> tuple[str, str]:
-    """Where the run is and how it ends: a code task ends in a draft pull request, any other
-    kind in files under the results folder."""
+def _place_and_finish(
+    *, cwd: Path, results_dir: Path, branch: str, base: str, reading_root: Path
+) -> tuple[str, str]:
+    """Where the run is and how it ends: a code task ends in commits the runner then pushes
+    as a draft pull request, any other kind in files under the results folder."""
     if branch:
         place = (
             f"You are in {cwd}, a fresh git worktree on branch `{branch}`, cut from `{base}`. "
             "Stay on this branch."
         )
         finish = (
-            "Finish a code change this way: tests and lint pass, commit, "
-            f"`git push -u origin {branch}`, then open a draft pull request with the gh "
-            "command and its --draft flag. Its body has Summary, Risk and Test plan: write "
-            f"the body to a file under {results_dir} and pass it with --body-file. Put the "
-            "pull request's address in `pr_url`."
+            "Finish a code change this way: tests and lint pass, then commit everything on "
+            "this branch. Do not push and do not open a pull request: your shell has no "
+            "login for that. Once you finish, the runner pushes the branch and opens the "
+            "draft pull request from `pr_title` and `pr_body` in your final reply; "
+            "`pr_body` has Summary, Risk and Test plan."
         )
         return place, finish
-    place = f"You are in {cwd}. This task changes no code here; treat it as read-only."
+    place = (
+        f"You are in {cwd}, this task's results folder. The repositories and documents are "
+        f"under {reading_root}: read them by their full path. This task changes no code."
+    )
     finish = (
         f"What you produce goes in files under {results_dir}: the findings, the document "
         "draft, or the message draft. A message is never sent: the task ends with the "
-        "draft. Name the files in `result`."
+        "draft. Name the files in `result`, and leave `pr_title` and `pr_body` empty."
     )
     return place, finish
 
@@ -142,11 +154,16 @@ def work_prompt(
     branch: str,
     base: str,
     test_commands: Sequence[str],
+    reading_root: Path,
+    domains: Sequence[str] = (),
 ) -> str:
     """Tell a run to do `task` as its approved card says."""
     writable = ", ".join(str(root) for root in roots)
-    place, finish = _place_and_finish(cwd=cwd, results_dir=results_dir, branch=branch, base=base)
+    place, finish = _place_and_finish(
+        cwd=cwd, results_dir=results_dir, branch=branch, base=base, reading_root=reading_root
+    )
     tests = ", ".join(f"`{command}`" for command in test_commands) or "none listed"
+    network = f"only {', '.join(domains)}" if domains else "nothing"
     task_id = task.task_id
     return f"""You are doing task {task_id} for Chris in the background. He approved the card below. {NOBODY_HOME}
 
@@ -156,10 +173,11 @@ def work_prompt(
 
 {place} You may create or change files only inside: {writable}.
 
-What the guard allows in the shell: commands that read; `git add`, `git commit`, `git merge
-origin/<branch>` and a push of this branch only; opening a draft pull request; and these test
-and lint commands: {tests}. It refuses `$`, backticks, here-documents, braces and subshells in
-a command: write a commit message as `git commit -m "title" -m "body"`.
+Your shell is sandboxed: it can write only inside those folders, cannot read where logins are
+kept, and reaches {network} on the network. Inside that, the guard allows commands that read;
+`git add`, `git commit` and `git merge origin/<branch>`; and these test and lint commands:
+{tests}. It refuses `$`, backticks, here-documents, braces and subshells in a command: write a
+commit message as `git commit -m "title" -m "body"`.
 
 Never merge, deploy, post or comment anywhere, change a feature gate, touch production data,
 or write to a ticket tracker.
@@ -167,13 +185,12 @@ or write to a ticket tracker.
 The approved card is the plan. Skip any "wait for human approval" step your standing
 instructions describe, and do not start a multi-agent workflow.
 
-After each real step, record it:
-  spine task step --id {task_id} --result "<result so far>" --missing "<what is still missing>"
-Its output may end with "New from Chris:". Read those lines and follow them.
+After each real step, rewrite {results_dir}/progress.md: what is done, how it was checked,
+and what is still missing. Chris reads that file on his board while you work.
 
-When only Chris can unblock something:
-  spine task ask --id {task_id} --question "<the question, with what you would do by default>"
-then carry on with everything that does not depend on the answer.
+When only Chris can unblock something, carry on with everything that does not depend on the
+answer, and put the question, with what you would do by default, in `questions` in your final
+reply.
 
 {finish}
 

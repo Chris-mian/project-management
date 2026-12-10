@@ -1,4 +1,9 @@
-"""Start one background Claude run, detached, with the guard wired in."""
+"""Start one background Claude run, detached, behind two walls.
+
+The guard checks every tool call before it runs. The sandbox, which the operating system
+enforces, limits what the run's shell can write, read and reach whatever the guard thought of
+the command. Neither trusts the other.
+"""
 
 from __future__ import annotations
 
@@ -10,11 +15,19 @@ import shutil
 import signal
 import subprocess
 import sys
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from ..guard.worker import GUARD_LOG_ENV_VAR, PHASE_CARD, POLICY_ENV_VAR, RunPolicy
+from ..guard.worker import (
+    GUARD_LOG_ENV_VAR,
+    PHASE_CARD,
+    POLICY_ENV_VAR,
+    SECRET_DIRS,
+    SECRET_FILES,
+    RunPolicy,
+)
 from ..task.model import now_stamp
 from .api import KICK_DISABLED_ENV_VAR, KICK_DISABLED_VALUE
 from .config import PhaseLimits
@@ -37,6 +50,9 @@ PATH_ENV_VAR = "PATH"
 SHELL_PATH_TIMEOUT_SECONDS = 20
 SHELL_PATH_MARKER = "SPINE_PATH="
 HOOK_MATCH_ALL = "*"
+# The shell a run's commands go through. The guard reads commands as this shell would.
+RUN_SHELL_ENV_VAR = "CLAUDE_CODE_SHELL"
+RUN_SHELL = "/bin/bash"
 
 # Claude denies, without asking, what its own rules do not allow. These let through the tools
 # the guard then checks call by call; the guard, not this list, is what restricts a run.
@@ -70,11 +86,22 @@ ALWAYS_DENIED: tuple[str, ...] = (
     "Bash(cdk:*)",
     "Bash(launchctl:*)",
     "Bash(systemctl:*)",
+    "Bash(security:*)",
 )
 
 
 class LaunchError(RuntimeError):
     """The run could not be started."""
+
+
+@dataclass(frozen=True, slots=True)
+class Sandbox:
+    """What the run's shell may touch beyond reading: by default it can write only in the
+    folder it starts in and reach no network."""
+
+    write: tuple[str, ...] = ()
+    read_only: tuple[str, ...] = ()
+    domains: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +118,7 @@ class LaunchSpec:
     is_resume: bool = False
     worktree: str = ""
     branch: str = ""
+    sandbox: Sandbox = field(default_factory=Sandbox)
 
 
 class Launcher(Protocol):
@@ -139,8 +167,32 @@ def spine_binary(*, search_path: str | None = None) -> str:
     raise LaunchError("cannot find the spine command the guard hook must call")
 
 
-def guard_settings(*, spine: str) -> str:
-    """Settings for the run: every tool call goes through the guard, which fails closed."""
+def _absolute(*, paths: Sequence[str]) -> list[str]:
+    return [str(Path(path).expanduser()) for path in paths]
+
+
+def sandbox_settings(*, sandbox: Sandbox) -> dict[str, object]:
+    """The shell runs sandboxed or not at all, and cannot read where logins are kept."""
+    filesystem: dict[str, object] = {
+        "denyRead": _absolute(paths=(*SECRET_DIRS, *SECRET_FILES)),
+    }
+    if sandbox.write:
+        filesystem["allowWrite"] = _absolute(paths=sandbox.write)
+    if sandbox.read_only:
+        filesystem["denyWrite"] = _absolute(paths=sandbox.read_only)
+    settings: dict[str, object] = {
+        "enabled": True,
+        "allowUnsandboxedCommands": False,
+        "failIfUnavailable": True,
+        "filesystem": filesystem,
+    }
+    if sandbox.domains:
+        settings["network"] = {"allowedDomains": list(sandbox.domains)}
+    return settings
+
+
+def guard_hooks(*, spine: str) -> dict[str, object]:
+    """Every tool call goes through the guard, which fails closed."""
     command = f"{shlex.quote(spine)} guard worker || exit 2"
     hook = {
         "type": "command",
@@ -149,10 +201,21 @@ def guard_settings(*, spine: str) -> str:
         # A guard that runs out of time must refuse, not wave the call through.
         "onFailure": HOOK_ON_FAILURE,
     }
-    return json.dumps({"hooks": {"PreToolUse": [{"matcher": HOOK_MATCH_ALL, "hooks": [hook]}]}})
+    return {"PreToolUse": [{"matcher": HOOK_MATCH_ALL, "hooks": [hook]}]}
 
 
-def build_command(*, spec: LaunchSpec, claude_binary: str, spine: str) -> list[str]:
+def run_settings(*, spine: str, sandbox: Sandbox, with_guard: bool = True) -> str:
+    """Settings for one run. `with_guard` is off only for the test that the sandbox holds
+    when the guard is not there."""
+    settings: dict[str, object] = {"sandbox": sandbox_settings(sandbox=sandbox)}
+    if with_guard:
+        settings["hooks"] = guard_hooks(spine=spine)
+    return json.dumps(settings)
+
+
+def build_command(
+    *, spec: LaunchSpec, claude_binary: str, spine: str, with_guard: bool = True
+) -> list[str]:
     """The `claude -p` command line. The prompt goes in on standard input."""
     allowed = [*READ_TOOLS, *spec.policy.mcp_read]
     denied = list(ALWAYS_DENIED)
@@ -175,7 +238,7 @@ def build_command(*, spec: LaunchSpec, claude_binary: str, spine: str) -> list[s
         "--max-budget-usd",
         f"{spec.limits.max_budget_usd:g}",
         "--settings",
-        guard_settings(spine=spine),
+        run_settings(spine=spine, sandbox=spec.sandbox, with_guard=with_guard),
         *session,
         "--allowedTools",
         *allowed,
@@ -195,6 +258,8 @@ def child_environment(
     environment[GUARD_LOG_ENV_VAR] = str(guard_log)
     environment[RUNNER_TASK_ENV_VAR] = task_id
     environment[KICK_DISABLED_ENV_VAR] = KICK_DISABLED_VALUE
+    if Path(RUN_SHELL).is_file():
+        environment[RUN_SHELL_ENV_VAR] = RUN_SHELL
     return environment
 
 

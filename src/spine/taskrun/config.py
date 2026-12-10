@@ -51,6 +51,9 @@ class RepoConfig:
     base: str = DEFAULT_BASE_REF
     bash_allow: tuple[str, ...] = ()
     setup: tuple[str, ...] = ()
+    # Beyond its worktree: folders its tests must write (a package cache) and hosts they need.
+    sandbox_write: tuple[str, ...] = ()
+    sandbox_domains: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +116,8 @@ def _repos(*, raw: object) -> tuple[RepoConfig, ...]:
                 base=base if isinstance(base, str) and base else DEFAULT_BASE_REF,
                 bash_allow=_strings(value=values.get("bash_allow")),
                 setup=_strings(value=values.get("setup")),
+                sandbox_write=_strings(value=values.get("sandbox_write")),
+                sandbox_domains=_strings(value=values.get("sandbox_domains")),
             )
         )
     return tuple(repos)

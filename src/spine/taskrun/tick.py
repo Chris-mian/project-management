@@ -6,6 +6,7 @@ minute and again whenever a task or message arrives.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import uuid
@@ -39,6 +40,7 @@ from .config import RunnerConfig
 from .constants import (
     AUTO_CARD_SOURCES,
     CODE_KIND,
+    DEFAULT_BASE_REF,
     FIELD_MACHINE,
     FIELD_PREPARED_BY,
     FIELD_REPO,
@@ -46,6 +48,7 @@ from .constants import (
     FIELD_SESSION,
     FIELD_STARTED,
     FIELD_STATE,
+    OUTCOME_DONE,
     PREPARED_BY_RUNNER,
     RESULTS_DIR_NAME,
     RUN_BACKGROUND,
@@ -54,9 +57,10 @@ from .constants import (
     SWEEP_SOURCE,
     TICK_LOCK_DIR_NAME,
 )
-from .launch import Launcher, LaunchError, LaunchSpec
+from .launch import Launcher, LaunchError, LaunchSpec, Sandbox
 from .prompts import CARD_SCHEMA, WORK_SCHEMA, card_prompt, resume_prompt, work_prompt
-from .results import read_output, settle_card, settle_failure, settle_work
+from .publish import Published, Publisher, PublishRequest
+from .results import RunOutput, read_output, settle_card, settle_failure, settle_work
 from .state import Run, RunStore
 from .worktree import WorktreeError, ensure_worktree
 
@@ -66,6 +70,7 @@ RUN_GONE_DETAIL = "the run is no longer on this machine (it may have restarted).
 OVERDUE_DETAIL = "it ran past its {minutes}-minute limit and was stopped."
 STEPS_BEFORE_GO = (TASK_STEP_SAVED, TASK_STEP_CARD_READY)
 STEPS_AFTER_GO = (TASK_STEP_WORKING, TASK_STEP_NEEDS_YOU, TASK_STEP_IN_REVIEW)
+PR_BODY_FILE_NAME = "pull-request-body.md"
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +198,7 @@ class Runner:
         now: datetime | None = None,
         projects_dir: Path | None = None,
         guard_check: Callable[[], str] | None = None,
+        publisher: Publisher | None = None,
     ) -> None:
         self.config = config
         self.store = store
@@ -204,6 +210,8 @@ class Runner:
         # Returns why no run may start, or empty. Asked once a pass, only when one would start.
         self.guard_check = guard_check
         self._guard_problem: str | None = None
+        # Pushes a finished run's branch and opens its draft pull request. None: nothing is.
+        self.publisher = publisher
 
     def tick(self) -> TickReport:
         report = TickReport()
@@ -241,8 +249,32 @@ class Runner:
                 self._settle(run=run, report=report)
             self.runs.remove(task_id=run.task_id)
 
+    def _publish(self, *, run: Run, output: RunOutput) -> RunOutput:
+        """Push what a code run committed, and put the outcome into what gets filed."""
+        task = self.store.get(task_id=run.task_id)
+        if self.publisher is None or task is None or not run.worktree or not run.branch:
+            return output
+        repo = self.config.repo(key=task.field(key=FIELD_REPO))
+        structured = output.structured
+        title = structured.get("pr_title") if isinstance(structured.get("pr_title"), str) else ""
+        body = structured.get("pr_body") if isinstance(structured.get("pr_body"), str) else ""
+        published = self.publisher(
+            PublishRequest(
+                worktree=Path(run.worktree),
+                branch=run.branch,
+                base=repo.base if repo is not None else DEFAULT_BASE_REF,
+                title=" ".join(title.split()) or task.title,
+                body=body,
+                body_path=Path(run.output_path).with_name(PR_BODY_FILE_NAME),
+                open_pr=output.is_ok and structured.get("outcome") == OUTCOME_DONE,
+            )
+        )
+        return _with_published(output=output, published=published)
+
     def _settle(self, *, run: Run, report: TickReport) -> None:
         output = read_output(run=run)
+        if run.phase == PHASE_WORK:
+            output = self._publish(run=run, output=output)
         settle = settle_card if run.phase == PHASE_CARD else settle_work
         try:
             task = settle(store=self.store, task_id=run.task_id, output=output)
@@ -358,6 +390,8 @@ class Runner:
                 allow_web_search=limits.allow_web_search,
             ),
             session_id=str(uuid.uuid4()),
+            # A card run writes nothing, not even where it starts.
+            sandbox=Sandbox(read_only=(str(cwd),)),
         )
 
     def _has_transcript(self, *, session_id: str) -> bool:
@@ -372,6 +406,7 @@ class Runner:
         repo_key = task.field(key=FIELD_REPO)
         repo = self.config.repo(key=repo_key)
         branch, base, worktree, bash_allow = "", "", "", ()
+        sandbox = Sandbox(write=(str(results),))
         if task.kind == CODE_KIND:
             if repo is None:
                 raise LaunchError(
@@ -381,9 +416,14 @@ class Runner:
             cwd, branch = ensure_worktree(repo=repo, task=task, prefix=self.config.branch_prefix)
             worktree, base, bash_allow = str(cwd), repo.base, repo.bash_allow
             roots: tuple[Path, ...] = (cwd, results)
+            sandbox = Sandbox(
+                write=(str(results), *repo.sandbox_write), domains=repo.sandbox_domains
+            )
         else:
-            cwd = repo.path if repo is not None and repo.path.is_dir() else self._default_cwd()
+            # It starts in its results folder: the sandbox lets a run write where it starts.
+            cwd = results
             roots = (results,)
+        reading_root = repo.path if repo is not None and repo.path.is_dir() else self._default_cwd()
         previous = task.field(key=FIELD_SESSION)
         is_resume = plan.is_resume and self._has_transcript(session_id=previous)
         prompt = (
@@ -397,6 +437,8 @@ class Runner:
                 branch=branch,
                 base=base,
                 test_commands=bash_allow,
+                reading_root=reading_root,
+                domains=sandbox.domains,
             )
         )
         limits = self.config.work
@@ -420,7 +462,21 @@ class Runner:
             is_resume=is_resume,
             worktree=worktree,
             branch=branch,
+            sandbox=sandbox,
         )
+
+
+def _with_published(*, output: RunOutput, published: Published) -> RunOutput:
+    """The run's output with the pull request's address and the push's outcome added."""
+    if not output.is_ok:
+        detail = f"{output.detail} {published.note}".strip()
+        return dataclasses.replace(output, detail=detail)
+    structured = dict(output.structured)
+    structured["pr_url"] = published.pr_url
+    if published.note:
+        said = structured.get("result") if isinstance(structured.get("result"), str) else ""
+        structured["result"] = f"{said}\n\n{published.note}".strip()
+    return dataclasses.replace(output, structured=structured)
 
 
 def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
