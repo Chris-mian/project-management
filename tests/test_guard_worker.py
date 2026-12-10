@@ -499,7 +499,6 @@ def test_ordinary_reads_still_pass(worktree: Path, command: str) -> None:
         "git commit -m title -m body",
         "git commit --message='move the box'",
         "git reset --soft HEAD~1",
-        "git reset src/app.py",
         "git checkout -- src/app.py",
         "git checkout -- .",
         "git restore src/app.py",
@@ -540,3 +539,176 @@ def test_a_pattern_that_expands_to_credentials_is_refused(
     card = _card_policy(cwd=worktree)
     for command in ("cat ~/.aw?/credentials", "cat ~/.net[r]c", "head -1 ~/.*rc"):
         assert not _bash(command=command, policy=card), command
+
+
+# --- second review ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fake_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    for folder in (".ssh", ".aws", ".config/gh", ".config/other/deep"):
+        (home / folder).mkdir(parents=True)
+    (home / ".ssh" / "config").write_text("secret", encoding="utf-8")
+    (home / ".aws" / "credentials").write_text("secret", encoding="utf-8")
+    (home / ".npmrc").write_text("secret", encoding="utf-8")
+    (home / ".config" / "gh" / "hosts.yml").write_text("secret", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+def test_upper_case_spellings_of_credentials_are_refused(worktree: Path, fake_home: Path) -> None:
+    card = _card_policy(cwd=worktree)
+    for command in (
+        f"cat {fake_home}/.NPMRC",
+        f"cat {fake_home}/.SSH/config",
+        f"cat {fake_home}/.Config/GH/hosts.yml",
+        f"grep -r aws {fake_home}/.AWS",
+        f"rg oauth {fake_home}/.CONFIG",
+        f"jq -R . {fake_home}/.NPMRC",
+        f"git blame --contents {fake_home}/.NPMRC -- a.txt",
+        "cat .ENV",
+    ):
+        assert not _bash(command=command, policy=card), command
+    for tool, tool_input in (
+        ("Read", {"file_path": f"{fake_home}/.SSH/config"}),
+        ("Read", {"file_path": f"{fake_home}/.NPMRC"}),
+        ("Grep", {"pattern": "x", "path": f"{fake_home}/.CONFIG/GH"}),
+        ("Grep", {"pattern": "x", "path": f"{fake_home}/.Config"}),
+        ("Glob", {"pattern": f"{fake_home}/.SSH/*"}),
+    ):
+        assert not decide(tool_name=tool, tool_input=tool_input, policy=card).allowed, tool_input
+
+
+def test_upper_case_spellings_of_closed_folders_are_refused(worktree: Path) -> None:
+    work = _work_policy(cwd=worktree)
+    for command in (
+        "echo x > .GIT/config",
+        "rm -rf .GIT",
+        "echo x > .GITHUB/workflows/evil.yml",
+        "cp evil.yml .GITHUB/WORKFLOWS/",
+        "echo x > .Claude/settings.json",
+    ):
+        assert not _bash(command=command, policy=work), command
+    for target in (".GITHUB/workflows/ci.yml", ".GIT", ".CLAUDE/settings.json", ".g‌it/config"):
+        refused = decide(
+            tool_name="Write", tool_input={"file_path": str(worktree / target)}, policy=work
+        )
+        assert not refused.allowed, target
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # zsh turns `=name` into that program's path
+        "cp payload =spine",
+        "echo x > =spine",
+        "cat =git",
+        # find reads its expression after `--`
+        "find -- . -delete",
+        "find -- . -maxdepth 0 -exec touch x ;",
+        # sort can be told to run a program
+        "sort --compress-program=sh -S 1K a.txt",
+        "sort --comp=sh -S 1K a.txt",
+    ],
+)
+@pytest.mark.parametrize("phase", [PHASE_CARD, PHASE_WORK])
+def test_second_review_stays_closed_in_both_phases(
+    worktree: Path, command: str, phase: str
+) -> None:
+    policy = _card_policy(cwd=worktree) if phase == PHASE_CARD else _work_policy(cwd=worktree)
+    assert not _bash(command=command, policy=policy)
+
+
+def test_any_content_read_of_a_folder_above_credentials_is_refused(
+    worktree: Path, fake_home: Path
+) -> None:
+    card = _card_policy(cwd=worktree)
+    for command in (
+        "grep -d recurse aws ~",
+        "grep --directories=recurse aws ~",
+        f"diff -rN {fake_home}/.config /var/empty",
+        "rtk grep oauth_token ~/.config",
+        "grep oauth_token ~/.config",
+        # the shell and Python expand these differently, so the folder they start in decides
+        "cat ~/.np[^x]rc",
+        "cat ~/.config/**/adc.json",
+        "cat ~/*/credentials",
+    ):
+        assert not _bash(command=command, policy=card), command
+    # Names only: listing a home folder shows no file's contents.
+    assert _bash(command="ls ~", policy=card)
+    assert _bash(command=f"find {fake_home} -name notes.txt", policy=card)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uv sync --python ./x.sh",
+        "uv sync --directory /tmp/other",
+        "uv sync --index-url http://example.invalid/simple",
+        "go vet -vettool=./x.sh ./...",
+        "go test -c -o /tmp/outside.bin ./...",
+        "cargo test --target-dir /tmp/outside",
+        "npm test --script-sh=/path/s.sh",
+        "make test --fil /path/evil.mk",
+        "make test --dir /tmp/other",
+        "node --test /tmp/anywhere/evil.js",
+        "uv run pytest ../../elsewhere/tests",
+        "uv run pytest --rootdir=/tmp/other",
+    ],
+)
+def test_test_commands_cannot_reach_outside_the_task(worktree: Path, command: str) -> None:
+    assert not _bash(command=command, policy=_work_policy(cwd=worktree))
+
+
+def test_git_writes_are_refused_in_the_results_folder(worktree: Path, tmp_path: Path) -> None:
+    results = tmp_path / "docs" / "tasks" / "results" / "T1"
+    results.mkdir(parents=True)
+    policy = RunPolicy(
+        task_id="T1", phase=PHASE_WORK, cwd=worktree, roots=(worktree, results), branch=BRANCH
+    )
+    for command in (
+        f"cd {results} && git reset HEAD~1",
+        f"cd {results} && git add -A && git commit -m results",
+    ):
+        assert not _bash(command=command, policy=policy), command
+    assert _bash(command=f"cd {results} && echo done > note.md", policy=policy)
+    no_branch = RunPolicy(task_id="T1", phase=PHASE_WORK, cwd=worktree, roots=(results,))
+    assert not _bash(command="git commit -m x", policy=no_branch)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git reset origin/other -- .github/workflows/ci.yml",
+        "git reset origin/other",
+        "git reset a.py b.py",
+        "git reset .github/workflows/ci.yml",
+    ],
+)
+def test_reset_stays_on_the_runs_own_history(worktree: Path, command: str) -> None:
+    assert not _bash(command=command, policy=_work_policy(cwd=worktree))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "mkdir -p build && cd build && touch out.txt",
+        "echo done >/dev/stderr",
+        "sed -n '/def main/p' src/app.py",
+        "sed -n '/start/,/end/p' src/app.py",
+        "git checkout HEAD -- src/app.py",
+        "git reset HEAD~1",
+        "git reset --soft HEAD^",
+        "git reset src",
+        "uv run pytest -p no:cacheprovider -q tests/test_box.py",
+        "uv run pytest -k 'box and not shelf' --maxfail=1",
+        "uv sync",
+        "go test -run TestBox -count=1 ./...",
+        "jq '.a == 1' src/data.json",
+        "test a == b",
+    ],
+)
+def test_ordinary_work_wrongly_refused_before_now_passes(worktree: Path, command: str) -> None:
+    assert _bash(command=command, policy=_work_policy(cwd=worktree))

@@ -60,7 +60,7 @@ AGENT_ISOLATION_KEY = "isolation"
 WEB_TOOLS = frozenset({"WebSearch"})
 
 PROTECTED_BRANCHES = frozenset({"main", "master", "develop", "production", "staging", "release"})
-HARMLESS_REDIRECT_TARGETS = frozenset({"/dev/null"})
+HARMLESS_REDIRECT_TARGETS = frozenset({"/dev/null", "/dev/stderr", "/dev/stdout"})
 # A redirect target the guard can check by reading it: no quotes, escapes or patterns.
 PLAIN_PATH_WORD = re.compile(r"^[A-Za-z0-9_./~+@%,:=-]+$")
 FD_DUPLICATE_WORD = re.compile(r"^(\d+|-)$")
@@ -68,6 +68,12 @@ GLOB_CHARS = "*?["
 GLOB_MATCH_LIMIT = 5000
 SHORT_FLAG_LENGTH = len("-x")
 HOME_PREFIX = "~/"
+# zsh turns a word that starts with `=` into the path of the program of that name.
+PROGRAM_PATH_PREFIX = "="
+PROGRAM_PATH_WORD = re.compile(r"^=[\w.+-]+$")
+# A shell pattern spelled `[^x]` means what Python spells `[!x]`.
+SHELL_NEGATED_SET = "[^"
+PYTHON_NEGATED_SET = "[!"
 HOME_WORD = "~"
 FLAGS_END = "--"
 # Wrappers that run the command after them unchanged.
@@ -157,7 +163,7 @@ SIMPLE_READ_COMMANDS = frozenset(
 # Flags that make an otherwise read-only command write a file or run a program.
 # Long flags are matched with their abbreviations (`--outp` is `--output`).
 REFUSED_LONG_FLAGS: dict[str, tuple[str, ...]] = {
-    "sort": ("--output",),
+    "sort": ("--output", "--compress-program"),
     "rg": ("--pre", "--pre-glob", "--hostname-bin"),
     "file": ("--compile",),
 }
@@ -167,12 +173,31 @@ REFUSED_FLAG_LETTERS: dict[str, str] = {"sort": "o", "tree": "o", "file": "C"}
 REFUSED_WORD_PREFIXES: dict[str, tuple[str, ...]] = {
     "find": ("-delete", "-exec", "-ok", "-fprint", "-fls"),
 }
-SED_PRINT_SCRIPT = re.compile(r"^\d+(,(\d+|\$))?p$")
-# Commands that read the contents of every file under a folder.
-RECURSIVE_READERS = frozenset({"rg"})
-GREP_COMMANDS = frozenset({"grep", "egrep", "fgrep"})
-GREP_RECURSIVE_LETTERS = "rR"
-GREP_RECURSIVE_LONG_FLAGS: tuple[str, ...] = ("--recursive", "--dereference-recursive")
+SED_ADDRESS = r"(\d+|\$|/[^/]*/)"
+SED_PRINT_SCRIPT = re.compile(rf"^{SED_ADDRESS}(,{SED_ADDRESS})?p$")
+# Commands that search the folder they are in when given no path.
+RECURSIVE_READERS = frozenset({"rg", "grep", "egrep", "fgrep"})
+# Commands that show names and sizes, never what a file holds.
+NAME_ONLY_COMMANDS = frozenset(
+    {
+        "ls",
+        "find",
+        "tree",
+        "du",
+        "df",
+        "stat",
+        "test",
+        "[",
+        "file",
+        "which",
+        "realpath",
+        "basename",
+        "dirname",
+        "echo",
+        "printf",
+        "pwd",
+    }
+)
 
 GIT_READ_SUBCOMMANDS = frozenset(
     {
@@ -208,6 +233,7 @@ GIT_GREP_PAGER_LETTER = "O"
 GIT_FETCH_FLAGS = frozenset({"-q", "--quiet", "--tags", "--no-tags"})
 GIT_NAME = re.compile(r"^[A-Za-z0-9._/-]+$")
 GIT_NAME_SLOT = "<name>"
+GIT_HEAD = "HEAD"
 # Subcommands that read only in some forms.
 GIT_BRANCH_LIST_FLAGS = frozenset(
     {"-a", "-r", "-v", "-vv", "--all", "--remotes", "--list", "-l", "--show-current"}
@@ -230,15 +256,16 @@ GIT_COMMIT_FLAGS = frozenset(
 )
 GIT_COMMIT_VALUE_FLAGS = frozenset({"-m", "--message", "-am", "-F", "--file"})
 GIT_RESET_FLAGS = frozenset({"--soft", "--mixed", "-q", "--quiet"})
+# A reset may only step back along its own branch; another ref would bring in its files.
+GIT_OWN_HISTORY_REF = re.compile(r"^HEAD([~^]\d*)*$")
 GIT_RESTORE_FLAGS = frozenset({"--staged", "-S", "--worktree", "-W", "-q", "--quiet"})
 GIT_RESTORE_VALUE_FLAGS = frozenset({"--source", "-s"})
 GIT_MV_FLAGS = frozenset({"-k", "-f", "-n", "-v"})
 GIT_RM_FLAGS = frozenset({"-r", "-f", "-q", "--cached", "-n", "--dry-run"})
-GIT_CHECKOUT_FLAGS = frozenset({"-q", "-f", "--ours", "--theirs"})
+GIT_CHECKOUT_FLAGS = frozenset({"-q", "-f", "--ours", "--theirs", GIT_HEAD})
 GIT_MERGE_FLAGS = frozenset({"--abort", "--continue", "--no-edit", "--no-ff", "--ff-only"})
 GIT_PUSH_FLAGS = frozenset({"-u", "--set-upstream", "-q", "--quiet", "-v", "--progress"})
 GIT_REMOTE = "origin"
-GIT_HEAD = "HEAD"
 
 GH_READ_FORMS: frozenset[tuple[str, str]] = frozenset(
     {
@@ -316,7 +343,20 @@ DEFAULT_WORK_PREFIXES: tuple[tuple[str, ...], ...] = (
 # After an allowed test command, flags that run a program or a file named on the command
 # line instead of the repository's own tests.
 REFUSED_AFTER_PREFIX: dict[str, tuple[str, ...]] = {
-    "go": ("-exec", "-toolexec"),
+    "go": ("-exec", "-toolexec", "-vettool", "-o", "-overlay", "-modfile"),
+    "uv sync": (
+        "--python",
+        "-p",
+        "--directory",
+        "--project",
+        "--index-url",
+        "--extra-index-url",
+        "--index",
+        "--default-index",
+        "--find-links",
+        "-f",
+        "--config-file",
+    ),
     "npm": ("--script-shell", "--prefix", "-C"),
     "pnpm": ("--script-shell", "--prefix", "--dir", "-C"),
     "make": ("--eval", "-f", "--file", "--makefile", "-C", "--directory"),
@@ -331,7 +371,7 @@ REFUSED_AFTER_PREFIX: dict[str, tuple[str, ...]] = {
         "--loader",
         "--experimental-loader",
     ),
-    "cargo": ("--config", "--manifest-path"),
+    "cargo": ("--config", "--manifest-path", "--target-dir"),
     "just": (
         "--justfile",
         "-f",
@@ -352,6 +392,10 @@ REFUSED_AFTER_PREFIX: dict[str, tuple[str, ...]] = {
 }
 # These read `NAME=value` words as settings that can name a program to run.
 ASSIGNMENT_REFUSED_COMMANDS = frozenset({"make"})
+# A word shaped like this may point outside the task's folders, so it is resolved.
+FAR_PATH_STARTS: tuple[str, ...] = ("/", "~")
+PARENT_DIR = ".."
+URL_MARK = "://"
 
 ASK_HINT = (
     "If the task needs it, record that with "
@@ -451,6 +495,16 @@ def _resolved(*, raw: str, cwd: Path) -> Path:
     return path.resolve()
 
 
+def _folded(*, path: Path) -> Path:
+    """The path as the file system compares it: without regard to upper and lower case."""
+    return Path(str(path).casefold())
+
+
+def _plain_name(*, part: str) -> str:
+    """A folder name as the file system may match it: case and odd characters set aside."""
+    return "".join(char for char in part if char.isascii() and char.isprintable()).casefold()
+
+
 def is_secret_path(*, raw: str, cwd: Path) -> bool:
     """Whether a path names credentials. Best effort: by folder, by file, by name."""
     try:
@@ -458,16 +512,17 @@ def is_secret_path(*, raw: str, cwd: Path) -> bool:
     except (OSError, RuntimeError, ValueError):
         # Too long or malformed to be a path at all (a commit message, say).
         return False
+    folded = _folded(path=path)
     for folder in SECRET_DIRS:
-        base = Path(folder).expanduser().resolve()
-        if path == base or base in path.parents:
+        base = _folded(path=Path(folder).expanduser().resolve())
+        if folded == base or base in folded.parents:
             return True
-    if any(path == Path(name).expanduser().resolve() for name in SECRET_FILES):
+    if any(folded == _folded(path=Path(name).expanduser().resolve()) for name in SECRET_FILES):
         return True
-    name = path.name
-    if any(fnmatch.fnmatch(name, pattern) for pattern in SECRET_NAME_EXCEPTIONS):
+    name = folded.name
+    if any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_NAME_EXCEPTIONS):
         return False
-    return any(fnmatch.fnmatch(name, pattern) for pattern in SECRET_NAME_PATTERNS)
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_NAME_PATTERNS)
 
 
 def is_writable_path(*, raw: str, cwd: Path, policy: RunPolicy) -> bool:
@@ -484,7 +539,7 @@ def is_writable_path(*, raw: str, cwd: Path, policy: RunPolicy) -> bool:
             relative = path.relative_to(base)
         except (OSError, RuntimeError, ValueError):
             continue
-        parts = relative.parts
+        parts = tuple(_plain_name(part=part) for part in relative.parts)
         if not parts:
             return False
         if GIT_DIR_NAME in parts:
@@ -533,7 +588,7 @@ def _read_redirect_target(*, command: str, start: int) -> tuple[str, int]:
         if FD_DUPLICATE_WORD.match(word):
             return "", index
         raise ShellRefusal("`>&` with a file (write `> file 2>&1`)")
-    if not PLAIN_PATH_WORD.match(word):
+    if not PLAIN_PATH_WORD.match(word) or word.startswith(PROGRAM_PATH_PREFIX):
         raise ShellRefusal("a redirect whose target is not a plain path")
     return word, index
 
@@ -650,11 +705,12 @@ def _refused_flag(
     word_prefixes: Sequence[str] = (),
 ) -> str | None:
     """The first token that is a refused flag in any spelling the command accepts."""
+    for token in tokens:
+        if any(token.startswith(prefix) for prefix in word_prefixes):
+            return token
     for token in _before_flags_end(tokens=tokens):
         if not token.startswith("-") or token == "-":
             continue
-        if any(token.startswith(prefix) for prefix in word_prefixes):
-            return token
         if token.startswith("--"):
             if any(_is_long_flag(token=token, flag=flag) for flag in long_flags):
                 return token
@@ -734,6 +790,9 @@ class _Context:
     def is_work(self) -> bool:
         return self.policy.phase == PHASE_WORK
 
+    # Folders `mkdir` made earlier on the line, which a later `cd` may enter.
+    made: list[Path] = field(default_factory=list)
+
     @property
     def is_in_roots(self) -> bool:
         """Whether the line is now inside one of the task's own folders."""
@@ -742,6 +801,18 @@ class _Context:
             if self.cwd == base or base in self.cwd.parents:
                 return True
         return False
+
+    @property
+    def is_in_worktree(self) -> bool:
+        """Whether the line is inside the worktree of the task's own branch.
+
+        The results folder is one of the task's folders too, but it sits in another
+        repository, where a commit or reset would act on work that is not the task's.
+        """
+        if not self.policy.branch:
+            return False
+        base = self.policy.cwd.expanduser().resolve()
+        return self.cwd == base or base in self.cwd.parents
 
 
 def _has_glob(*, text: str) -> bool:
@@ -784,12 +855,22 @@ def _expanded(*, word: str, cwd: Path) -> list[str]:
     """The word, plus every existing path the shell would expand it to when it is a pattern."""
     if not _has_glob(text=word):
         return [word]
-    pattern = Path(word).expanduser()
+    pattern = Path(word.replace(SHELL_NEGATED_SET, PYTHON_NEGATED_SET)).expanduser()
+    full = str(pattern if pattern.is_absolute() else cwd / pattern)
     try:
-        matches = glob.iglob(str(pattern if pattern.is_absolute() else cwd / pattern))
-        return [word, *(match for _, match in zip(range(GLOB_MATCH_LIMIT), matches, strict=False))]
-    except (OSError, ValueError, re.error):
-        return [word]
+        matches = glob.iglob(full, include_hidden=True)
+        found = [match for _, match in zip(range(GLOB_MATCH_LIMIT + 1), matches, strict=False)]
+    except (OSError, ValueError, re.error) as problem:
+        raise ValueError(f"cannot expand {word}") from problem
+    if len(found) > GLOB_MATCH_LIMIT:
+        raise ValueError(f"{word} matches too many paths to check")
+    return [word, *found]
+
+
+def _pattern_folder(*, word: str) -> str:
+    """The folder a pattern starts from: the path before its first pattern character."""
+    cut = min(word.index(char) for char in GLOB_CHARS if char in word)
+    return os.path.dirname(word[:cut]) or "."
 
 
 def _holds_secrets(*, raw: str, cwd: Path) -> bool:
@@ -798,8 +879,9 @@ def _holds_secrets(*, raw: str, cwd: Path) -> bool:
         folder = _resolved(raw=raw, cwd=cwd)
     except (OSError, RuntimeError, ValueError):
         return False
+    folder = _folded(path=folder)
     for name in (*SECRET_DIRS, *SECRET_FILES):
-        secret = Path(name).expanduser().resolve()
+        secret = _folded(path=Path(name).expanduser().resolve())
         if folder == secret or folder in secret.parents:
             return True
     return False
@@ -810,20 +892,30 @@ def _token_problem(*, token: str, context: _Context) -> str | None:
     for word in _path_words(token=token):
         if word.startswith(HOME_WORD) and word != HOME_WORD and not word.startswith(HOME_PREFIX):
             return f"use {word}: write the path out in full"
+        if PROGRAM_PATH_WORD.match(token):
+            return f"use {token}: the shell reads a leading `=` as a program's path"
+        if _has_glob(text=word) and _holds_secrets(raw=_pattern_folder(word=word), cwd=context.cwd):
+            return f"use the pattern {word}: credentials are kept under that folder"
         for path in _expanded(word=word, cwd=context.cwd):
             if is_secret_path(raw=path, cwd=context.cwd):
                 return f"touch {word}: it holds credentials"
     return None
 
 
-def _recursive_read_problem(*, tokens: list[str], context: _Context) -> str | None:
-    """None unless a search of whole folders would run through a credentials folder."""
+def _folder_read_problem(*, tokens: list[str], context: _Context) -> str | None:
+    """None unless a command that shows file contents is pointed at a folder above credentials.
+
+    Any folder counts, with or without a recursive flag: some commands, and the wrappers a
+    user's own hooks put in front of them, search subfolders without being asked.
+    """
     searched = [
         path
         for token in _positionals(tokens=tokens[1:])
         for path in _expanded(word=token, cwd=context.cwd)
-        if _lexical(raw=path, cwd=context.cwd).exists()
-    ] or ["."]
+        if _lexical(raw=path, cwd=context.cwd).is_dir()
+    ]
+    if not searched and tokens[0] in RECURSIVE_READERS:
+        searched = ["."]
     for path in searched:
         if _holds_secrets(raw=path, cwd=context.cwd):
             return f"search all of {path}: credentials are kept under it; name a narrower folder"
@@ -899,6 +991,21 @@ def _check_git_plain_write(*, sub: str, arguments: list[str], context: _Context)
         return f"run git {sub} with those flags"
     if checks_paths:
         return _git_paths_problem(paths=parsed[1], context=context)
+    if sub == "reset":
+        return _git_reset_problem(operands=parsed[1], context=context)
+    return None
+
+
+def _git_reset_problem(*, operands: list[str], context: _Context) -> str | None:
+    """A reset takes one thing: a step back on its own branch, or one path it may edit."""
+    if len(operands) > 1:
+        return "reset more than one path or commit at a time"
+    for operand in operands:
+        if GIT_OWN_HISTORY_REF.match(operand):
+            continue
+        if not _lexical(raw=operand, cwd=context.cwd).exists():
+            return f"reset to {operand} (only HEAD~N, or a file that exists here)"
+        return _write_problem(raw=operand, context=context)
     return None
 
 
@@ -922,7 +1029,7 @@ def _check_git_merge(*, arguments: list[str]) -> str | None:
 def _check_git_write(*, sub: str, arguments: list[str], context: _Context) -> str | None:
     if not context.is_work:
         return f"run git {sub} (this run only reads)"
-    if not context.is_in_roots:
+    if not context.is_in_worktree:
         return f"run git {sub} outside this task's own worktree"
     if sub == "push":
         return _check_git_push(arguments=arguments, context=context)
@@ -1006,7 +1113,7 @@ def _check_gh_api(*, arguments: list[str]) -> str | None:
 
 def _check_gh_pr_write(*, verb: str, rest: list[str], context: _Context) -> str | None:
     """`gh pr create` as a draft and `gh pr edit` of title and body, for its own branch."""
-    if not context.is_in_roots:
+    if not context.is_in_worktree:
         return f"run gh pr {verb} outside this task's own worktree"
     if verb == "edit":
         parsed = _parse_flags(tokens=rest, flags=frozenset(), value_flags=GH_PR_EDIT_FLAGS)
@@ -1111,6 +1218,8 @@ def _check_file_write(*, tokens: list[str], context: _Context) -> str | None:
             return problem
     if any(_may_be_link(raw=source, cwd=context.cwd) for source in sources):
         context.fresh.append(_lexical(raw=targets[-1], cwd=context.cwd))
+    if name == "mkdir":
+        context.made.extend(_lexical(raw=target, cwd=context.cwd) for target in targets)
     return None
 
 
@@ -1124,16 +1233,49 @@ def _check_work_command(*, tokens: list[str], context: _Context) -> str | None:
     prefixes = (*DEFAULT_WORK_PREFIXES, *context.policy.bash_allow)
     if not context.is_work or not _matches_prefix(tokens=tokens, prefixes=prefixes):
         return f"run `{shown}`: it is not on the list for this run"
+    if not context.is_in_roots:
+        return f"run `{shown}` outside this task's own folders"
     name = tokens[0]
+    refused_flags = (
+        *REFUSED_AFTER_PREFIX.get(name, ()),
+        *REFUSED_AFTER_PREFIX.get(" ".join(tokens[:2]), ()),
+    )
     for token in tokens[1:]:
-        flag = token.partition("=")[0]
-        for refused in REFUSED_AFTER_PREFIX.get(name, ()):
-            is_short = len(refused) == SHORT_FLAG_LENGTH
-            if flag == refused or (is_short and token.startswith(refused)):
-                return f"run `{shown}` with {token}"
-        if name in ASSIGNMENT_REFUSED_COMMANDS and "=" in token:
+        if _is_refused_after_prefix(
+            name=name, token=token, refused_flags=refused_flags
+        ) or _reaches_outside(token=token, context=context):
             return f"run `{shown}` with {token}"
     return None
+
+
+def _is_refused_after_prefix(*, name: str, token: str, refused_flags: Sequence[str]) -> bool:
+    """Whether the token makes an allowed test command run or fetch something else."""
+    flag = token.partition("=")[0]
+    for refused in refused_flags:
+        is_short = len(refused) == SHORT_FLAG_LENGTH
+        if flag == refused or (is_short and token.startswith(refused)):
+            return True
+        if _is_long_flag(token=token, flag=refused):
+            return True
+    return name in ASSIGNMENT_REFUSED_COMMANDS and "=" in token
+
+
+def _reaches_outside(*, token: str, context: _Context) -> bool:
+    """Whether the token names a web address or a path outside the task's folders."""
+    for word in _path_words(token=token) or [token]:
+        if URL_MARK in word:
+            return True
+        is_far = word.startswith(FAR_PATH_STARTS) or PARENT_DIR in Path(word).parts
+        if not is_far:
+            continue
+        landing = _resolved(raw=word, cwd=context.cwd)
+        is_inside = any(
+            landing == root.expanduser().resolve() or root.expanduser().resolve() in landing.parents
+            for root in context.policy.roots
+        )
+        if not is_inside:
+            return True
+    return False
 
 
 def _check_redirects(*, command: SimpleCommand, context: _Context) -> str | None:
@@ -1158,26 +1300,10 @@ def _check_cd(*, tokens: list[str], context: _Context) -> str | None:
     if _has_glob(text=target):
         return f"cd to {target}: name the folder, a pattern is not checked"
     landing = _resolved(raw=target, cwd=context.cwd)
-    if not landing.is_dir():
+    if not landing.is_dir() and _lexical(raw=target, cwd=context.cwd) not in context.made:
         return f"cd to {target}: it is not a folder that exists yet"
     context.cwd = landing
     return None
-
-
-def _is_recursive_read(*, tokens: list[str]) -> bool:
-    name, arguments = tokens[0], tokens[1:]
-    if name in RECURSIVE_READERS:
-        return True
-    if name not in GREP_COMMANDS:
-        return False
-    return (
-        _refused_flag(
-            tokens=arguments,
-            long_flags=GREP_RECURSIVE_LONG_FLAGS,
-            letters=GREP_RECURSIVE_LETTERS,
-        )
-        is not None
-    )
 
 
 def _check_plain_read(*, tokens: list[str], context: _Context) -> str | None:
@@ -1194,8 +1320,8 @@ def _check_plain_read(*, tokens: list[str], context: _Context) -> str | None:
         named = [word for word in _positionals(tokens=tokens[1:]) if not word.isdigit()]
         if len(named) > 1:
             return "run uniq with an output file"
-    if _is_recursive_read(tokens=tokens):
-        return _recursive_read_problem(tokens=tokens, context=context)
+    if name not in NAME_ONLY_COMMANDS:
+        return _folder_read_problem(tokens=tokens, context=context)
     return None
 
 
@@ -1270,8 +1396,8 @@ def _read_tool_problem(*, tool_name: str, tool_input: dict[str, object], cwd: Pa
     )
     pattern = _text(tool_input=tool_input, key="pattern") if tool_name == GLOB_TOOL else ""
     # A pattern may carry its own folder: `/somewhere/*` searches there, not in `path`.
-    literal = pattern[: min((pattern.index(c) for c in GLOB_CHARS if c in pattern), default=0)]
-    for raw in (target, os.path.dirname(literal)):
+    folder = _pattern_folder(word=pattern) if _has_glob(text=pattern) else ""
+    for raw in (target, folder):
         if raw and is_secret_path(raw=raw, cwd=cwd):
             return f"read {raw}: it holds credentials"
     if tool_name == GREP_TOOL and _holds_secrets(raw=target or ".", cwd=cwd):
