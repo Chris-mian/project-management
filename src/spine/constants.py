@@ -536,14 +536,6 @@ TASK_GATE_EXEMPT_AGENT_TYPES = frozenset(
         "impl-pressure-tester",
     }
 )
-# Substrings of an absolute path that exempt it; the tasks dir itself is exempt too
-# (paths.tasks_dir()), and so is anything matching TASK_GATE_EXEMPT_PATH_GLOBS.
-TASK_GATE_EXEMPT_PATH_FRAGMENTS: tuple[str, ...] = (
-    "/scratchpad/",
-    "/tmp/",
-    "/var/folders/",
-    "/.claude/plans/",
-)
 TASK_GATE_EXEMPT_PATH_GLOBS: tuple[str, ...] = ("*/.claude/projects/*/memory/*",)
 
 # Prompt hook.
