@@ -28,7 +28,7 @@ PR_STATE_MERGED = "MERGED"
 PR_STATE_CLOSED = "CLOSED"
 URL_PREFIXES = ("https://", "http://")
 GIT_DIR_NAME = ".git"
-# A Linear branch name such as `chris/cop-212-title` carries the key in lower case at the start
+# A Linear branch name such as `chris/abc-212-title` carries the key in lower case at the start
 # of a path segment. Anywhere else a lower-case `word-123` is too often not a ticket.
 LOWER_CASE_BRANCH_TICKET_PATTERN = re.compile(r"(?:^|/)([a-z]{2,6})-(\d+)(?=$|[-/_.])")
 PR_NUMBER_PATTERN = re.compile(r"(?:/pull/|#|^)(\d+)/?\s*$")
@@ -144,7 +144,7 @@ def _first_ticket(*, pattern: str | re.Pattern[str], text: str) -> str:
 
 
 def ticket_from_title(*, title: str) -> str:
-    """The first ticket key such as `COP-212` in a pull request title, or ""."""
+    """The first ticket key such as `ABC-212` in a pull request title, or ""."""
     return _first_ticket(pattern=TICKET_KEY_PATTERN, text=title)
 
 

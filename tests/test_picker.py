@@ -749,7 +749,7 @@ def test_a_document_covering_the_named_symbol_outranks_one_that_only_shares_a_he
         kind=DocKind.AREA_DESIGN,
         read_when=ReadWhen.LOOKED_UP,
         title="Debugging a decision",
-        body="# Debugging\n\nVIEW_BY_LINK on a trashed clip resolves through allow().\n",
+        body="# Debugging\n\nREAD_BY_LINK on a archived item resolves through allow().\n",
         project_slug="access",
     )
     shares_a_word = Doc(
@@ -757,13 +757,13 @@ def test_a_document_covering_the_named_symbol_outranks_one_that_only_shares_a_he
         path=Path("onboarding.md"),
         kind=DocKind.AREA_DESIGN,
         read_when=ReadWhen.LOOKED_UP,
-        title="Clip onboarding checklist",
-        body="# Clip onboarding\n\nRegister the entity and write the migration.\n",
+        title="Item onboarding checklist",
+        body="# Item onboarding\n\nRegister the entity and write the migration.\n",
         project_slug="access",
     )
     ranked = rank_docs(
         docs=[shares_a_word, covers_it],
-        task_context="how does allow() decide VIEW_BY_LINK for a trashed clip?",
+        task_context="how does allow() decide READ_BY_LINK for a archived item?",
     )
     assert ranked[0].doc_id == "access:debugging"
 
@@ -788,7 +788,7 @@ def test_a_task_pick_prefers_the_better_match_over_the_earlier_group() -> None:
         kind=DocKind.AREA_DESIGN,
         read_when=ReadWhen.LOOKED_UP,
         title="Debugging a decision",
-        body="# Debugging\n\nVIEW_BY_LINK on a trashed clip resolves through allow().\n",
+        body="# Debugging\n\nREAD_BY_LINK on a archived item resolves through allow().\n",
         project_slug="access",
     )
     picker = BudgetedPicker(
@@ -797,7 +797,7 @@ def test_a_task_pick_prefers_the_better_match_over_the_earlier_group() -> None:
     )
     selection = picker.pick(
         project=Project(slug="access", name="Access", docs_dir=Path("/tmp/access")),
-        task_context="how does allow() decide VIEW_BY_LINK for a trashed clip?",
+        task_context="how does allow() decide READ_BY_LINK for a archived item?",
         line_budget=looked_up_and_relevant.line_count,
     )
     assert [doc.doc_id for doc in selection.chosen] == ["access:debugging"]

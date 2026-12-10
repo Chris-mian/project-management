@@ -122,7 +122,7 @@ def get_significant_terms_from_text(*, text: str) -> frozenset[str]:
     """The words in a title specific enough to name a project.
 
     A conventional-commit type appears in nearly every title, so leaving `refactor`
-    in makes every refactor read as work on the Access Engine Refactor.
+    in makes every refactor read as work on the Access Audit Rework.
     """
     words = re.findall(r"[a-z0-9]+", text.lower())
     return frozenset(

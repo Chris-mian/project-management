@@ -57,23 +57,23 @@ def test_an_edit_with_no_declared_paths_passes_quietly() -> None:
 
 
 def test_an_edit_inside_a_declared_path_passes_quietly() -> None:
-    verdict = check_edit(session=_session(paths=("studio_api/access",)), path="studio_api/access/r.py")
+    verdict = check_edit(session=_session(paths=("backend_api/access",)), path="backend_api/access/r.py")
     assert verdict.has_message is False
 
 
 def test_an_edit_exactly_at_a_declared_path_passes() -> None:
-    verdict = check_edit(session=_session(paths=("studio_api/access.py",)), path="studio_api/access.py")
+    verdict = check_edit(session=_session(paths=("backend_api/access.py",)), path="backend_api/access.py")
     assert verdict.has_message is False
 
 
 def test_an_edit_outside_the_declared_paths_is_flagged() -> None:
-    verdict = check_edit(session=_session(paths=("studio_api/access",)), path="frontend/App.tsx")
+    verdict = check_edit(session=_session(paths=("backend_api/access",)), path="frontend/App.tsx")
     assert verdict.is_allowed is True
     assert "outside" in verdict.message
 
 
 def test_a_sibling_prefix_does_not_count_as_inside() -> None:
-    verdict = check_edit(session=_session(paths=("studio_api/access",)), path="studio_api/accessories/x.py")
+    verdict = check_edit(session=_session(paths=("backend_api/access",)), path="backend_api/accessories/x.py")
     assert "outside" in verdict.message
 
 

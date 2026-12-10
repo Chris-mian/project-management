@@ -83,7 +83,7 @@ def test_a_doc_with_an_inferred_kind_is_never_sent() -> None:
 
 
 def test_an_unknown_doc_is_sent() -> None:
-    assert needs_classification(doc=_doc(stem="permissions-v2-design")) is True
+    assert needs_classification(doc=_doc(stem="sharing-v2-design")) is True
 
 
 def test_log_entries_are_never_sent() -> None:
@@ -92,7 +92,7 @@ def test_log_entries_are_never_sent() -> None:
 
 
 def test_classification_is_applied_to_the_corpus() -> None:
-    unknown = _doc(stem="permissions-v2-design")
+    unknown = _doc(stem="sharing-v2-design")
     classifier = _RecordingClassifier(batches=[])
     result = classify_corpus(
         docs=(unknown,), classifier=classifier, cache=ClassificationCache()
@@ -111,7 +111,7 @@ def test_already_known_docs_pass_through_untouched() -> None:
 
 
 def test_the_second_run_makes_no_model_calls() -> None:
-    docs = (_doc(stem="permissions-v2-design"),)
+    docs = (_doc(stem="sharing-v2-design"),)
     cache = ClassificationCache()
     first = _RecordingClassifier(batches=[])
     classify_corpus(docs=docs, classifier=first, cache=cache)
@@ -123,9 +123,9 @@ def test_the_second_run_makes_no_model_calls() -> None:
 
 def test_editing_a_doc_invalidates_only_that_doc() -> None:
     cache = ClassificationCache()
-    original = _doc(stem="permissions-v2-design", body="# One\n\nOriginal.")
+    original = _doc(stem="sharing-v2-design", body="# One\n\nOriginal.")
     classify_corpus(docs=(original,), classifier=_RecordingClassifier(batches=[]), cache=cache)
-    edited = _doc(stem="permissions-v2-design", body="# One\n\nEdited.")
+    edited = _doc(stem="sharing-v2-design", body="# One\n\nEdited.")
     second = _RecordingClassifier(batches=[])
     classify_corpus(docs=(edited,), classifier=second, cache=cache)
     assert len(second.batches) == 1
@@ -145,7 +145,7 @@ def test_a_verdict_for_an_unknown_doc_id_is_ignored() -> None:
                 payload=json.dumps({"results": [_verdict(stem="not-in-this-batch")]})
             )
 
-    unknown = _doc(stem="permissions-v2-design")
+    unknown = _doc(stem="sharing-v2-design")
     result = classify_corpus(
         docs=(unknown,), classifier=StrayClassifier(), cache=ClassificationCache()
     )

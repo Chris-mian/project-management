@@ -78,7 +78,7 @@ def todo_db() -> Path:
     store.add(title="Undated chore", due=None)
     finished = store.add(title="Already finished", due=None)
     dropped = store.add(title="Never mind", due=None)
-    store.add(title="Shadow report", due="2026-12-20", project_slug="perms", priority="P1")
+    store.add(title="Shadow report", due="2026-12-20", project_slug="sharing", priority="P1")
     store.complete(todo_id=finished.todo_id)
     store.drop(todo_id=dropped.todo_id)
     return todos_db_path()

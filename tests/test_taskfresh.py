@@ -117,7 +117,7 @@ def fresh(
 
 
 def test_fills_empty_fields_from_registry_and_github(store: TaskStore, tmp_path: Path) -> None:
-    worktree = make_worktree(tmp_path=tmp_path, name="glockenspiel-chris-feat-remix")
+    worktree = make_worktree(tmp_path=tmp_path, name="widgets-chris-feat-remix")
     task = store.add(title="Remix default", request="r", source="later")
     store.update(task_id=task.task_id, worktree=str(worktree), step="working")
     write_registry(
@@ -125,7 +125,7 @@ def test_fills_empty_fields_from_registry_and_github(store: TaskStore, tmp_path:
         rows={str(worktree): {"branch": "chris/feat/remix", "pr": 41, "note": "n"}},
     )
     gh = FakeGh(
-        by_branch={"chris/feat/remix": [pull_request(number=41, state="OPEN", title="COP-212 x")]}
+        by_branch={"chris/feat/remix": [pull_request(number=41, state="OPEN", title="ABC-212 x")]}
     )
 
     report, logged = fresh(store=store, tmp_path=tmp_path, gh=gh)
@@ -133,7 +133,7 @@ def test_fills_empty_fields_from_registry_and_github(store: TaskStore, tmp_path:
     updated = stored(store=store, task_id=task.task_id)
     assert updated.branch == "chris/feat/remix"
     assert updated.pr == f"{REPO_URL}41"
-    assert updated.ticket == "COP-212"
+    assert updated.ticket == "ABC-212"
     assert updated.step == "in_review"
     assert "taskfresh: filled branch from worktree registry" in updated.section(name="Log")
     assert gh.calls == [
@@ -173,24 +173,24 @@ def test_never_overwrites_and_records_the_disagreement(store: TaskStore, tmp_pat
         task_id=task.task_id,
         worktree=str(worktree),
         branch="chris/feat/y-old",
-        ticket="EA-9",
+        ticket="XY-9",
         step="working",
     )
     write_registry(tmp_path=tmp_path, rows={str(worktree): {"branch": "chris/feat/y", "pr": 3}})
     gh = FakeGh(
-        by_branch={"chris/feat/y-old": [pull_request(number=3, state="OPEN", title="COP-1 y")]}
+        by_branch={"chris/feat/y-old": [pull_request(number=3, state="OPEN", title="ABC-1 y")]}
     )
 
     report, _ = fresh(store=store, tmp_path=tmp_path, gh=gh)
 
     updated = stored(store=store, task_id=task.task_id)
     assert updated.branch == "chris/feat/y-old"
-    assert updated.ticket == "EA-9"
+    assert updated.ticket == "XY-9"
     rendered = [mismatch.render() for mismatch in report.mismatches]
     assert f"{task.task_id} branch: task has `chris/feat/y-old`, worktree registry has " + (
         "`chris/feat/y`"
     ) in rendered
-    assert f"{task.task_id} ticket: task has `EA-9`, pull request title has `COP-1`" in rendered
+    assert f"{task.task_id} ticket: task has `XY-9`, pull request title has `ABC-1`" in rendered
     audit = (store.tasks_dir / "_audit.md").read_text(encoding="utf-8")
     assert "## Mismatches with GitHub or the worktree registry (2)" in audit
     assert "task has `chris/feat/y-old`" in audit
@@ -252,11 +252,11 @@ def test_dry_run_writes_nothing(store: TaskStore, tmp_path: Path) -> None:
 def test_removed_worktree_asks_gh_from_the_checkout_it_came_from(
     store: TaskStore, tmp_path: Path
 ) -> None:
-    for name in ("glock", "glockenspiel"):
+    for name in ("wid", "widgets"):
         (make_worktree(tmp_path=tmp_path, name=name) / ".git").mkdir()
-    checkout = make_worktree(tmp_path=tmp_path, name="glockenspiel-chris")
+    checkout = make_worktree(tmp_path=tmp_path, name="widgets-chris")
     (checkout / ".git").mkdir()
-    gone = tmp_path / "dev" / "glockenspiel-chris-feat-gone"
+    gone = tmp_path / "dev" / "widgets-chris-feat-gone"
     task = store.add(title="Gone", request="r", source="later")
     store.update(task_id=task.task_id, worktree=str(gone), branch="chris/feat/gone")
     gh = FakeGh(by_branch={"chris/feat/gone": [pull_request(number=9, state="MERGED")]})
@@ -282,12 +282,12 @@ def test_closed_tasks_are_left_alone(store: TaskStore, tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("branch", "expected"),
     [
-        ("chris/feat/cop-212-remix", "COP-212"),
-        ("chris/feat/COP-212-remix", "COP-212"),
+        ("chris/feat/abc-212-remix", "ABC-212"),
+        ("chris/feat/ABC-212-remix", "ABC-212"),
         ("chris/fix/radio-and-persona-500s", ""),
         ("chris/feat/access-follow-graph", ""),
         ("chris/fix/utf-8-decoding", ""),
-        ("chris/fix/UTF-8-then-COP-7", "COP-7"),
+        ("chris/fix/UTF-8-then-ABC-7", "ABC-7"),
     ],
 )
 def test_ticket_from_branch(branch: str, expected: str) -> None:
@@ -297,9 +297,9 @@ def test_ticket_from_branch(branch: str, expected: str) -> None:
 @pytest.mark.parametrize(
     ("title", "expected"),
     [
-        ("COP-212 remix default", "COP-212"),
+        ("ABC-212 remix default", "ABC-212"),
         ("fix: SHA-256 check and ISO-8601 dates", ""),
-        ("fix: UTF-8 names (EA-40)", "EA-40"),
+        ("fix: UTF-8 names (XY-40)", "XY-40"),
     ],
 )
 def test_ticket_from_title_skips_standards(title: str, expected: str) -> None:
@@ -338,7 +338,7 @@ def test_pull_request_merged_before_the_task_neither_closes_nor_fills_it(
     gh = FakeGh(
         by_branch={
             "chris/feat/reused": [
-                pull_request(number=12, state="MERGED", title="COP-5 old", merged_at=an_hour_ago)
+                pull_request(number=12, state="MERGED", title="ABC-5 old", merged_at=an_hour_ago)
             ]
         }
     )

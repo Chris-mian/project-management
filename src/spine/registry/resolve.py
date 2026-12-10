@@ -117,14 +117,14 @@ def _branch_signals(*, project: Project, branch: str | None) -> list[Signal]:
 
 
 def get_ticket_prefixes_from_text(*, text: str) -> tuple[str, ...]:
-    """Every ticket key prefix mentioned, uppercased. `COP-412` yields `COP`."""
+    """Every ticket key prefix mentioned, uppercased. `ABC-412` yields `ABC`."""
     return tuple(match.group(1).upper() for match in re.finditer(TICKET_KEY_PATTERN, text))
 
 
 def _ticket_signals(*, project: Project, opening_prompt: str | None) -> list[Signal]:
     """A ticket key is the one signal that separates projects sharing a repo and a vocabulary.
 
-    `COP-412` is Permissions v2 and `EA-170` is the access-engine restructure; no amount of the
+    `ABC-412` is Sharing v2 and `XY-170` is the access-audit restructure; no amount of the
     word "access" distinguishes them.
     """
     if not opening_prompt or not project.ticket_prefixes:

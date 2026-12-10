@@ -9,22 +9,22 @@ from spine.index.store import SqliteGraphStore
 from spine.model import Doc, DocKind, Project, ReadWhen
 from spine.registry.resolve import SignalResolver, get_ticket_prefixes_from_text
 
-REPO = "suno-ai/glockenspiel"
+REPO = "example-org/widgets"
 
-PERMISSIONS_V2 = Project(
-    slug="permissions-v2",
-    name="Permissions v2",
-    docs_dir=Path("/docs/permissionsv2"),
+SHARING_V2 = Project(
+    slug="sharing-v2",
+    name="Sharing v2",
+    docs_dir=Path("/docs/sharingv2"),
     repos=(REPO,),
     branch_prefixes=("chris/feat/access",),
-    ticket_prefixes=("COP",),
+    ticket_prefixes=("ABC",),
 )
-ACCESS_ENGINE = Project(
-    slug="access-engine",
-    name="Access Engine Refactor",
-    docs_dir=Path("/docs/access-engine"),
+ACCESS_AUDIT = Project(
+    slug="access-audit",
+    name="Access Audit Rework",
+    docs_dir=Path("/docs/access-audit"),
     repos=(REPO,),
-    ticket_prefixes=("EA",),
+    ticket_prefixes=("XY",),
 )
 
 
@@ -32,19 +32,19 @@ class _Registry:
     """Minimal ProjectRegistry holding the two projects that share a repo and a vocabulary."""
 
     def all_projects(self) -> tuple[Project, ...]:
-        return (PERMISSIONS_V2, ACCESS_ENGINE)
+        return (SHARING_V2, ACCESS_AUDIT)
 
 
 def _resolve(*, task: str):
     return SignalResolver(registry=_Registry()).resolve(
-        cwd=Path("/Users/someone/dev/glockenspiel"), repo=REPO, opening_prompt=task
+        cwd=Path("/Users/someone/dev/widgets"), repo=REPO, opening_prompt=task
     )
 
 
 def test_a_ticket_key_picks_the_project_that_owns_it() -> None:
-    """`EA-170` and `COP-412` are the only thing that separates these two."""
-    assert _resolve(task="finish the EA-170 restructure")[0].project.slug == "access-engine"
-    assert _resolve(task="fix COP-412 clip access")[0].project.slug == "permissions-v2"
+    """`XY-170` and `ABC-412` are the only thing that separates these two."""
+    assert _resolve(task="finish the XY-170 restructure")[0].project.slug == "access-audit"
+    assert _resolve(task="fix ABC-412 access")[0].project.slug == "sharing-v2"
 
 
 def test_the_word_access_alone_still_ties() -> None:
@@ -54,23 +54,23 @@ def test_the_word_access_alone_still_ties() -> None:
 
 
 def test_a_branch_named_for_the_other_project_does_not_win_on_the_shared_word() -> None:
-    """`chris/feat/access-engine-parity` must not resolve to permissions-v2 by prefix."""
+    """`chris/feat/access-audit-parity` must not resolve to sharing-v2 by prefix."""
     matches = SignalResolver(registry=_Registry()).resolve(
-        cwd=Path("/Users/someone/dev/glockenspiel"),
+        cwd=Path("/Users/someone/dev/widgets"),
         repo=REPO,
-        branch="chris/feat/access-engine-parity",
-        opening_prompt="EA-170 parity",
+        branch="chris/feat/access-audit-parity",
+        opening_prompt="XY-170 parity",
     )
-    assert matches[0].project.slug == "access-engine"
+    assert matches[0].project.slug == "access-audit"
 
 
 def test_the_ticket_signal_names_itself_in_the_evidence() -> None:
-    assert "ticket EA-" in _resolve(task="EA-170")[0].evidence
+    assert "ticket XY-" in _resolve(task="XY-170")[0].evidence
 
 
 def test_ticket_keys_are_read_out_of_prose() -> None:
-    assert get_ticket_prefixes_from_text(text="see COP-412 and ea-9") == ("COP",)
-    assert get_ticket_prefixes_from_text(text="EA-170 blocks COP-1") == ("EA", "COP")
+    assert get_ticket_prefixes_from_text(text="see ABC-412 and xy-9") == ("ABC",)
+    assert get_ticket_prefixes_from_text(text="XY-170 blocks ABC-1") == ("XY", "ABC")
     assert get_ticket_prefixes_from_text(text="no keys here") == ()
 
 

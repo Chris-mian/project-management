@@ -163,7 +163,7 @@ def test_a_participle_split_from_its_by_is_not_a_supersession_claim() -> None:
     target = make_doc(stem="design-scheduler", body="Allocator notes.")
     source = make_doc(
         stem="tracker",
-        body="`design-scheduler.md` \u2014 superseded in direction by the EA-170 doc.",
+        body="`design-scheduler.md` \u2014 superseded in direction by the XY-170 doc.",
         kind=DocKind.DECISION_LOG,
         read_when=ReadWhen.LOG,
     )
@@ -466,30 +466,30 @@ def test_index_help_is_reachable() -> None:
 
 METADATA_BLOCK = (
     "**Status:** Proposed **Date:** 2026-06-17 **Deciders:** several people here "
-    "**Inputs:** `permissions-v2-prd-product.md` (authoritative product), "
-    "`permissions-v2-design.md` (model-superseded grounding), and more names padded "
+    "**Inputs:** `sharing-v2-prd-product.md` (authoritative product), "
+    "`sharing-v2-design.md` (model-superseded grounding), and more names padded "
     "out so this run of text is longer than a claim about one document would ever be, "
     "which is exactly the shape a metadata header takes when it carries no full stop"
 )
 
 
 def test_a_metadata_block_asserts_no_typed_relation() -> None:
-    target = make_doc(stem="permissions-v2-design", body="# D\n\nProse.")
+    target = make_doc(stem="sharing-v2-design", body="# D\n\nProse.")
     source = make_doc(stem="adr", body=METADATA_BLOCK)
     links = extract_from(doc=source, corpus=(source, target))
     assert all(link.link_type is not LinkType.SUPERSEDES for link in links)
 
 
 def test_a_metadata_block_still_records_the_plain_mention() -> None:
-    target = make_doc(stem="permissions-v2-design", body="# D\n\nProse.")
+    target = make_doc(stem="sharing-v2-design", body="# D\n\nProse.")
     source = make_doc(stem="adr", body=METADATA_BLOCK)
     links = extract_from(doc=source, corpus=(source, target))
-    assert any(link.dst_id.endswith("permissions-v2-design") for link in links)
+    assert any(link.dst_id.endswith("sharing-v2-design") for link in links)
 
 
 def test_a_short_supersedes_claim_is_still_read() -> None:
-    target = make_doc(stem="permissions-v2-design", body="# D\n\nProse.")
-    source = make_doc(stem="adr", body="Supersedes `permissions-v2-design.md` outright.")
+    target = make_doc(stem="sharing-v2-design", body="# D\n\nProse.")
+    source = make_doc(stem="adr", body="Supersedes `sharing-v2-design.md` outright.")
     links = extract_from(doc=source, corpus=(source, target))
     assert any(link.link_type is LinkType.SUPERSEDES for link in links)
 

@@ -63,13 +63,13 @@ def test_the_first_row_wins_when_a_document_is_listed_twice() -> None:
 
 def test_a_cell_naming_no_document_is_skipped() -> None:
     """A table of plain prose is not a document index."""
-    assert get_briefs_from_body(body="| every clip | gets an audience |\n") == {}
+    assert get_briefs_from_body(body="| every item | gets an audience |\n") == {}
 
 
 def test_a_qualified_reference_still_resolves_to_the_document() -> None:
     """Cells qualify a name with a directory or a trailing parenthetical."""
     assert (
-        get_document_stem_from_cell(cell="`studio_api/access/AGENTS.md` (in glockenspiel)")
+        get_document_stem_from_cell(cell="`backend_api/access/AGENTS.md` (in widgets)")
         == "AGENTS"
     )
     assert get_document_stem_from_cell(cell="`matrix.html`") == "matrix"
@@ -203,7 +203,7 @@ def test_a_purpose_field_is_the_document_saying_what_it_is_for() -> None:
 
 def test_a_bullet_takes_its_wrapped_lines_with_it() -> None:
     """A link wrapping onto the next line was read as the opening sentence."""
-    body = "# Tracker\n\n- **Project:** [Workspace Invites Platinum\n  Launch](https://x.test)\n"
+    body = "# Tracker\n\n- **Project:** [Team Invites Spring\n  Launch](https://x.test)\n"
     assert get_fallback_brief_from_body(body=body) is None
 
 
@@ -216,7 +216,7 @@ def test_a_markdown_link_cell_resolves_to_its_target_not_its_label() -> None:
     """Start-here tables link with prose labels; "Project status and PRs" names no file."""
     assert (
         get_document_stem_from_cell(
-            cell="[Project status and PRs](../access-reference/projects.md#access-engine-refactor)"
+            cell="[Project status and PRs](../access-reference/projects.md#access-audit-refactor)"
         )
         == "projects"
     )
@@ -227,7 +227,7 @@ def test_a_markdown_link_cell_resolves_to_its_target_not_its_label() -> None:
 
 
 def test_a_link_to_something_that_is_not_a_document_names_nothing() -> None:
-    assert get_document_stem_from_cell(cell="[the dashboard](https://app.datadoghq.com/x)") is None
+    assert get_document_stem_from_cell(cell="[the dashboard](https://dash.example.com/x)") is None
 
 
 def test_a_link_cell_beats_a_stray_filename_in_the_same_cell() -> None:

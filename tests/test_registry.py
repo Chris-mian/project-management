@@ -29,7 +29,7 @@ from spine.registry import (
 STATE_DIR_NAME = "state"
 RELAY_SLUG = "orbital-relay"
 LEDGER_SLUG = "tidal-ledger"
-RELAY_REPO = "chrisliu-suno/relay"
+RELAY_REPO = "example-org/relay"
 RELAY_BRANCH_PREFIX = "chris/feat/uplink"
 
 
@@ -59,7 +59,7 @@ def _ledger_project(*, root: Path) -> Project:
         slug=LEDGER_SLUG,
         name="Tidal Ledger",
         docs_dir=root / "docs" / LEDGER_SLUG,
-        repos=("chrisliu-suno/ledger",),
+        repos=("example-org/ledger",),
         path_globs=(f"{root}/relay*",),
         branch_prefixes=("chris/feat/ledger",),
     )

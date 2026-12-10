@@ -271,7 +271,7 @@ def test_a_resolved_session_records_the_project_it_attached_to(
 def test_a_tied_session_still_gets_task_documents(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Glockenspiel ties across five corpora; picking nothing there starves the busiest repo."""
+    """Widgets ties across five corpora; picking nothing there starves the busiest repo."""
     import spine.context as context_module
     from spine.context.attach import Attachment
 

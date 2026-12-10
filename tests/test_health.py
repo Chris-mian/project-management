@@ -203,8 +203,8 @@ def test_documents_sharing_a_title_and_their_content_are_duplicates() -> None:
     from spine.health.findings import duplicate_findings
 
     docs = (
-        _doc(stem="a", title="Clip access audit", body=SHARED_BODY),
-        _doc(stem="b", title="Clip access audit", body=SHARED_BODY),
+        _doc(stem="a", title="Item access audit", body=SHARED_BODY),
+        _doc(stem="b", title="Item access audit", body=SHARED_BODY),
     )
     codes = [finding.code for finding in duplicate_findings(docs=docs)]
     assert codes == ["duplicate_titles"]
@@ -214,8 +214,8 @@ def test_documents_sharing_only_a_title_are_not_duplicates() -> None:
     from spine.health.findings import duplicate_findings
 
     docs = (
-        _doc(stem="a", title="Clip access audit", body=SHARED_BODY),
-        _doc(stem="b", title="Clip access audit", body=DIVERGENT_BODY),
+        _doc(stem="a", title="Item access audit", body=SHARED_BODY),
+        _doc(stem="b", title="Item access audit", body=DIVERGENT_BODY),
     )
     found = duplicate_findings(docs=docs)
     assert [finding.code for finding in found] == ["same_title"]

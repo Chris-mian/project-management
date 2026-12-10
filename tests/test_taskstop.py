@@ -472,7 +472,7 @@ def test_an_option_number_missing_from_the_list_still_fails() -> None:
 @pytest.mark.parametrize(
     ("reply", "labels"),
     [
-        ("Hides only reach mixes under option 2. Option 1 covers takedowns.", "Option 2, Option 1"),
+        ("Hides only reach lists under option 2. Option 1 covers removals.", "Option 2, Option 1"),
         ("Q5–Q8 are still open.", "Q5, Q8"),
         ("Check the P7 and P9 lines.", "P7, P9"),
         ("R1 and R3 are done.", "R1, R3"),
@@ -498,7 +498,7 @@ def test_labels_seen_in_real_replies_still_fail(reply: str, labels: str) -> None
         "T42 and D7 are open, see #123 and P0 through P3.",
         "Run `U5` or see\n```\nR2 here\n```",
         "Buckets live in S3; ship it in Q4.",
-        "K8s, perms-v2, COP-212 and https://example.com/A4 are fine.",
+        "K8s, sharing-v2, ABC-212 and https://example.com/A4 are fine.",
         "That is the plan I proposed.",
         "It answers the audit's open question Q7.",
         "Product questions Q1–Q8 are waiting on review.",

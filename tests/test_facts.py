@@ -186,9 +186,9 @@ def test_an_unrelated_pull_request_is_filtered_out() -> None:
 
 def test_a_conventional_commit_type_is_not_a_project_term() -> None:
     engine = Project(
-        slug="access-engine",
-        name="Access Engine Refactor",
-        docs_dir=Path("/tmp/access-engine"),
+        slug="access-audit",
+        name="Access Audit Rework",
+        docs_dir=Path("/tmp/access-audit"),
     )
     entry = {"headRefName": "someone/else", "title": "refactor: run hydration without a prefilter"}
     assert is_relevant(entry=entry, project=engine) is False
@@ -196,17 +196,17 @@ def test_a_conventional_commit_type_is_not_a_project_term() -> None:
 
 def _engine_with_code_paths() -> Project:
     return Project(
-        slug="access-engine",
-        name="Access Engine Refactor",
-        docs_dir=Path("/tmp/access-engine"),
-        code_path_globs=("studio_api/studio_api/access/*",),
+        slug="access-audit",
+        name="Access Audit Rework",
+        docs_dir=Path("/tmp/access-audit"),
+        code_path_globs=("backend_api/backend_api/access/*",),
     )
 
 
 def test_a_declared_code_path_decides_relevance_without_the_title() -> None:
     entry = {
         "title": "chore: unrelated words",
-        "files": [{"path": "studio_api/studio_api/access/entities/clip/rules.py"}],
+        "files": [{"path": "backend_api/backend_api/access/entities/item/rules.py"}],
     }
     assert is_relevant(entry=entry, project=_engine_with_code_paths()) is True
 
@@ -214,7 +214,7 @@ def test_a_declared_code_path_decides_relevance_without_the_title() -> None:
 def test_a_matching_title_cannot_rescue_a_pull_request_outside_the_code_paths() -> None:
     entry = {
         "title": "refactor: rework the access engine",
-        "files": [{"path": "studio_api/studio_api/unified_feed/offline/metrics.py"}],
+        "files": [{"path": "backend_api/backend_api/feed/offline/metrics.py"}],
     }
     assert is_relevant(entry=entry, project=_engine_with_code_paths()) is False
 
@@ -226,11 +226,11 @@ def test_a_pull_request_with_no_file_list_is_not_claimed_by_a_code_path() -> Non
 
 def test_a_branch_prefix_still_wins_over_the_code_paths() -> None:
     engine = Project(
-        slug="access-engine",
-        name="Access Engine Refactor",
-        docs_dir=Path("/tmp/access-engine"),
+        slug="access-audit",
+        name="Access Audit Rework",
+        docs_dir=Path("/tmp/access-audit"),
         branch_prefixes=("chris/refactor/access",),
-        code_path_globs=("studio_api/studio_api/access/*",),
+        code_path_globs=("backend_api/backend_api/access/*",),
     )
     entry = {
         "headRefName": "chris/refactor/access-loading",

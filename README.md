@@ -51,7 +51,7 @@ spine todo add "RBAC backend" --due fri --project rbac
 spine todo day                                  # overdue, then a group per day
 spine todo done --id 3
 spine todo defer --id 4 --due 9/25
-spine todo add "Platinum launch readiness" --due 11/10 --priority P0
+spine todo add "Spring launch readiness" --due 11/10 --priority P0
 spine todo priority --id 4 --level P1
 ```
 

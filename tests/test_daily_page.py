@@ -36,30 +36,30 @@ def _session(
 
 
 def test_a_path_contained_by_another_overlaps() -> None:
-    assert paths_overlap(left="studio_api/dsar", right="studio_api/dsar/views.py")
+    assert paths_overlap(left="backend_api/dsar", right="backend_api/dsar/views.py")
 
 
 def test_sibling_paths_do_not_overlap() -> None:
-    assert not paths_overlap(left="studio_api/dsar", right="studio_api/admin")
+    assert not paths_overlap(left="backend_api/dsar", right="backend_api/admin")
 
 
 def test_an_empty_path_never_overlaps() -> None:
-    assert not paths_overlap(left="", right="studio_api")
+    assert not paths_overlap(left="", right="backend_api")
 
 
 def test_two_sessions_on_the_same_tree_collide() -> None:
     sessions = (
-        _session(session_id="a", paths=("studio_api/dsar",)),
-        _session(session_id="b", paths=("studio_api/dsar/exports.py",)),
+        _session(session_id="a", paths=("backend_api/dsar",)),
+        _session(session_id="b", paths=("backend_api/dsar/exports.py",)),
     )
     found = collisions_among(sessions=sessions)
     assert len(found) == 1
-    assert found[0].path == "studio_api/dsar/exports.py"
+    assert found[0].path == "backend_api/dsar/exports.py"
 
 
 def test_sessions_on_different_trees_do_not_collide() -> None:
     sessions = (
-        _session(session_id="a", paths=("studio_api/dsar",)),
+        _session(session_id="a", paths=("backend_api/dsar",)),
         _session(session_id="b", paths=("frontend/",)),
     )
     assert collisions_among(sessions=sessions) == ()
@@ -67,8 +67,8 @@ def test_sessions_on_different_trees_do_not_collide() -> None:
 
 def test_a_paused_session_does_not_collide() -> None:
     sessions = (
-        _session(session_id="a", paths=("studio_api/dsar",)),
-        _session(session_id="b", paths=("studio_api/dsar",), state=SessionState.PAUSED),
+        _session(session_id="a", paths=("backend_api/dsar",)),
+        _session(session_id="b", paths=("backend_api/dsar",), state=SessionState.PAUSED),
     )
     assert collisions_among(sessions=sessions) == ()
 

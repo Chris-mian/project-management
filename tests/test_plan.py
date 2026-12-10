@@ -328,7 +328,7 @@ ORDINAL_LEDGER_DOC = """# Ledger
 | # | PR | what | Status |
 |---|---|---|---|
 | 1 | #200 | close the search hydration leak | MERGED |
-| — | #201 | deny hidden clips on download | MERGED |
+| — | #201 | deny hidden items on download | MERGED |
 """
 
 
@@ -360,5 +360,5 @@ def test_an_ordinal_column_is_skipped_before_a_reference_column() -> None:
     titles = [item.title for item in plan_in(doc=_doc(body=ORDINAL_LEDGER_DOC)).items]
     assert titles == [
         "close the search hydration leak",
-        "deny hidden clips on download",
+        "deny hidden items on download",
     ]
