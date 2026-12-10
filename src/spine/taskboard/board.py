@@ -29,11 +29,13 @@ from ..constants import (
     TASK_STEP_WORKING,
     TASK_UNSET,
 )
+from ..paths import tasks_dir
 from ..task.messages import messages, unread
 from ..task.model import Task
 from ..taskrun.constants import (
     FIELD_RUN,
     FIELD_STATE,
+    RESULTS_DIR_NAME,
     RUN_BACKGROUND,
     STATE_PREPARING,
     STATE_QUEUED,
@@ -123,6 +125,9 @@ class BoardRow:
     # The task's message thread as (stamp, author, text), and how many the worker has not seen.
     messages: tuple[tuple[str, str, str], ...] = ()
     unread_count: int = 0
+    # Files a background run wrote for this task, as (name, path, text); text is empty for a
+    # file too long or not text.
+    result_files: tuple[tuple[str, str, str], ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -153,6 +158,9 @@ class BoardRow:
                 {"at": stamp, "by": author, "text": text} for stamp, author, text in self.messages
             ],
             "unread": self.unread_count,
+            "result_files": [
+                {"name": name, "path": path, "text": text} for name, path, text in self.result_files
+            ],
         }
 
 
@@ -402,6 +410,27 @@ def status_clause(*, task: Task) -> str:
     return f"unknown step {step!r}"
 
 
+RESULT_FILES_SHOWN = 5
+RESULT_FILE_MAX_CHARS = 20_000
+
+
+def _result_files(*, task_id: str) -> tuple[tuple[str, str, str], ...]:
+    """The files a background run left for the task, with their text when short enough."""
+    folder = tasks_dir() / RESULTS_DIR_NAME / task_id
+    if not folder.is_dir():
+        return ()
+    found = []
+    for path in sorted(item for item in folder.rglob("*") if item.is_file())[:RESULT_FILES_SHOWN]:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            text = ""
+        if len(text) > RESULT_FILE_MAX_CHARS:
+            text = ""
+        found.append((str(path.relative_to(folder)), str(path), text))
+    return tuple(found)
+
+
 def build_row(*, task: Task, now: datetime) -> BoardRow:
     """The board's view of one task."""
     updated = parse_stamp(text=task.updated_at)
@@ -439,6 +468,7 @@ def build_row(*, task: Task, now: datetime) -> BoardRow:
             (message.stamp, message.author, message.text) for message in messages(task=task)
         ),
         unread_count=len(unread(task=task)),
+        result_files=_result_files(task_id=task.task_id),
     )
 
 

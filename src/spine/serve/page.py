@@ -594,6 +594,7 @@ function taskRow(t){
   const body=el('div','kbody');
   [taskSection(taskSaidLabel(t),t.request),taskSection('card',t.card),
    taskSection('result so far',t.result),
+   ...(t.result_files||[]).map(f=>taskSection('result file · '+f.name,f.text||f.path)),
    taskSection('what is missing',t.missing),
    taskSection('open questions',(t.questions||[]).map(q=>'- '+q).join('\\n')),
    taskMessages(t),taskReply(t)]

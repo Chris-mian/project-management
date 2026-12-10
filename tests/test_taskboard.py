@@ -589,3 +589,20 @@ def test_status_says_what_the_background_runner_is_doing(
         task_id="T1", title="Widgets", request="Widgets", source="t", step=step
     ).with_fields(fields=fields)
     assert status_clause(task=task) == expected
+
+
+def test_a_row_carries_the_files_a_background_run_left(tmp_path: Path) -> None:
+    from spine.paths import tasks_dir
+
+    task = TaskStore().add(title="Widgets", request="Widgets", source="t")
+    folder = tasks_dir() / "results" / task.task_id
+    folder.mkdir(parents=True)
+    (folder / "note.md").write_text("the answer", encoding="utf-8")
+    (folder / "big.txt").write_text("x" * 30_000, encoding="utf-8")
+    row = build_board(tasks=[task], now=NOW).as_dict()
+    files = next(group for group in row["groups"] if group["tasks"])["tasks"][0]["result_files"]
+    assert [(entry["name"], entry["text"]) for entry in files] == [
+        ("big.txt", ""),
+        ("note.md", "the answer"),
+    ]
+    assert files[0]["path"].endswith("results/T1/big.txt")
