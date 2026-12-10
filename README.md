@@ -126,6 +126,36 @@ as a `suggested` task holding your own words. It runs hourly under launchd; afte
 next one reaches back to the last run that finished, so an outage loses nothing. `--dry-run`
 prints what it would add.
 
+**Handing a task over.** With the background runner on, anything you send gets its card
+prepared without a session: `t <what you want>`, the board's add box, or `Prepare card` on a saved
+task. The card shows under "needs you"; nothing is changed until you say go. After go the task
+runs in the background: a code task in its own worktree and branch, ending as a draft pull
+request; anything else (an investigation, a document, a review) ends as a written result. Either
+way the result shows on the board, and you press Done to accept it or reply to send it back.
+
+```sh
+t T42: use the other table        # send more to a task: a correction, an answer, context
+spine task say --id T42 --text "..."
+spine taskrun status              # what is running on this machine
+```
+
+A message before go redoes the card; one after go reaches the run that is working, or starts
+it again where it stopped.
+
+A background run is held by `spine guard worker`, a hook on every tool call that refuses on
+any doubt. A card run only reads. A work run may edit inside its own worktree or results
+folder, commit, push its own branch and open a draft pull request; it may not merge, mark a
+pull request ready, comment, push elsewhere, touch `.git`, CI workflows or secrets, or use an
+outside tool that is not listed as read-only in the settings. Before the first run, and again
+whenever the command line or the guard changes, the runner starts a test run that is told to
+create files and checks that none appeared. The guard is a guardrail, not a sandbox: a test
+command it allows runs the repository's own code.
+
+The runner is off until `task-runner.json` exists beside the card templates and lists this
+machine under `enabled_on`. That file also names the repositories it may work in, their test
+commands, the read-only outside tools, and the time and spend limit per run. It stays out of
+this repository.
+
 ### Always on
 
 `spine serve` under launchd, plus a menu-bar app that shows the count of overdue-and-due-today and
@@ -221,7 +251,8 @@ hourly sweep, the dashboard, the menu bar app, and the hourly task sweep. `launc
 renders every `launchd/*.plist.template` for this checkout and loads it:
 
 ```sh
-./launchd/install.sh
+./launchd/install.sh                 # every agent
+./launchd/install.sh com.chrisliu.spine-task-runner   # only the ones named
 launchctl list | grep spine          # what is loaded
 tail -f ~/.local/state/spine/refresh.log
 launchctl bootout gui/$(id -u)/com.chrisliu.spine-refresh   # to stop the sweep
