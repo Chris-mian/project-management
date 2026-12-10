@@ -417,7 +417,9 @@ class Runner:
             worktree, base, bash_allow = str(cwd), repo.base, repo.bash_allow
             roots: tuple[Path, ...] = (cwd, results)
             sandbox = Sandbox(
-                write=(str(results), *repo.sandbox_write), domains=repo.sandbox_domains
+                write=(str(results), *repo.sandbox_write),
+                domains=repo.sandbox_domains,
+                is_local_network_open=repo.sandbox_local_network,
             )
         else:
             # It starts in its results folder: the sandbox lets a run write where it starts.

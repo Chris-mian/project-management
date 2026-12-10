@@ -144,7 +144,12 @@ def _settings(*, command: list[str]) -> dict:
 
 
 def test_every_run_is_sandboxed_and_cannot_fall_back_to_an_open_shell(tmp_path: Path) -> None:
-    sandbox = Sandbox(write=("~/cache",), read_only=(str(tmp_path),), domains=("example.org",))
+    sandbox = Sandbox(
+        write=("~/cache",),
+        read_only=(str(tmp_path),),
+        domains=("example.org",),
+        is_local_network_open=True,
+    )
     command = build_command(
         spec=_spec(tmp_path=tmp_path, sandbox=sandbox), claude_binary="claude", spine="/bin/spine"
     )
@@ -154,7 +159,7 @@ def test_every_run_is_sandboxed_and_cannot_fall_back_to_an_open_shell(tmp_path: 
     assert settings["failIfUnavailable"] is True
     assert settings["filesystem"]["allowWrite"] == [str(Path.home() / "cache")]
     assert settings["filesystem"]["denyWrite"] == [str(tmp_path)]
-    assert settings["network"] == {"allowedDomains": ["example.org"]}
+    assert settings["network"] == {"allowedDomains": ["example.org"], "allowLocalBinding": True}
 
 
 def test_the_sandbox_hides_where_logins_are_kept_and_opens_no_network(tmp_path: Path) -> None:

@@ -54,6 +54,7 @@ class RepoConfig:
     # Beyond its worktree: folders its tests must write (a package cache) and hosts they need.
     sandbox_write: tuple[str, ...] = ()
     sandbox_domains: tuple[str, ...] = ()
+    sandbox_local_network: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +119,7 @@ def _repos(*, raw: object) -> tuple[RepoConfig, ...]:
                 setup=_strings(value=values.get("setup")),
                 sandbox_write=_strings(value=values.get("sandbox_write")),
                 sandbox_domains=_strings(value=values.get("sandbox_domains")),
+                sandbox_local_network=values.get("sandbox_local_network") is True,
             )
         )
     return tuple(repos)

@@ -102,6 +102,8 @@ class Sandbox:
     write: tuple[str, ...] = ()
     read_only: tuple[str, ...] = ()
     domains: tuple[str, ...] = ()
+    # Tests that talk to a database on this machine need its ports.
+    is_local_network_open: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,8 +188,13 @@ def sandbox_settings(*, sandbox: Sandbox) -> dict[str, object]:
         "failIfUnavailable": True,
         "filesystem": filesystem,
     }
+    network: dict[str, object] = {}
     if sandbox.domains:
-        settings["network"] = {"allowedDomains": list(sandbox.domains)}
+        network["allowedDomains"] = list(sandbox.domains)
+    if sandbox.is_local_network_open:
+        network["allowLocalBinding"] = True
+    if network:
+        settings["network"] = network
     return settings
 
 

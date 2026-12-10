@@ -163,8 +163,8 @@ Inside its worktree an allowed test command still runs the repository's own code
 The runner is off until `task-runner.json` exists beside the card templates and lists this
 machine under `enabled_on`. That file also names the repositories it may work in, their test
 commands, what their tests need beyond the worktree (`sandbox_write` for a package cache,
-`sandbox_domains` for a package index), the read-only outside tools, and the time and spend
-limit per run. It stays out of this repository.
+`sandbox_domains` for a package index, `sandbox_local_network` for a database on this machine),
+the read-only outside tools, and the time and spend limit per run. It stays out of this repository.
 
 ### Always on
 
