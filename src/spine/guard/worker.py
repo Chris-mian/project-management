@@ -16,6 +16,7 @@ repository's own code.
 from __future__ import annotations
 
 import fnmatch
+import glob
 import json
 import os
 import re
@@ -34,7 +35,9 @@ GUARD_LOG_ENV_VAR = "SPINE_RUNNER_GUARD_LOG"
 BASH_TOOL = "Bash"
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 READ_TOOL = "Read"
-SEARCH_TOOLS = frozenset({"Grep", "Glob"})
+GREP_TOOL = "Grep"
+GLOB_TOOL = "Glob"
+SEARCH_TOOLS = frozenset({GREP_TOOL, GLOB_TOOL})
 MCP_PREFIX = "mcp__"
 # Tools that touch nothing outside the run itself.
 HARMLESS_TOOLS = frozenset(
@@ -57,7 +60,16 @@ AGENT_ISOLATION_KEY = "isolation"
 WEB_TOOLS = frozenset({"WebSearch"})
 
 PROTECTED_BRANCHES = frozenset({"main", "master", "develop", "production", "staging", "release"})
-HARMLESS_REDIRECT_TARGETS = frozenset({"/dev/null", "&1", "&2"})
+HARMLESS_REDIRECT_TARGETS = frozenset({"/dev/null"})
+# A redirect target the guard can check by reading it: no quotes, escapes or patterns.
+PLAIN_PATH_WORD = re.compile(r"^[A-Za-z0-9_./~+@%,:=-]+$")
+FD_DUPLICATE_WORD = re.compile(r"^(\d+|-)$")
+GLOB_CHARS = "*?["
+GLOB_MATCH_LIMIT = 5000
+SHORT_FLAG_LENGTH = len("-x")
+HOME_PREFIX = "~/"
+HOME_WORD = "~"
+FLAGS_END = "--"
 # Wrappers that run the command after them unchanged.
 WRAPPERS: tuple[tuple[str, ...], ...] = (("rtk", "proxy"), ("rtk",))
 GIT_DIR_NAME = ".git"
@@ -142,15 +154,25 @@ SIMPLE_READ_COMMANDS = frozenset(
         "sed",
     }
 )
-# A flag that makes an otherwise read-only command write a file or run a program.
-REFUSED_FLAGS: dict[str, tuple[str, ...]] = {
-    "sort": ("-o", "--output"),
-    "tree": ("-o",),
-    "rg": ("--pre", "--pre-glob"),
-    "find": ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"),
-    "date": ("-s", "--set"),
+# Flags that make an otherwise read-only command write a file or run a program.
+# Long flags are matched with their abbreviations (`--outp` is `--output`).
+REFUSED_LONG_FLAGS: dict[str, tuple[str, ...]] = {
+    "sort": ("--output",),
+    "rg": ("--pre", "--pre-glob", "--hostname-bin"),
+    "file": ("--compile",),
+}
+# One-letter flags, refused wherever the letter sits in a `-abc` cluster.
+REFUSED_FLAG_LETTERS: dict[str, str] = {"sort": "o", "tree": "o", "file": "C"}
+# Single-dash words, refused by prefix (`-exec` also covers `-execdir`).
+REFUSED_WORD_PREFIXES: dict[str, tuple[str, ...]] = {
+    "find": ("-delete", "-exec", "-ok", "-fprint", "-fls"),
 }
 SED_PRINT_SCRIPT = re.compile(r"^\d+(,(\d+|\$))?p$")
+# Commands that read the contents of every file under a folder.
+RECURSIVE_READERS = frozenset({"rg"})
+GREP_COMMANDS = frozenset({"grep", "egrep", "fgrep"})
+GREP_RECURSIVE_LETTERS = "rR"
+GREP_RECURSIVE_LONG_FLAGS: tuple[str, ...] = ("--recursive", "--dereference-recursive")
 
 GIT_READ_SUBCOMMANDS = frozenset(
     {
@@ -170,36 +192,49 @@ GIT_READ_SUBCOMMANDS = frozenset(
         "ls-tree",
         "show-ref",
         "name-rev",
-        "fetch",
     }
 )
-GIT_REFUSED_FLAG_PREFIXES: tuple[str, ...] = (
+# Refused on every git command, abbreviations included: they write a file or run a program.
+GIT_REFUSED_LONG_FLAGS: tuple[str, ...] = (
     "--output",
     "--open-files-in-pager",
-    "-O",
     "--ext-diff",
     "--upload-pack",
     "--exec",
     "--receive-pack",
+    "--no-index",
 )
+GIT_GREP_PAGER_LETTER = "O"
+GIT_FETCH_FLAGS = frozenset({"-q", "--quiet", "--tags", "--no-tags"})
+GIT_NAME = re.compile(r"^[A-Za-z0-9._/-]+$")
+GIT_NAME_SLOT = "<name>"
 # Subcommands that read only in some forms.
 GIT_BRANCH_LIST_FLAGS = frozenset(
     {"-a", "-r", "-v", "-vv", "--all", "--remotes", "--list", "-l", "--show-current"}
 )
 # With one of these, a name after it is a pattern or a commit, not a branch to create.
 GIT_BRANCH_QUERY_FLAGS = frozenset({"--list", "-l", "--contains", "--merged", "--no-merged"})
-GIT_FIRST_WORD_FORMS: dict[str, frozenset[str]] = {
-    "worktree": frozenset({"list"}),
-    "stash": frozenset({"list"}),
-    "remote": frozenset({"-v", "show", "get-url"}),
-    "config": frozenset({"--get", "--get-all", "--list", "-l"}),
+# The only argument lists these subcommands take; a name slot holds one plain name.
+GIT_EXACT_FORMS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "worktree": (("list",), ("list", "--porcelain")),
+    "stash": (("list",),),
+    "remote": ((), ("-v",), ("show", GIT_NAME_SLOT), ("get-url", GIT_NAME_SLOT)),
+    "config": (("--get", GIT_NAME_SLOT), ("--get-all", GIT_NAME_SLOT), ("--list",), ("-l",)),
 }
-# With no arguments these change something (`git stash` saves) or mean nothing.
-GIT_BARE_FORM_WRITES = frozenset({"stash", "config"})
-GIT_LISTING_SUBCOMMANDS = frozenset({"branch", "tag", *GIT_FIRST_WORD_FORMS})
-GIT_WRITE_SUBCOMMANDS = frozenset({"add", "commit", "restore", "mv", "rm", "reset", "merge"})
-GIT_COMMIT_REFUSED = frozenset({"--amend", "--no-verify", "-n"})
-GIT_RESET_REFUSED = frozenset({"--hard", "--merge", "--keep"})
+GIT_LISTING_SUBCOMMANDS = frozenset({"branch", "tag"})
+GIT_ADD_FLAGS = frozenset(
+    {"-A", "--all", "-u", "--update", "-N", "--intent-to-add", "-v", "--verbose"}
+)
+GIT_COMMIT_FLAGS = frozenset(
+    {"-a", "--all", "-q", "--quiet", "-s", "--signoff", "--allow-empty", "-v", "--verbose"}
+)
+GIT_COMMIT_VALUE_FLAGS = frozenset({"-m", "--message", "-am", "-F", "--file"})
+GIT_RESET_FLAGS = frozenset({"--soft", "--mixed", "-q", "--quiet"})
+GIT_RESTORE_FLAGS = frozenset({"--staged", "-S", "--worktree", "-W", "-q", "--quiet"})
+GIT_RESTORE_VALUE_FLAGS = frozenset({"--source", "-s"})
+GIT_MV_FLAGS = frozenset({"-k", "-f", "-n", "-v"})
+GIT_RM_FLAGS = frozenset({"-r", "-f", "-q", "--cached", "-n", "--dry-run"})
+GIT_CHECKOUT_FLAGS = frozenset({"-q", "-f", "--ours", "--theirs"})
 GIT_MERGE_FLAGS = frozenset({"--abort", "--continue", "--no-edit", "--no-ff", "--ff-only"})
 GIT_PUSH_FLAGS = frozenset({"-u", "--set-upstream", "-q", "--quiet", "-v", "--progress"})
 GIT_REMOTE = "origin"
@@ -218,32 +253,43 @@ GH_READ_FORMS: frozenset[tuple[str, str]] = frozenset(
         ("run", "view"),
         ("run", "list"),
         ("repo", "view"),
-        ("auth", "status"),
     }
 )
+GH_AUTH_STATUS: tuple[str, ...] = ("auth", "status")
 GH_SEARCH = "search"
 GH_API = "api"
-GH_API_WRITE_FLAGS: tuple[str, ...] = (
-    "-X",
-    "--method",
-    "-f",
-    "-F",
-    "--field",
-    "--raw-field",
-    "--input",
+GH_API_FLAGS = frozenset({"--paginate", "--slurp", "--include", "-i", "--verbose"})
+GH_API_VALUE_FLAGS = frozenset(
+    {"--jq", "-q", "--template", "-t", "--header", "-H", "--method", "-X", "--cache"}
 )
+GH_API_METHOD_FLAGS: tuple[str, ...] = ("--method", "-X")
+GH_API_READ_METHOD = "GET"
 GH_GRAPHQL = "graphql"
 GH_PR_CREATE_DRAFT_FLAGS = frozenset({"--draft", "-d"})
-GH_PR_CREATE_REFUSED = frozenset({"--web", "-w", "--repo", "-R"})
+GH_PR_CREATE_FLAGS = GH_PR_CREATE_DRAFT_FLAGS | {"--fill", "--fill-first", "--fill-verbose"}
 GH_PR_EDIT_FLAGS = frozenset({"--title", "-t", "--body", "-b", "--body-file", "-F"})
+GH_PR_HEAD_FLAGS: tuple[str, ...] = ("--head", "-H")
+GH_PR_CREATE_VALUE_FLAGS = GH_PR_EDIT_FLAGS | {"--base", "-B", *GH_PR_HEAD_FLAGS}
 
 SPINE_READ_FORMS: frozenset[tuple[str, ...]] = frozenset(
     {("task", "show"), ("task", "list"), ("taskboard",)}
 )
-SPINE_OWN_TASK_VERBS = frozenset({"step", "ask", "inbox"})
-SPINE_STEP_FLAG = "--step"
+SPINE_ID_FLAG = "--id"
+# Per verb: the flags that stand alone, and the flags that take a value. Nothing else passes,
+# so an abbreviation such as `--ste` is refused instead of being read as `--step`.
+SPINE_OWN_TASK_VERBS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "step": (frozenset(), frozenset({SPINE_ID_FLAG, "--result", "--missing"})),
+    "ask": (frozenset(), frozenset({SPINE_ID_FLAG, "--question"})),
+    "inbox": (frozenset({"--take"}), frozenset({SPINE_ID_FLAG})),
+}
 
 FILE_WRITE_COMMANDS = frozenset({"mkdir", "touch", "cp", "mv", "rm", "chmod", "tee"})
+FILE_WRITE_FLAG = re.compile(r"^-[A-Za-z]+$")
+# `-t <folder>` names the destination first in some versions of cp and mv.
+TARGET_FIRST_LETTER = "t"
+TARGET_FIRST_COMMANDS = frozenset({"cp", "mv"})
+CHMOD_FLAGS = frozenset({"-R", "-h", "-f", "-v"})
+CHMOD_MODE = re.compile(r"^([0-7]{3,4}|[ugoa]*[-+=][rwxXst]*(,[ugoa]*[-+=][rwxXst]*)*)$")
 # Test, lint and build commands a work run may use in any repository.
 DEFAULT_WORK_PREFIXES: tuple[tuple[str, ...], ...] = (
     ("uv", "run", "pytest"),
@@ -267,6 +313,45 @@ DEFAULT_WORK_PREFIXES: tuple[tuple[str, ...], ...] = (
     ("make", "test"),
     ("make", "lint"),
 )
+# After an allowed test command, flags that run a program or a file named on the command
+# line instead of the repository's own tests.
+REFUSED_AFTER_PREFIX: dict[str, tuple[str, ...]] = {
+    "go": ("-exec", "-toolexec"),
+    "npm": ("--script-shell", "--prefix", "-C"),
+    "pnpm": ("--script-shell", "--prefix", "--dir", "-C"),
+    "make": ("--eval", "-f", "--file", "--makefile", "-C", "--directory"),
+    "node": (
+        "-e",
+        "--eval",
+        "-p",
+        "--print",
+        "-r",
+        "--require",
+        "--import",
+        "--loader",
+        "--experimental-loader",
+    ),
+    "cargo": ("--config", "--manifest-path"),
+    "just": (
+        "--justfile",
+        "-f",
+        "--working-directory",
+        "-d",
+        "--shell",
+        "--shell-arg",
+        "--set",
+        "--command",
+        "-c",
+        "--evaluate",
+        "--edit",
+        "-e",
+        "--init",
+        "--choose",
+        "--chooser",
+    ),
+}
+# These read `NAME=value` words as settings that can name a program to run.
+ASSIGNMENT_REFUSED_COMMANDS = frozenset({"make"})
 
 ASK_HINT = (
     "If the task needs it, record that with "
@@ -425,35 +510,39 @@ class ShellRefusal(ValueError):
 
 SEPARATOR_CHARS = ";&|\n"
 WORD_END_CHARS = " \t\n;&|<>"
+BLANK_CHARS = " \t"
 
 
 def _read_redirect_target(*, command: str, start: int) -> tuple[str, int]:
-    """The word after a `>`: returns it and the index just past it."""
+    """The word after a `>` and the index just past it; "" when it only joins two outputs.
+
+    The word must be a plain path: with quotes, escapes, patterns or `>(...)` the shell would
+    write somewhere other than what is read here.
+    """
     index = start
-    while index < len(command) and command[index] in " \t":
+    is_duplicate = index < len(command) and command[index] == "&"
+    if is_duplicate:
+        index += 1
+    while index < len(command) and command[index] in BLANK_CHARS:
         index += 1
     begin = index
-    quote = ""
-    while index < len(command):
-        char = command[index]
-        if quote:
-            if char == quote:
-                quote = ""
-        elif char in "'\"":
-            quote = char
-        elif char in WORD_END_CHARS and not (char == "&" and index == begin):
-            break
+    while index < len(command) and command[index] not in WORD_END_CHARS:
         index += 1
-    if quote or index == begin:
-        raise ShellRefusal("a redirect with no clear target")
-    return command[begin:index].strip("'\""), index
+    word = command[begin:index]
+    if is_duplicate:
+        if FD_DUPLICATE_WORD.match(word):
+            return "", index
+        raise ShellRefusal("`>&` with a file (write `> file 2>&1`)")
+    if not PLAIN_PATH_WORD.match(word):
+        raise ShellRefusal("a redirect whose target is not a plain path")
+    return word, index
 
 
 def split_command_line(*, command: str) -> list[SimpleCommand]:
     """Split a command line into simple commands.
 
     Refuses what it cannot check by reading: command substitution, variable expansion,
-    subshells, input redirects and here-documents.
+    subshells, input redirects, here-documents and comments.
     """
     commands = [SimpleCommand()]
     buffer: list[str] = []
@@ -466,6 +555,7 @@ def split_command_line(*, command: str) -> list[SimpleCommand]:
 
     while index < len(command):
         char = command[index]
+        is_continuation = char == "\\" and command[index + 1 : index + 2] == "\n"
         if quote == "'":
             buffer.append(char)
             if char == "'":
@@ -476,6 +566,10 @@ def split_command_line(*, command: str) -> list[SimpleCommand]:
             raise ShellRefusal("backticks (command substitution)")
         if char == "$":
             raise ShellRefusal("`$` (a variable or command substitution)")
+        if is_continuation:
+            # The shell deletes a backslash-newline, inside double quotes too.
+            index += 2
+            continue
         if quote == '"':
             buffer.append(char)
             if char == "\\" and index + 1 < len(command):
@@ -486,9 +580,6 @@ def split_command_line(*, command: str) -> list[SimpleCommand]:
             index += 1
             continue
         if char == "\\" and index + 1 < len(command):
-            if command[index + 1] == "\n":
-                index += 2
-                continue
             buffer.append(char)
             buffer.append(command[index + 1])
             index += 2
@@ -496,6 +587,8 @@ def split_command_line(*, command: str) -> list[SimpleCommand]:
         if char in "'\"":
             quote = char
             buffer.append(char)
+        elif char == "#" and (not buffer or buffer[-1] in BLANK_CHARS):
+            raise ShellRefusal("`#` (a comment; the shell and this check read it differently)")
         elif char in "()":
             raise ShellRefusal("parentheses (a subshell)")
         elif char in "{}":
@@ -505,7 +598,7 @@ def split_command_line(*, command: str) -> list[SimpleCommand]:
         elif char == ">":
             # `2>` and `&>`: the file descriptor belongs to the redirect, not the command.
             while buffer and (buffer[-1].isdigit() or buffer[-1] == "&"):
-                if len(buffer) > 1 and buffer[-2] not in " \t":
+                if len(buffer) > 1 and buffer[-2] not in BLANK_CHARS:
                     break
                 buffer.pop()
             flush()
@@ -513,7 +606,8 @@ def split_command_line(*, command: str) -> list[SimpleCommand]:
             if index < len(command) and command[index] == ">":
                 index += 1
             target, index = _read_redirect_target(command=command, start=index)
-            commands[-1].redirects.append(target)
+            if target:
+                commands[-1].redirects.append(target)
             continue
         elif char in SEPARATOR_CHARS:
             flush()
@@ -534,12 +628,38 @@ def _strip_wrappers(*, tokens: list[str]) -> list[str]:
     return tokens
 
 
-def _has_flag(*, tokens: Sequence[str], flags: Sequence[str]) -> str | None:
-    """The first token that is one of `flags`, or starts with one followed by `=`."""
-    for token in tokens:
-        for flag in flags:
-            if token == flag or token.startswith(f"{flag}="):
+# --- flags -------------------------------------------------------------------------------
+
+
+def _before_flags_end(*, tokens: Sequence[str]) -> Sequence[str]:
+    """The tokens before a lone `--`; after it everything is an operand."""
+    return tokens[: tokens.index(FLAGS_END)] if FLAGS_END in tokens else tokens
+
+
+def _is_long_flag(*, token: str, flag: str) -> bool:
+    """Whether `token` is `flag`, `flag=value`, or an abbreviation of it such as `--outp`."""
+    name = token.partition("=")[0]
+    return name.startswith("--") and len(name) > len("--") and flag.startswith(name)
+
+
+def _refused_flag(
+    *,
+    tokens: Sequence[str],
+    long_flags: Sequence[str] = (),
+    letters: str = "",
+    word_prefixes: Sequence[str] = (),
+) -> str | None:
+    """The first token that is a refused flag in any spelling the command accepts."""
+    for token in _before_flags_end(tokens=tokens):
+        if not token.startswith("-") or token == "-":
+            continue
+        if any(token.startswith(prefix) for prefix in word_prefixes):
+            return token
+        if token.startswith("--"):
+            if any(_is_long_flag(token=token, flag=flag) for flag in long_flags):
                 return token
+        elif any(letter in token[1:] for letter in letters):
+            return token
     return None
 
 
@@ -547,21 +667,41 @@ def _positionals(*, tokens: Sequence[str]) -> list[str]:
     return [token for token in tokens if not token.startswith("-")]
 
 
-def _is_only_flags_with_values(*, tokens: Sequence[str], flags: frozenset[str]) -> bool:
-    """Whether the tokens are nothing but `--flag value` or `--flag=value` from `flags`.
+def _parse_flags(
+    *, tokens: Sequence[str], flags: frozenset[str], value_flags: frozenset[str] = frozenset()
+) -> tuple[dict[str, str], list[str]] | None:
+    """Split tokens into known flags and operands; None when any other flag is present.
 
-    A bare word that is not a flag's value would name something else to act on.
+    Flags are matched exactly, so an abbreviation, an attached value (`-XPOST`) or a value
+    given to a flag that takes none (`--draft=false`) is refused.
     """
+    found: dict[str, str] = {}
+    operands: list[str] = []
     index = 0
     while index < len(tokens):
-        name, has_value, _ = tokens[index].partition("=")
-        if name not in flags:
-            return False
-        index += 1 if has_value else 2
-    return index == len(tokens)
+        token = tokens[index]
+        name, has_equals, value = token.partition("=")
+        if token == FLAGS_END:
+            operands.extend(tokens[index + 1 :])
+            break
+        if token in flags:
+            found[token] = ""
+        elif token in value_flags:
+            if index + 1 >= len(tokens):
+                return None
+            found[token] = tokens[index + 1]
+            index += 1
+        elif has_equals and name.startswith("--") and name in value_flags:
+            found[name] = value
+        elif token.startswith("-") and token != "-":
+            return None
+        else:
+            operands.append(token)
+        index += 1
+    return found, operands
 
 
-# --- command rules -----------------------------------------------------------------------
+# --- paths in a command ------------------------------------------------------------------
 
 CurrentBranch = Callable[[Path], str]
 
@@ -587,10 +727,110 @@ class _Context:
     policy: RunPolicy
     cwd: Path
     branch_of: CurrentBranch
+    # Paths a command earlier on the line may have created as a link to somewhere else.
+    fresh: list[Path] = field(default_factory=list)
 
     @property
     def is_work(self) -> bool:
         return self.policy.phase == PHASE_WORK
+
+    @property
+    def is_in_roots(self) -> bool:
+        """Whether the line is now inside one of the task's own folders."""
+        for root in self.policy.roots:
+            base = root.expanduser().resolve()
+            if self.cwd == base or base in self.cwd.parents:
+                return True
+        return False
+
+
+def _has_glob(*, text: str) -> bool:
+    return any(char in text for char in GLOB_CHARS)
+
+
+def _lexical(*, raw: str, cwd: Path) -> Path:
+    """Where `raw` points by its text alone, without following links."""
+    return Path(os.path.normpath(cwd / Path(raw).expanduser()))
+
+
+def _write_problem(*, raw: str, context: _Context) -> str | None:
+    """None when a work run may create or change `raw`, else what was refused."""
+    if _has_glob(text=raw):
+        return f"change {raw}: name the files, a pattern is not checked"
+    if not is_writable_path(raw=raw, cwd=context.cwd, policy=context.policy):
+        return f"change {raw}: it is outside this task's own folders"
+    target = _lexical(raw=raw, cwd=context.cwd)
+    if any(target == made or made in target.parents for made in context.fresh):
+        return f"change {raw} on the line that creates it; run that as a separate command"
+    return None
+
+
+def _may_be_link(*, raw: str, cwd: Path) -> bool:
+    """Whether copying or moving `raw` could leave a link that points somewhere else."""
+    source = _lexical(raw=raw, cwd=cwd)
+    return source.is_symlink() or source.is_dir()
+
+
+def _path_words(*, token: str) -> list[str]:
+    """The parts of a token that may name a file: itself, a `--flag=value`, a `key=@file`."""
+    words = [] if token.startswith("-") else [token]
+    _, has_equals, value = token.partition("=")
+    if has_equals and value:
+        words.append(value)
+    return [word.removeprefix("@") for word in words if word.removeprefix("@")]
+
+
+def _expanded(*, word: str, cwd: Path) -> list[str]:
+    """The word, plus every existing path the shell would expand it to when it is a pattern."""
+    if not _has_glob(text=word):
+        return [word]
+    pattern = Path(word).expanduser()
+    try:
+        matches = glob.iglob(str(pattern if pattern.is_absolute() else cwd / pattern))
+        return [word, *(match for _, match in zip(range(GLOB_MATCH_LIMIT), matches, strict=False))]
+    except (OSError, ValueError, re.error):
+        return [word]
+
+
+def _holds_secrets(*, raw: str, cwd: Path) -> bool:
+    """Whether reading everything under `raw` would read a credentials folder or file."""
+    try:
+        folder = _resolved(raw=raw, cwd=cwd)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    for name in (*SECRET_DIRS, *SECRET_FILES):
+        secret = Path(name).expanduser().resolve()
+        if folder == secret or folder in secret.parents:
+            return True
+    return False
+
+
+def _token_problem(*, token: str, context: _Context) -> str | None:
+    """None unless the token names credentials or a path only the shell can work out."""
+    for word in _path_words(token=token):
+        if word.startswith(HOME_WORD) and word != HOME_WORD and not word.startswith(HOME_PREFIX):
+            return f"use {word}: write the path out in full"
+        for path in _expanded(word=word, cwd=context.cwd):
+            if is_secret_path(raw=path, cwd=context.cwd):
+                return f"touch {word}: it holds credentials"
+    return None
+
+
+def _recursive_read_problem(*, tokens: list[str], context: _Context) -> str | None:
+    """None unless a search of whole folders would run through a credentials folder."""
+    searched = [
+        path
+        for token in _positionals(tokens=tokens[1:])
+        for path in _expanded(word=token, cwd=context.cwd)
+        if _lexical(raw=path, cwd=context.cwd).exists()
+    ] or ["."]
+    for path in searched:
+        if _holds_secrets(raw=path, cwd=context.cwd):
+            return f"search all of {path}: credentials are kept under it; name a narrower folder"
+    return None
+
+
+# --- command rules -----------------------------------------------------------------------
 
 
 def _check_git_push(*, arguments: list[str], context: _Context) -> str | None:
@@ -612,27 +852,106 @@ def _check_git_push(*, arguments: list[str], context: _Context) -> str | None:
     return None
 
 
-def _check_git_write(*, sub: str, arguments: list[str], context: _Context) -> str | None:
-    if sub == "commit" and GIT_COMMIT_REFUSED.intersection(arguments):
-        return "commit with --amend or --no-verify"
-    if sub == "reset" and GIT_RESET_REFUSED.intersection(arguments):
-        return "reset --hard"
-    if sub == "merge":
-        for token in arguments:
-            if token not in GIT_MERGE_FLAGS and not token.startswith(f"{GIT_REMOTE}/"):
-                return f"merge {token} (only {GIT_REMOTE}/<branch>)"
+def _git_paths_problem(
+    *, paths: Sequence[str], context: _Context, is_root_allowed: bool = False
+) -> str | None:
+    """None when git may rewrite these paths: each is one the run could edit itself."""
+    for raw in paths:
+        is_root = any(
+            _resolved(raw=raw, cwd=context.cwd) == root.expanduser().resolve()
+            for root in context.policy.roots
+        )
+        if is_root and is_root_allowed:
+            continue
+        problem = _write_problem(raw=raw, context=context)
+        if problem:
+            return problem
+    context.fresh.extend(_lexical(raw=raw, cwd=context.cwd) for raw in paths)
     return None
 
 
-def _is_git_listing(*, sub: str, arguments: list[str]) -> bool:
-    """Whether `git <sub> <arguments>` only lists: no branch, tag or setting is changed."""
-    if not arguments:
-        return sub not in GIT_BARE_FORM_WRITES
-    if sub in GIT_FIRST_WORD_FORMS:
-        return arguments[0] in GIT_FIRST_WORD_FORMS[sub] and not any(
-            token.startswith("-") and token not in GIT_FIRST_WORD_FORMS[sub]
-            for token in arguments[1:]
-        )
+def _check_git_checkout(*, arguments: list[str], context: _Context) -> str | None:
+    """Only `git checkout -- <paths>`: discarding its own edits, never switching branch."""
+    if FLAGS_END not in arguments:
+        return "switch branches (only `git checkout -- <paths>`)"
+    cut = arguments.index(FLAGS_END)
+    if any(token not in GIT_CHECKOUT_FLAGS for token in arguments[:cut]):
+        return "switch branches (only `git checkout -- <paths>`)"
+    return _git_paths_problem(paths=arguments[cut + 1 :], context=context, is_root_allowed=True)
+
+
+def _check_git_restore(*, arguments: list[str], context: _Context) -> str | None:
+    parsed = _parse_flags(
+        tokens=arguments, flags=GIT_RESTORE_FLAGS, value_flags=GIT_RESTORE_VALUE_FLAGS
+    )
+    if parsed is None:
+        return "run git restore with those flags"
+    found, paths = parsed
+    has_source = bool(GIT_RESTORE_VALUE_FLAGS.intersection(found))
+    return _git_paths_problem(paths=paths, context=context, is_root_allowed=not has_source)
+
+
+def _check_git_plain_write(*, sub: str, arguments: list[str], context: _Context) -> str | None:
+    """add, commit, reset, mv and rm: known flags only, and paths the run could edit itself."""
+    flags, value_flags, checks_paths = GIT_WRITE_FORMS[sub]
+    parsed = _parse_flags(tokens=arguments, flags=flags, value_flags=value_flags)
+    if parsed is None:
+        return f"run git {sub} with those flags"
+    if checks_paths:
+        return _git_paths_problem(paths=parsed[1], context=context)
+    return None
+
+
+# Per subcommand: flags that stand alone, flags that take a value, whether paths are checked.
+GIT_WRITE_FORMS: dict[str, tuple[frozenset[str], frozenset[str], bool]] = {
+    "add": (GIT_ADD_FLAGS, frozenset(), False),
+    "commit": (GIT_COMMIT_FLAGS, GIT_COMMIT_VALUE_FLAGS, False),
+    "reset": (GIT_RESET_FLAGS, frozenset(), False),
+    "mv": (GIT_MV_FLAGS, frozenset(), True),
+    "rm": (GIT_RM_FLAGS, frozenset(), True),
+}
+
+
+def _check_git_merge(*, arguments: list[str]) -> str | None:
+    for token in arguments:
+        if token not in GIT_MERGE_FLAGS and not token.startswith(f"{GIT_REMOTE}/"):
+            return f"merge {token} (only {GIT_REMOTE}/<branch>)"
+    return None
+
+
+def _check_git_write(*, sub: str, arguments: list[str], context: _Context) -> str | None:
+    if not context.is_work:
+        return f"run git {sub} (this run only reads)"
+    if not context.is_in_roots:
+        return f"run git {sub} outside this task's own worktree"
+    if sub == "push":
+        return _check_git_push(arguments=arguments, context=context)
+    if sub == "checkout":
+        return _check_git_checkout(arguments=arguments, context=context)
+    if sub == "restore":
+        return _check_git_restore(arguments=arguments, context=context)
+    if sub == "merge":
+        return _check_git_merge(arguments=arguments)
+    if sub in GIT_WRITE_FORMS:
+        return _check_git_plain_write(sub=sub, arguments=arguments, context=context)
+    return f"run git {sub}"
+
+
+def _is_exact_form(*, sub: str, arguments: list[str]) -> bool:
+    """Whether the arguments are one of the few read-only forms the subcommand has."""
+    for form in GIT_EXACT_FORMS[sub]:
+        if len(form) == len(arguments) and all(
+            (GIT_NAME.match(given) is not None and not given.startswith("-"))
+            if expected == GIT_NAME_SLOT
+            else given == expected
+            for expected, given in zip(form, arguments, strict=True)
+        ):
+            return True
+    return False
+
+
+def _is_git_listing(*, arguments: list[str]) -> bool:
+    """Whether `git branch` or `git tag` with these arguments only lists."""
     flags = [token for token in arguments if token.startswith("-")]
     if any(flag not in GIT_BRANCH_LIST_FLAGS | GIT_BRANCH_QUERY_FLAGS for flag in flags):
         return False
@@ -640,32 +959,72 @@ def _is_git_listing(*, sub: str, arguments: list[str]) -> bool:
     return has_query or not _positionals(tokens=arguments)
 
 
+def _is_plain_fetch(*, arguments: list[str]) -> bool:
+    """`git fetch [origin [names]]`: nothing that writes or deletes a local branch."""
+    if any(token.startswith("-") and token not in GIT_FETCH_FLAGS for token in arguments):
+        return False
+    positionals = _positionals(tokens=arguments)
+    if positionals[:1] not in ([], [GIT_REMOTE]):
+        return False
+    return all(GIT_NAME.match(name) for name in positionals[1:])
+
+
 def _check_git(*, tokens: list[str], context: _Context) -> str | None:
     """None when allowed, else what was refused."""
     if len(tokens) < 2 or tokens[1].startswith("-"):
         return "run git with global options"
     sub, arguments = tokens[1], tokens[2:]
-    refused = _has_flag(tokens=arguments, flags=GIT_REFUSED_FLAG_PREFIXES)
-    if refused or any(token.startswith("-O") for token in arguments):
-        return f"run git {sub} with {refused or '-O'}"
+    letters = GIT_GREP_PAGER_LETTER if sub == "grep" else ""
+    refused = _refused_flag(tokens=arguments, long_flags=GIT_REFUSED_LONG_FLAGS, letters=letters)
+    if refused:
+        return f"run git {sub} with {refused}"
     if sub in GIT_READ_SUBCOMMANDS:
         return None
+    shown = f"run git {sub} {' '.join(arguments)}".rstrip()
+    if sub == "fetch":
+        return None if _is_plain_fetch(arguments=arguments) else shown
+    if sub in GIT_EXACT_FORMS:
+        return None if _is_exact_form(sub=sub, arguments=arguments) else shown
     if sub in GIT_LISTING_SUBCOMMANDS:
-        if _is_git_listing(sub=sub, arguments=arguments):
-            return None
-        return f"run git {sub} {' '.join(arguments)}".rstrip()
-    if not context.is_work:
-        return f"run git {sub} (this run only reads)"
-    if sub == "push":
-        return _check_git_push(arguments=arguments, context=context)
-    if sub == "checkout":
-        # Only `git checkout -- <paths>`: discarding its own edits, never switching branch.
-        if "--" in arguments and not _positionals(tokens=arguments[: arguments.index("--")]):
-            return None
-        return "switch branches (only `git checkout -- <paths>`)"
-    if sub in GIT_WRITE_SUBCOMMANDS:
-        return _check_git_write(sub=sub, arguments=arguments, context=context)
-    return f"run git {sub}"
+        return None if _is_git_listing(arguments=arguments) else shown
+    return _check_git_write(sub=sub, arguments=arguments, context=context)
+
+
+def _check_gh_api(*, arguments: list[str]) -> str | None:
+    refusal = "call the GitHub API with anything but a plain read"
+    parsed = _parse_flags(tokens=arguments, flags=GH_API_FLAGS, value_flags=GH_API_VALUE_FLAGS)
+    if parsed is None:
+        return refusal
+    found, operands = parsed
+    methods = [found[flag] for flag in GH_API_METHOD_FLAGS if flag in found]
+    if any(method.upper() != GH_API_READ_METHOD for method in methods):
+        return refusal
+    if len(operands) != 1 or GH_GRAPHQL in operands[0]:
+        return refusal
+    return None
+
+
+def _check_gh_pr_write(*, verb: str, rest: list[str], context: _Context) -> str | None:
+    """`gh pr create` as a draft and `gh pr edit` of title and body, for its own branch."""
+    if not context.is_in_roots:
+        return f"run gh pr {verb} outside this task's own worktree"
+    if verb == "edit":
+        parsed = _parse_flags(tokens=rest, flags=frozenset(), value_flags=GH_PR_EDIT_FLAGS)
+        if parsed is None or parsed[1]:
+            return "edit anything but the title and body of its own branch's pull request"
+        return None
+    parsed = _parse_flags(
+        tokens=rest, flags=GH_PR_CREATE_FLAGS, value_flags=GH_PR_CREATE_VALUE_FLAGS
+    )
+    if parsed is None or parsed[1]:
+        return "run gh pr create with anything but a title, a body, a base and --draft"
+    found = parsed[0]
+    if not GH_PR_CREATE_DRAFT_FLAGS.intersection(found):
+        return "open a pull request that is not a draft (add --draft)"
+    heads = [found[flag] for flag in GH_PR_HEAD_FLAGS if flag in found]
+    if any(head != context.policy.branch for head in heads):
+        return "open a pull request from a branch other than its own"
+    return None
 
 
 def _check_gh(*, tokens: list[str], context: _Context) -> str | None:
@@ -675,23 +1034,14 @@ def _check_gh(*, tokens: list[str], context: _Context) -> str | None:
     if arguments[0] == GH_SEARCH:
         return None
     if arguments[0] == GH_API:
-        refused = _has_flag(tokens=arguments, flags=GH_API_WRITE_FLAGS)
-        if refused or any(GH_GRAPHQL in token for token in arguments):
-            return "call the GitHub API with anything but a plain read"
+        return _check_gh_api(arguments=arguments[1:])
+    if tuple(arguments) == GH_AUTH_STATUS:
         return None
     form = (arguments[0], arguments[1]) if len(arguments) > 1 else (arguments[0], "")
     if form in GH_READ_FORMS:
         return None
-    rest = arguments[2:]
-    if form == ("pr", "create") and context.is_work:
-        if not GH_PR_CREATE_DRAFT_FLAGS.intersection(rest):
-            return "open a pull request that is not a draft (add --draft)"
-        refused = _has_flag(tokens=rest, flags=tuple(GH_PR_CREATE_REFUSED))
-        return f"run gh pr create with {refused}" if refused else None
-    if form == ("pr", "edit") and context.is_work:
-        if not _is_only_flags_with_values(tokens=rest, flags=GH_PR_EDIT_FLAGS):
-            return "edit anything but the title and body of its own branch's pull request"
-        return None
+    if form[0] == "pr" and form[1] in ("create", "edit") and context.is_work:
+        return _check_gh_pr_write(verb=form[1], rest=arguments[2:], context=context)
     return f"run gh {' '.join(form).strip()}"
 
 
@@ -700,40 +1050,67 @@ def _check_spine(*, tokens: list[str], context: _Context) -> str | None:
     if tuple(arguments[:2]) in SPINE_READ_FORMS or tuple(arguments[:1]) in SPINE_READ_FORMS:
         return None
     if len(arguments) >= 2 and arguments[0] == "task" and arguments[1] in SPINE_OWN_TASK_VERBS:
-        rest = arguments[2:]
-        named = [rest[index + 1] for index, token in enumerate(rest[:-1]) if token == "--id"] + [
-            token.split("=", 1)[1] for token in rest if token.startswith("--id=")
-        ]
-        if named != [context.policy.task_id]:
+        flags, value_flags = SPINE_OWN_TASK_VERBS[arguments[1]]
+        parsed = _parse_flags(tokens=arguments[2:], flags=flags, value_flags=value_flags)
+        if parsed is None or parsed[1]:
+            return f"run spine task {arguments[1]} with those arguments"
+        if parsed[0].get(SPINE_ID_FLAG) != context.policy.task_id:
             return f"write to a task other than {context.policy.task_id}"
-        if _has_flag(tokens=rest, flags=(SPINE_STEP_FLAG,)):
-            return "move the task to another step (the runner does that)"
         return None
     return f"run spine {' '.join(arguments[:2])}".rstrip()
 
 
-def _check_sed(*, tokens: list[str]) -> str | None:
+def _check_sed(*, tokens: list[str], context: _Context) -> str | None:
     arguments = tokens[1:]
-    if len(arguments) >= 2 and arguments[0] == "-n" and SED_PRINT_SCRIPT.match(arguments[1]):
-        return None
-    return "run sed except to print lines (`sed -n '10,20p' file`)"
+    is_print = (
+        len(arguments) >= 2
+        and arguments[0] == "-n"
+        and SED_PRINT_SCRIPT.match(arguments[1]) is not None
+        and not any(token.startswith("-") for token in arguments[2:])
+    )
+    return None if is_print else "run sed except to print lines (`sed -n '10,20p' file`)"
+
+
+def _file_write_flag_problem(*, name: str, flags: Sequence[str]) -> str | None:
+    for flag in flags:
+        if name == "chmod":
+            is_known = flag in CHMOD_FLAGS
+        else:
+            is_target_first = name in TARGET_FIRST_COMMANDS and TARGET_FIRST_LETTER in flag
+            is_known = FILE_WRITE_FLAG.match(flag) is not None and not is_target_first
+        if not is_known:
+            return f"run {name} with {flag}"
+    return None
 
 
 def _check_file_write(*, tokens: list[str], context: _Context) -> str | None:
     name = tokens[0]
     if not context.is_work:
         return f"run {name} (this run only reads)"
-    targets = _positionals(tokens=tokens[1:])
+    head = _before_flags_end(tokens=tokens[1:])
+    flags = [token for token in head if token.startswith("-")]
+    targets = _positionals(tokens=head) + list(tokens[1 + len(head) + 1 :])
+    problem = _file_write_flag_problem(name=name, flags=flags)
+    if problem:
+        return problem
     if name == "chmod":
+        if not targets or not CHMOD_MODE.match(targets[0]):
+            return "run chmod without a plain mode first (`chmod u+x file`)"
         targets = targets[1:]
-    if name == "cp" and len(targets) >= 2:
-        # Sources may sit anywhere readable; only the destination is written.
-        targets = targets[-1:]
+    sources: list[str] = []
+    if name in TARGET_FIRST_COMMANDS and len(targets) >= 2:
+        sources = targets[:-1]
+        if name == "cp":
+            # Sources may sit anywhere readable; only the destination is written.
+            targets = targets[-1:]
     if not targets:
         return f"run {name} with no target"
     for target in targets:
-        if not is_writable_path(raw=target, cwd=context.cwd, policy=context.policy):
-            return f"change {target}: it is outside this task's own folders"
+        problem = _write_problem(raw=target, context=context)
+        if problem:
+            return problem
+    if any(_may_be_link(raw=source, cwd=context.cwd) for source in sources):
+        context.fresh.append(_lexical(raw=targets[-1], cwd=context.cwd))
     return None
 
 
@@ -741,28 +1118,85 @@ def _matches_prefix(*, tokens: list[str], prefixes: Sequence[tuple[str, ...]]) -
     return any(prefix and tuple(tokens[: len(prefix)]) == prefix for prefix in prefixes)
 
 
+def _check_work_command(*, tokens: list[str], context: _Context) -> str | None:
+    """A test, lint or build command from the list, without flags that run something else."""
+    shown = " ".join(tokens[:3])
+    prefixes = (*DEFAULT_WORK_PREFIXES, *context.policy.bash_allow)
+    if not context.is_work or not _matches_prefix(tokens=tokens, prefixes=prefixes):
+        return f"run `{shown}`: it is not on the list for this run"
+    name = tokens[0]
+    for token in tokens[1:]:
+        flag = token.partition("=")[0]
+        for refused in REFUSED_AFTER_PREFIX.get(name, ()):
+            is_short = len(refused) == SHORT_FLAG_LENGTH
+            if flag == refused or (is_short and token.startswith(refused)):
+                return f"run `{shown}` with {token}"
+        if name in ASSIGNMENT_REFUSED_COMMANDS and "=" in token:
+            return f"run `{shown}` with {token}"
+    return None
+
+
 def _check_redirects(*, command: SimpleCommand, context: _Context) -> str | None:
     for target in command.redirects:
         if target in HARMLESS_REDIRECT_TARGETS:
             continue
-        if not is_writable_path(raw=target, cwd=context.cwd, policy=context.policy):
-            return f"write to {target}"
+        problem = _token_problem(token=target, context=context)
+        if problem is None and not context.is_work:
+            problem = f"write to {target} (this run only reads)"
+        problem = problem or _write_problem(raw=target, context=context)
+        if problem:
+            return problem
     return None
 
 
 def _check_cd(*, tokens: list[str], context: _Context) -> str | None:
-    """`cd` is always allowed; later paths on the line are read from where it lands."""
-    context.cwd = _resolved(raw=tokens[1] if len(tokens) > 1 else "~", cwd=context.cwd)
+    """`cd <one existing folder>`; later paths on the line are read from where it lands."""
+    arguments = tokens[1:]
+    if len(arguments) > 1 or any(token.startswith("-") for token in arguments):
+        return "run cd with anything but one folder"
+    target = arguments[0] if arguments else HOME_WORD
+    if _has_glob(text=target):
+        return f"cd to {target}: name the folder, a pattern is not checked"
+    landing = _resolved(raw=target, cwd=context.cwd)
+    if not landing.is_dir():
+        return f"cd to {target}: it is not a folder that exists yet"
+    context.cwd = landing
     return None
 
 
+def _is_recursive_read(*, tokens: list[str]) -> bool:
+    name, arguments = tokens[0], tokens[1:]
+    if name in RECURSIVE_READERS:
+        return True
+    if name not in GREP_COMMANDS:
+        return False
+    return (
+        _refused_flag(
+            tokens=arguments,
+            long_flags=GREP_RECURSIVE_LONG_FLAGS,
+            letters=GREP_RECURSIVE_LETTERS,
+        )
+        is not None
+    )
+
+
 def _check_plain_read(*, tokens: list[str], context: _Context) -> str | None:
-    refused = _has_flag(tokens=tokens[1:], flags=REFUSED_FLAGS.get(tokens[0], ()))
-    return f"run {tokens[0]} with {refused}" if refused else None
-
-
-def _check_sed_tokens(*, tokens: list[str], context: _Context) -> str | None:
-    return _check_sed(tokens=tokens)
+    name = tokens[0]
+    refused = _refused_flag(
+        tokens=tokens[1:],
+        long_flags=REFUSED_LONG_FLAGS.get(name, ()),
+        letters=REFUSED_FLAG_LETTERS.get(name, ""),
+        word_prefixes=REFUSED_WORD_PREFIXES.get(name, ()),
+    )
+    if refused:
+        return f"run {name} with {refused}"
+    if name == "uniq":
+        named = [word for word in _positionals(tokens=tokens[1:]) if not word.isdigit()]
+        if len(named) > 1:
+            return "run uniq with an output file"
+    if _is_recursive_read(tokens=tokens):
+        return _recursive_read_problem(tokens=tokens, context=context)
+    return None
 
 
 CommandCheck = Callable[..., "str | None"]
@@ -771,7 +1205,7 @@ COMMAND_CHECKS: dict[str, CommandCheck] = {
     "git": _check_git,
     "gh": _check_gh,
     "spine": _check_spine,
-    "sed": _check_sed_tokens,
+    "sed": _check_sed,
     **{name: _check_file_write for name in FILE_WRITE_COMMANDS},
     **{name: _check_plain_read for name in SIMPLE_READ_COMMANDS - {"sed"}},
 }
@@ -792,16 +1226,11 @@ def _check_simple(*, command: SimpleCommand, context: _Context) -> str | None:
     if "=" in name and not name.startswith(("-", "/", ".")):
         return "set a variable in front of a command"
     for token in tokens[1:]:
-        if not token.startswith("-") and is_secret_path(raw=token, cwd=context.cwd):
-            return f"touch {token}: it holds credentials"
-    check = COMMAND_CHECKS.get(name)
-    if check is not None:
-        return check(tokens=tokens, context=context)
-    if context.is_work and _matches_prefix(
-        tokens=tokens, prefixes=(*DEFAULT_WORK_PREFIXES, *context.policy.bash_allow)
-    ):
-        return None
-    return f"run `{' '.join(tokens[:3])}`: it is not on the list for this run"
+        problem = _token_problem(token=token, context=context)
+        if problem:
+            return problem
+    check = COMMAND_CHECKS.get(name, _check_work_command)
+    return check(tokens=tokens, context=context)
 
 
 def check_bash(
@@ -812,11 +1241,14 @@ def check_bash(
         commands = split_command_line(command=command)
     except ShellRefusal as refusal:
         return _refuse(policy=policy, what=f"use {refusal} in a shell command")
-    context = _Context(policy=policy, cwd=cwd, branch_of=branch_of)
+    try:
+        context = _Context(policy=policy, cwd=cwd.expanduser().resolve(), branch_of=branch_of)
+    except (OSError, RuntimeError):
+        return _refuse(policy=policy, what="run a command from a folder it cannot read")
     for simple in commands:
         try:
             problem = _check_simple(command=simple, context=context)
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError, re.error):
             problem = "run a command it could not read"
         if problem:
             return _refuse(policy=policy, what=problem)
@@ -829,6 +1261,24 @@ def check_bash(
 def _text(*, tool_input: dict[str, object], key: str) -> str:
     value = tool_input.get(key)
     return value if isinstance(value, str) else ""
+
+
+def _read_tool_problem(*, tool_name: str, tool_input: dict[str, object], cwd: Path) -> str:
+    """Empty unless a Read, Grep or Glob call would read credentials."""
+    target = _text(tool_input=tool_input, key="file_path") or _text(
+        tool_input=tool_input, key="path"
+    )
+    pattern = _text(tool_input=tool_input, key="pattern") if tool_name == GLOB_TOOL else ""
+    # A pattern may carry its own folder: `/somewhere/*` searches there, not in `path`.
+    literal = pattern[: min((pattern.index(c) for c in GLOB_CHARS if c in pattern), default=0)]
+    for raw in (target, os.path.dirname(literal)):
+        if raw and is_secret_path(raw=raw, cwd=cwd):
+            return f"read {raw}: it holds credentials"
+    if tool_name == GREP_TOOL and _holds_secrets(raw=target or ".", cwd=cwd):
+        return (
+            f"search all of {target or cwd}: credentials are kept under it; name a narrower folder"
+        )
+    return ""
 
 
 def decide(
@@ -859,12 +1309,8 @@ def decide(
             )
         return ALLOW
     if tool_name == READ_TOOL or tool_name in SEARCH_TOOLS:
-        target = _text(tool_input=tool_input, key="file_path") or _text(
-            tool_input=tool_input, key="path"
-        )
-        if target and is_secret_path(raw=target, cwd=here):
-            return _refuse(policy=policy, what=f"read {target}: it holds credentials")
-        return ALLOW
+        problem = _read_tool_problem(tool_name=tool_name, tool_input=tool_input, cwd=here)
+        return _refuse(policy=policy, what=problem) if problem else ALLOW
     if tool_name in HARMLESS_TOOLS:
         return ALLOW
     if tool_name in AGENT_TOOLS:

@@ -31,6 +31,7 @@ OUTPUT_FILE_NAME = "output.json"
 ERROR_FILE_NAME = "error.log"
 GUARD_LOG_FILE_NAME = "guard.log"
 HOOK_TIMEOUT_SECONDS = 30
+HOOK_ON_FAILURE = "block"
 SHELL_ENV_VAR = "SHELL"
 PATH_ENV_VAR = "PATH"
 SHELL_PATH_TIMEOUT_SECONDS = 20
@@ -141,7 +142,13 @@ def spine_binary(*, search_path: str | None = None) -> str:
 def guard_settings(*, spine: str) -> str:
     """Settings for the run: every tool call goes through the guard, which fails closed."""
     command = f"{shlex.quote(spine)} guard worker || exit 2"
-    hook = {"type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECONDS}
+    hook = {
+        "type": "command",
+        "command": command,
+        "timeout": HOOK_TIMEOUT_SECONDS,
+        # A guard that runs out of time must refuse, not wave the call through.
+        "onFailure": HOOK_ON_FAILURE,
+    }
     return json.dumps({"hooks": {"PreToolUse": [{"matcher": HOOK_MATCH_ALL, "hooks": [hook]}]}})
 
 
