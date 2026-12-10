@@ -206,6 +206,36 @@ def test_machine_comes_from_the_owner_and_a_pr_url_becomes_a_link() -> None:
 # ---- metrics ---------------------------------------------------------------------------------
 
 
+def test_a_row_carries_what_was_typed_and_when_and_where() -> None:
+    task = _task(
+        task_id="T6",
+        step="suggested",
+        said_at="2026-12-07T17:12:05-05:00",
+        said_in="/home/someone/dev/widgets",
+    ).with_section(name="Request", text="make sure old\nitems cannot enter")
+    board = build_board(tasks=[task], now=NOW)
+    row = board.group(key="suggested").rows[0].as_dict()
+    assert row["request"] == "make sure old\nitems cannot enter"
+    assert row["said_at"] == "2026-12-07T17:12:05-05:00"
+    assert row["said_in"] == "/home/someone/dev/widgets"
+
+
+def test_a_suggestion_shows_the_sentence_under_its_title_in_the_terminal() -> None:
+    suggested = _task(task_id="T6", step="suggested").with_section(
+        name="Request", text="make sure old\nitems cannot enter"
+    )
+    saved = _task(task_id="T7", step="saved")
+    lines = render_board(board=build_board(tasks=[suggested, saved], now=NOW), show_all=True)
+    assert '       you said: "make sure old items cannot enter"' in lines.splitlines()
+    assert lines.count("you said:") == 1
+
+
+def test_the_page_shows_what_was_typed_under_a_suggestion() -> None:
+    page = render_page()
+    assert "taskSection(taskSaidLabel(t),t.request)" in page
+    assert "startsOpen=t.step==='suggested'" in page
+
+
 def test_feedback_share_counts_accepted_cards_per_kind() -> None:
     tasks = [
         _task(task_id="T1", step="working", card="c", kind="code"),
@@ -237,7 +267,7 @@ def test_tiny_and_waived_tasks_are_counted() -> None:
 
 def test_the_terminal_layout_matches_the_product_doc() -> None:
     tasks = [
-        _task(task_id="T38", step="needs_you", goal="permissions-v2", ticket="COP-212"),
+        _task(task_id="T38", step="needs_you", goal="sharing-v2", ticket="ABC-212"),
         _task(
             task_id="T36", step="working", hours_ago=30, owner="devbox:s1", card=CARD_WITH_CHECKLIST
         ),
@@ -247,7 +277,7 @@ def test_the_terminal_layout_matches_the_product_doc() -> None:
     lines = text.splitlines()
     assert lines[0] == "NEEDS YOU (1)"
     assert lines[1].startswith("T38    Task T38")
-    assert "permissions-v2" in lines[1] and "COP-212" in lines[1]
+    assert "sharing-v2" in lines[1] and "ABC-212" in lines[1]
     working = next(line for line in lines if line.startswith("T36"))
     assert "no goal yet" in working and "none" in working
     assert working.endswith("1 of 2 done · devbox · updated 30 h ago · STALE")

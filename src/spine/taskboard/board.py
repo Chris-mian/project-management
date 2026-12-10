@@ -107,6 +107,10 @@ class BoardRow:
     branch: str
     worktree: str
     links: tuple[tuple[str, str], ...]
+    # What Chris typed, and when and where, so a row can be judged without opening its file.
+    request: str = ""
+    said_at: str = ""
+    said_in: str = ""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -130,6 +134,9 @@ class BoardRow:
             "branch": self.branch,
             "worktree": self.worktree,
             "links": [{"label": label, "url": url} for label, url in self.links],
+            "request": self.request,
+            "said_at": self.said_at,
+            "said_in": self.said_in,
         }
 
 
@@ -384,6 +391,9 @@ def build_row(*, task: Task, now: datetime) -> BoardRow:
         branch=task.branch,
         worktree=task.worktree,
         links=links,
+        request=task.request,
+        said_at=task.field(key="said_at"),
+        said_in=task.field(key="said_in"),
     )
 
 

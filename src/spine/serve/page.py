@@ -516,6 +516,17 @@ function taskSection(label,text){
   return box;
 }
 
+// "you said · Dec 7, 5:12 PM · in widgets": when and where the request was typed.
+function taskSaidLabel(t){
+  const parts=['you said'];
+  const at=t.said_at?new Date(t.said_at):null;
+  if(at&&!isNaN(at))parts.push(at.toLocaleString([],
+    {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}));
+  const folder=(t.said_in||'').split('/').filter(Boolean).pop();
+  if(folder)parts.push('in '+folder);
+  return parts.join(' · ');
+}
+
 function taskFacts(t){
   const facts=el('div','kfacts');
   (t.links||[]).forEach(l=>{const a=document.createElement('a');a.href=l.url;
@@ -528,8 +539,11 @@ function taskFacts(t){
 function taskRow(t){
   const row=document.createElement('details');
   row.className='krow'+(t.stale?' is-stale':'');
-  row.open=openTaskRows.has(t.id);
-  row.addEventListener('toggle',()=>{row.open?openTaskRows.add(t.id):openTaskRows.delete(t.id)});
+  // A suggestion starts open: its title is a guess, and the sentence under it is what was said.
+  const startsOpen=t.step==='suggested',flipKey=startsOpen?'-'+t.id:t.id;
+  row.open=startsOpen?!openTaskRows.has(flipKey):openTaskRows.has(flipKey);
+  row.addEventListener('toggle',()=>{
+    (row.open!==startsOpen)?openTaskRows.add(flipKey):openTaskRows.delete(flipKey)});
   const head=document.createElement('summary');
   head.append(el('span','kid',t.id),el('span','ktitle',t.title),
     el('span','kgoal',t.goal||NO_GOAL),el('span','kticket',t.ticket||NO_TICKET),
@@ -538,7 +552,8 @@ function taskRow(t){
   if(when)head.append(el('span','kwhen',when));
   if(t.stale)head.append(el('span','sev warn','stale'));
   const body=el('div','kbody');
-  [taskSection('card',t.card),taskSection('result so far',t.result),
+  [taskSection(taskSaidLabel(t),t.request),taskSection('card',t.card),
+   taskSection('result so far',t.result),
    taskSection('what is missing',t.missing),
    taskSection('open questions',(t.questions||[]).map(q=>'- '+q).join('\\n'))]
     .filter(Boolean).forEach(n=>body.append(n));
@@ -921,7 +936,7 @@ def render_page() -> str:
     </div>
     <form id="pickform">
       <select id="project" aria-label="Project"></select>
-      <input id="task" placeholder="describe a task, e.g. close the trashed-clip leak on the feed"
+      <input id="task" placeholder="describe a task, e.g. fix the slow search page"
              aria-label="Task">
       <button type="submit">Preview</button>
     </form>

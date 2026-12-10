@@ -15,6 +15,9 @@ NO_TICKET = "none"
 STALE_MARK = "STALE"
 ELLIPSIS = "…"
 PERCENT = 100
+SUGGESTED_STEP = "suggested"
+SAID_WIDTH = 110
+SAID_INDENT = " " * (ID_WIDTH + len(COLUMN_GAP))
 
 
 def _fit(*, text: str, width: int) -> str:
@@ -34,7 +37,21 @@ def _tail(*, row: BoardRow) -> str:
     return " · ".join(parts)
 
 
+def _said_line(*, row: BoardRow) -> str:
+    """What was typed, on one line. A suggestion's title is a guess; this is the sentence."""
+    said = " ".join(row.request.split())
+    clipped = said if len(said) <= SAID_WIDTH else said[: SAID_WIDTH - 1] + ELLIPSIS
+    return f'{SAID_INDENT}you said: "{clipped}"'
+
+
 def render_row(*, row: BoardRow) -> str:
+    line = _columns(row=row)
+    if row.step == SUGGESTED_STEP and row.request:
+        return line + "\n" + _said_line(row=row)
+    return line
+
+
+def _columns(*, row: BoardRow) -> str:
     return COLUMN_GAP.join(
         (
             _fit(text=row.task_id, width=ID_WIDTH),
