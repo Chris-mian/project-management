@@ -23,3 +23,5 @@ def offline_classifier(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("spine.classify.AnthropicClassifier", refuse_to_reach_the_api)
     # No test may start a real `claude` process either.
     monkeypatch.setenv("SPINE_MODEL_CLI", "off")
+    # Nor may a board or CLI write start the background runner.
+    monkeypatch.setenv("SPINE_TASKRUN_KICK", "off")
