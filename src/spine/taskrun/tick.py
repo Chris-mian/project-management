@@ -29,7 +29,7 @@ from ..constants import (
     TASK_STEP_WORKING,
 )
 from ..guard.worker import PHASE_CARD, PHASE_WORK, RunPolicy
-from ..paths import task_cards_dir, tasks_dir
+from ..paths import task_cards_dir, tasks_dir, visible_files
 from ..task.messages import AUTHOR_YOU, MESSAGES_READ_FIELD, messages, unread
 from ..task.model import Task, now_stamp
 from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_name
@@ -308,8 +308,7 @@ class Runner:
         return tasks_dir() / RESULTS_DIR_NAME / task_id
 
     def _sync_results(self, *, task_id: str) -> None:
-        folder = self._results_dir(task_id=task_id)
-        files = [path for path in folder.rglob("*") if path.is_file()] if folder.is_dir() else []
+        files = visible_files(folder=self._results_dir(task_id=task_id))
         if files:
             sync(paths=files, message=f"task {task_id}: results", wait_seconds=0)
 

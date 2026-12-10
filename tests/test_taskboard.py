@@ -599,6 +599,8 @@ def test_a_row_carries_the_files_a_background_run_left(tmp_path: Path) -> None:
     folder.mkdir(parents=True)
     (folder / "note.md").write_text("the answer", encoding="utf-8")
     (folder / "big.txt").write_text("x" * 30_000, encoding="utf-8")
+    (folder / ".tool").mkdir()
+    (folder / ".tool" / "bookkeeping").write_text("not a result", encoding="utf-8")
     row = build_board(tasks=[task], now=NOW).as_dict()
     files = next(group for group in row["groups"] if group["tasks"])["tasks"][0]["result_files"]
     assert [(entry["name"], entry["text"]) for entry in files] == [

@@ -29,7 +29,7 @@ from ..constants import (
     TASK_STEP_WORKING,
     TASK_UNSET,
 )
-from ..paths import tasks_dir
+from ..paths import tasks_dir, visible_files
 from ..task.messages import messages, unread
 from ..task.model import Task
 from ..taskrun.constants import (
@@ -417,10 +417,8 @@ RESULT_FILE_MAX_CHARS = 20_000
 def _result_files(*, task_id: str) -> tuple[tuple[str, str, str], ...]:
     """The files a background run left for the task, with their text when short enough."""
     folder = tasks_dir() / RESULTS_DIR_NAME / task_id
-    if not folder.is_dir():
-        return ()
     found = []
-    for path in sorted(item for item in folder.rglob("*") if item.is_file())[:RESULT_FILES_SHOWN]:
+    for path in visible_files(folder=folder)[:RESULT_FILES_SHOWN]:
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):

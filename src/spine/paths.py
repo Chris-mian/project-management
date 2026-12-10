@@ -28,6 +28,9 @@ XDG_STATE_HOME_ENV_VAR = "XDG_STATE_HOME"
 DEFAULT_STATE_DIR = Path(".local/state")
 
 
+HIDDEN_PREFIX = "."
+
+
 def spine_home() -> Path:
     """Root of spine's own state, overridable for tests and alternate setups."""
     override = os.environ.get(SPINE_HOME_ENV_VAR)
@@ -78,6 +81,19 @@ def claude_config_dir() -> Path:
     """Chris's claude-config folder: `$SPINE_CLAUDE_CONFIG_DIR`, else ~/dev/docs/claude-config."""
     override = os.environ.get(SPINE_CLAUDE_CONFIG_DIR_ENV_VAR)
     return Path(override or DEFAULT_CLAUDE_CONFIG_DIR).expanduser()
+
+
+def visible_files(*, folder: Path) -> list[Path]:
+    """The files under `folder`, sorted, leaving out hidden ones and those in hidden folders:
+    tools leave their own bookkeeping there, and it is nobody's result."""
+    if not folder.is_dir():
+        return []
+    return sorted(
+        path
+        for path in folder.rglob("*")
+        if path.is_file()
+        and not any(part.startswith(HIDDEN_PREFIX) for part in path.relative_to(folder).parts)
+    )
 
 
 def task_cards_dir() -> Path:
