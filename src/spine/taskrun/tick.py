@@ -1,0 +1,449 @@
+"""One pass of the runner: file what finished, then start what is waiting.
+
+A pass is short and leaves the runs it starts going on their own, so it can be called every
+minute and again whenever a task or message arrives.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from ..constants import (
+    TASK_CLOSED_STEPS,
+    TASK_FEEDBACK_GENERAL_LINE,
+    TASK_SECTION_FEEDBACK,
+    TASK_STEP_CARD_READY,
+    TASK_STEP_GO,
+    TASK_STEP_IN_REVIEW,
+    TASK_STEP_NEEDS_YOU,
+    TASK_STEP_SAVED,
+    TASK_STEP_SUGGESTED,
+    TASK_STEP_WORKING,
+)
+from ..guard.worker import PHASE_CARD, PHASE_WORK, RunPolicy
+from ..paths import task_cards_dir, tasks_dir
+from ..task.messages import AUTHOR_YOU, MESSAGES_READ_FIELD, messages, unread
+from ..task.model import Task, now_stamp
+from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_name
+from ..task.sync import sync
+from ..taskboard.board import parse_stamp
+from ..tasksweep.constants import DEFAULT_CLAUDE_PROJECTS_DIR
+from .config import RunnerConfig
+from .constants import (
+    AUTO_CARD_SOURCES,
+    CODE_KIND,
+    FIELD_MACHINE,
+    FIELD_PREPARED_BY,
+    FIELD_REPO,
+    FIELD_RUN,
+    FIELD_SESSION,
+    FIELD_STARTED,
+    FIELD_STATE,
+    PREPARED_BY_RUNNER,
+    RESULTS_DIR_NAME,
+    RUN_BACKGROUND,
+    STATE_PREPARING,
+    STATE_WORKING,
+    SWEEP_SOURCE,
+    TICK_LOCK_DIR_NAME,
+)
+from .launch import Launcher, LaunchError, LaunchSpec
+from .prompts import CARD_SCHEMA, WORK_SCHEMA, card_prompt, resume_prompt, work_prompt
+from .results import read_output, settle_card, settle_failure, settle_work
+from .state import Run, RunStore
+from .worktree import WorktreeError, ensure_worktree
+
+LOCK_PID_FILE_NAME = "pid"
+TRANSCRIPT_SUFFIX = ".jsonl"
+RUN_GONE_DETAIL = "the run is no longer on this machine (it may have restarted)."
+OVERDUE_DETAIL = "it ran past its {minutes}-minute limit and was stopped."
+STEPS_BEFORE_GO = (TASK_STEP_SAVED, TASK_STEP_CARD_READY)
+STEPS_AFTER_GO = (TASK_STEP_WORKING, TASK_STEP_NEEDS_YOU, TASK_STEP_IN_REVIEW)
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    """What the runner should start for one task."""
+
+    task: Task
+    phase: str
+    messages: tuple[str, ...] = ()
+    is_resume: bool = False
+
+
+@dataclass(slots=True)
+class TickReport:
+    """What one pass did, a line each."""
+
+    lines: list[str] = field(default_factory=list)
+
+    def note(self, *, text: str) -> None:
+        self.lines.append(text)
+
+
+def _is_ours(*, task: Task) -> bool:
+    """Whether the runner, not a live session, carries this task."""
+    return (
+        task.field(key=FIELD_RUN) == RUN_BACKGROUND
+        or task.field(key=FIELD_PREPARED_BY) == PREPARED_BY_RUNNER
+    )
+
+
+def _is_auto_card(*, task: Task, config: RunnerConfig, has_session: bool) -> bool:
+    """Whether a task nobody carded should get a card without anyone asking: it was handed off
+    (not started in a session) after the runner was switched on."""
+    since = parse_stamp(text=config.since)
+    if since is None or has_session:
+        return False
+    if task.source in AUTO_CARD_SOURCES:
+        created = parse_stamp(text=task.created_at)
+        return created is not None and created >= since
+    if task.source == SWEEP_SOURCE:
+        # A suggestion becomes `saved` only when it is kept.
+        kept = parse_stamp(text=task.updated_at)
+        return kept is not None and kept >= since
+    return False
+
+
+def plan_for(*, task: Task, config: RunnerConfig, has_session: bool) -> Plan | None:
+    """What to start for this task now, or None."""
+    if task.step in TASK_CLOSED_STEPS or task.step == TASK_STEP_SUGGESTED:
+        return None
+    pending = tuple(message.text for message in unread(task=task))
+    ours = _is_ours(task=task)
+    if not task.has_card:
+        wants_card = ours or _is_auto_card(task=task, config=config, has_session=has_session)
+        if task.step == TASK_STEP_SAVED and wants_card:
+            return Plan(task=task, phase=PHASE_CARD, messages=pending)
+        # A reply on a task whose card failed asks for another try.
+        if task.step == TASK_STEP_NEEDS_YOU and ours and pending:
+            return Plan(task=task, phase=PHASE_CARD, messages=pending)
+        return None
+    if not ours:
+        return None
+    if task.step in STEPS_BEFORE_GO:
+        return Plan(task=task, phase=PHASE_CARD, messages=pending) if pending else None
+    if task.step == TASK_STEP_GO:
+        return Plan(task=task, phase=PHASE_WORK, messages=pending) if task.go_by else None
+    if task.step in STEPS_AFTER_GO and pending:
+        return Plan(task=task, phase=PHASE_WORK, messages=pending, is_resume=True)
+    return None
+
+
+def _process_exists(*, pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+@contextmanager
+def tick_lock(*, directory: Path) -> Iterator[bool]:
+    """Yield True when this pass holds the lock, False when another live pass does.
+
+    The lock names its holder's pid, so one left by a pass that died is taken over; a pass
+    that is only slow (creating a worktree) keeps it.
+    """
+    lock_dir = directory / TICK_LOCK_DIR_NAME
+    pid_file = lock_dir / LOCK_PID_FILE_NAME
+    directory.mkdir(parents=True, exist_ok=True)
+    for _attempt in range(2):
+        try:
+            lock_dir.mkdir()
+        except FileExistsError:
+            try:
+                holder = int(pid_file.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                holder = 0
+            if holder and _process_exists(pid=holder):
+                yield False
+                return
+            shutil.rmtree(lock_dir, ignore_errors=True)
+            continue
+        pid_file.write_text(str(os.getpid()), encoding="utf-8")
+        try:
+            yield True
+        finally:
+            shutil.rmtree(lock_dir, ignore_errors=True)
+        return
+    yield False
+
+
+class Runner:
+    """Settles finished runs and starts new ones, within the settings' limits."""
+
+    def __init__(
+        self,
+        *,
+        config: RunnerConfig,
+        store: TaskStore,
+        runs: RunStore,
+        launcher: Launcher,
+        sessions: SessionTasks | None = None,
+        now: datetime | None = None,
+        projects_dir: Path | None = None,
+        guard_check: Callable[[], str] | None = None,
+    ) -> None:
+        self.config = config
+        self.store = store
+        self.runs = runs
+        self.launcher = launcher
+        self.sessions = sessions or SessionTasks()
+        self.now = now or datetime.now().astimezone()
+        self.projects_dir = projects_dir or Path(DEFAULT_CLAUDE_PROJECTS_DIR).expanduser()
+        # Returns why no run may start, or empty. Asked once a pass, only when one would start.
+        self.guard_check = guard_check
+        self._guard_problem: str | None = None
+
+    def tick(self) -> TickReport:
+        report = TickReport()
+        with tick_lock(directory=self.runs.directory) as is_held:
+            if not is_held:
+                report.note(text="another pass is running")
+                return report
+            self._settle_finished(report=report)
+            self._recover_lost(report=report)
+            self._start_waiting(report=report)
+        return report
+
+    # --- settle ------------------------------------------------------------------------
+
+    def _limit_minutes(self, *, run: Run) -> int:
+        limits = self.config.card if run.phase == PHASE_CARD else self.config.work
+        return limits.max_minutes
+
+    def _is_overdue(self, *, run: Run) -> bool:
+        started = parse_stamp(text=run.started_at)
+        if started is None:
+            return False
+        return self.now - started > timedelta(minutes=self._limit_minutes(run=run))
+
+    def _settle_finished(self, *, report: TickReport) -> None:
+        for run in self.runs.all():
+            if self.launcher.is_alive(run=run):
+                if not self._is_overdue(run=run):
+                    continue
+                self.launcher.stop(run=run)
+                detail = OVERDUE_DETAIL.format(minutes=self._limit_minutes(run=run))
+                self._fail(task_id=run.task_id, is_card=run.phase == PHASE_CARD, detail=detail)
+                report.note(text=f"{run.task_id}: stopped, {detail}")
+            else:
+                self._settle(run=run, report=report)
+            self.runs.remove(task_id=run.task_id)
+
+    def _settle(self, *, run: Run, report: TickReport) -> None:
+        output = read_output(run=run)
+        settle = settle_card if run.phase == PHASE_CARD else settle_work
+        try:
+            task = settle(store=self.store, task_id=run.task_id, output=output)
+        except TaskNotFoundError:
+            report.note(text=f"{run.task_id}: its task file is gone; result dropped")
+            return
+        self._sync_results(task_id=run.task_id)
+        report.note(text=f"{run.task_id}: {run.phase} run filed, now {task.step}")
+
+    def _fail(self, *, task_id: str, is_card: bool, detail: str) -> None:
+        try:
+            settle_failure(store=self.store, task_id=task_id, is_card=is_card, detail=detail)
+        except TaskNotFoundError:
+            return
+
+    def _recover_lost(self, *, report: TickReport) -> None:
+        """A task marked as running here with no run on file would otherwise wait forever."""
+        known = {run.task_id for run in self.runs.all()}
+        for task in self.store.open_tasks():
+            state = task.field(key=FIELD_STATE)
+            if state not in (STATE_PREPARING, STATE_WORKING) or task.task_id in known:
+                continue
+            if task.field(key=FIELD_MACHINE) != machine_name():
+                continue
+            self._fail(
+                task_id=task.task_id, is_card=state == STATE_PREPARING, detail=RUN_GONE_DETAIL
+            )
+            report.note(text=f"{task.task_id}: {RUN_GONE_DETAIL}")
+
+    def _results_dir(self, *, task_id: str) -> Path:
+        return tasks_dir() / RESULTS_DIR_NAME / task_id
+
+    def _sync_results(self, *, task_id: str) -> None:
+        folder = self._results_dir(task_id=task_id)
+        files = [path for path in folder.rglob("*") if path.is_file()] if folder.is_dir() else []
+        if files:
+            sync(paths=files, message=f"task {task_id}: results", wait_seconds=0)
+
+    # --- start -------------------------------------------------------------------------
+
+    def _start_waiting(self, *, report: TickReport) -> None:
+        running = {run.task_id for run in self.runs.all()}
+        room = self.config.max_parallel - len(running)
+        for task in self.store.open_tasks():
+            if room <= 0:
+                return
+            if task.task_id in running:
+                continue
+            has_session = bool(self.sessions.sessions_for(task_id=task.task_id))
+            plan = plan_for(task=task, config=self.config, has_session=has_session)
+            if plan is None:
+                continue
+            if not self._guard_holds(report=report):
+                return
+            if self._start(plan=plan, report=report):
+                room -= 1
+
+    def _guard_holds(self, *, report: TickReport) -> bool:
+        """Whether runs may start: the guard has been shown to stop a run from writing."""
+        if self.guard_check is None:
+            return True
+        if self._guard_problem is None:
+            self._guard_problem = self.guard_check()
+            if self._guard_problem:
+                report.note(text=f"nothing started, the guard check failed: {self._guard_problem}")
+        return not self._guard_problem
+
+    def _start(self, *, plan: Plan, report: TickReport) -> bool:
+        task_id = plan.task.task_id
+        is_card = plan.phase == PHASE_CARD
+        try:
+            spec = self._card_spec(plan=plan) if is_card else self._work_spec(plan=plan)
+            run = self.launcher.start(
+                spec=spec, runs=self.runs, claude_binary=self.config.claude_binary
+            )
+        except (LaunchError, WorktreeError) as problem:
+            self._fail(task_id=task_id, is_card=is_card, detail=str(problem))
+            report.note(text=f"{task_id}: could not start: {problem}")
+            return False
+        self.runs.save(run=run)
+        self.store.edit(
+            task_id=task_id,
+            message=f"background {plan.phase} run started",
+            change=lambda task: _mark_started(task=task, plan=plan, run=run),
+        )
+        report.note(text=f"{task_id}: {plan.phase} run started")
+        return True
+
+    def _default_cwd(self) -> Path:
+        return self.config.default_cwd or Path.home()
+
+    def _card_spec(self, *, plan: Plan) -> LaunchSpec:
+        task = plan.task
+        said_in = Path(task.field(key="said_in") or "")
+        cwd = said_in if task.field(key="said_in") and said_in.is_dir() else self._default_cwd()
+        limits = self.config.card
+        return LaunchSpec(
+            task_id=task.task_id,
+            cwd=cwd,
+            prompt=card_prompt(
+                task=task,
+                cards_dir=task_cards_dir(),
+                repo_keys=[repo.key for repo in self.config.repos],
+                corrections=plan.messages,
+            ),
+            schema=CARD_SCHEMA,
+            limits=limits,
+            policy=RunPolicy(
+                task_id=task.task_id,
+                phase=PHASE_CARD,
+                cwd=cwd,
+                mcp_read=limits.mcp_read,
+                allow_web_search=limits.allow_web_search,
+            ),
+            session_id=str(uuid.uuid4()),
+        )
+
+    def _has_transcript(self, *, session_id: str) -> bool:
+        if not session_id or not self.projects_dir.is_dir():
+            return False
+        return any(self.projects_dir.glob(f"*/{session_id}{TRANSCRIPT_SUFFIX}"))
+
+    def _work_spec(self, *, plan: Plan) -> LaunchSpec:
+        task = plan.task
+        results = self._results_dir(task_id=task.task_id)
+        results.mkdir(parents=True, exist_ok=True)
+        repo_key = task.field(key=FIELD_REPO)
+        repo = self.config.repo(key=repo_key)
+        branch, base, worktree, bash_allow = "", "", "", ()
+        if task.kind == CODE_KIND:
+            if repo is None:
+                raise LaunchError(
+                    f"the card names no repository this runner knows ({repo_key or 'none'}). "
+                    "Reply with the repository, or add it to task-runner.json."
+                )
+            cwd, branch = ensure_worktree(repo=repo, task=task, prefix=self.config.branch_prefix)
+            worktree, base, bash_allow = str(cwd), repo.base, repo.bash_allow
+            roots: tuple[Path, ...] = (cwd, results)
+        else:
+            cwd = repo.path if repo is not None and repo.path.is_dir() else self._default_cwd()
+            roots = (results,)
+        previous = task.field(key=FIELD_SESSION)
+        is_resume = plan.is_resume and self._has_transcript(session_id=previous)
+        prompt = (
+            resume_prompt(task_id=task.task_id, messages=plan.messages)
+            if is_resume
+            else work_prompt(
+                task=task,
+                cwd=cwd,
+                roots=roots,
+                results_dir=results,
+                branch=branch,
+                base=base,
+                test_commands=bash_allow,
+            )
+        )
+        limits = self.config.work
+        return LaunchSpec(
+            task_id=task.task_id,
+            cwd=cwd,
+            prompt=prompt,
+            schema=WORK_SCHEMA,
+            limits=limits,
+            policy=RunPolicy(
+                task_id=task.task_id,
+                phase=PHASE_WORK,
+                cwd=cwd,
+                roots=roots,
+                branch=branch,
+                bash_allow=tuple(tuple(command.split()) for command in bash_allow),
+                mcp_read=limits.mcp_read,
+                allow_web_search=limits.allow_web_search,
+            ),
+            session_id=previous if is_resume else str(uuid.uuid4()),
+            is_resume=is_resume,
+            worktree=worktree,
+            branch=branch,
+        )
+
+
+def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
+    """Record on the task that a run has it, and that the run was given Chris's messages."""
+    is_card = plan.phase == PHASE_CARD
+    handed_over = sum(1 for message in messages(task=plan.task) if message.author == AUTHOR_YOU)
+    fields: dict[str, object] = {
+        FIELD_RUN: RUN_BACKGROUND,
+        FIELD_STATE: STATE_PREPARING if is_card else STATE_WORKING,
+        FIELD_MACHINE: machine_name(),
+        FIELD_STARTED: run.started_at,
+        MESSAGES_READ_FIELD: str(handed_over),
+    }
+    if not is_card:
+        fields.update({"step": TASK_STEP_WORKING, FIELD_SESSION: run.session_id})
+        if run.worktree:
+            fields.update({"worktree": run.worktree, "branch": run.branch})
+    task = task.with_fields(fields=fields)
+    if is_card and plan.task.has_card:
+        # What he said about a card is what the next cards of this kind learn from.
+        for text in plan.messages:
+            task = task.with_line_appended(
+                name=TASK_SECTION_FEEDBACK,
+                line=f"- {now_stamp()} {TASK_FEEDBACK_GENERAL_LINE}: {text}",
+            )
+    return task.with_log_entry(event=f"background {plan.phase} run started")

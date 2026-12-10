@@ -12,6 +12,7 @@ from spine.cli import SUBCOMMAND_MODULES, main
 from spine.task.store import SessionTasks, TaskStore
 
 EXIT_UNKNOWN_TASK = 4
+EXIT_BAD_VALUE = 5
 EXIT_WRONG_STEP = 7
 
 
@@ -167,3 +168,56 @@ def test_bind_current_waive(capsys: pytest.CaptureFixture[str]) -> None:
     view = json.loads(run(capsys, "current", "--session", "s1", "--json")[1][0])
     assert view["waived"] is True
     assert TaskStore().get(task_id="T1").waived.startswith("no card ")
+
+
+# ---- the message thread ----------------------------------------------------------------------
+
+
+def _count_kicks(*, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    kicks: list[str] = []
+    monkeypatch.setattr("spine.taskrun.api.kick", lambda: kicks.append("kick"))
+    return kicks
+
+
+def test_say_adds_a_message_and_kicks_the_runner(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kicks = _count_kicks(monkeypatch=monkeypatch)
+    run(capsys, "add", "widgets")
+    assert run(capsys, "say", "--id", "T1", "--text", "use the  backend_api")[1] == ["T1\tsaved"]
+    assert kicks == ["kick"]
+    assert "you: use the backend_api" in TaskStore().get(task_id="T1").section(name="Messages")
+    assert main(["task", "say", "--id", "T404", "--text", "x"]) == EXIT_UNKNOWN_TASK
+    assert main(["task", "say", "--id", "T1", "--text", "  "]) == EXIT_BAD_VALUE
+    assert kicks == ["kick"], "a refused message must not start the runner"
+
+
+def test_inbox_prints_unread_and_take_marks_them_read(capsys: pytest.CaptureFixture[str]) -> None:
+    run(capsys, "add", "widgets")
+    assert run(capsys, "inbox", "--id", "T1") == (0, [])
+    run(capsys, "say", "--id", "T1", "--text", "first")
+    run(capsys, "say", "--id", "T1", "--text", "second")
+    code, lines = run(capsys, "inbox", "--id", "T1")
+    assert code == 0
+    assert [line.split(" ", 1)[1] for line in lines] == ["first", "second"]
+    assert run(capsys, "inbox", "--id", "T1")[1] == lines, "without --take nothing is consumed"
+    assert run(capsys, "inbox", "--id", "T1", "--take")[1] == lines
+    assert run(capsys, "inbox", "--id", "T1", "--take") == (0, [])
+    assert TaskStore().get(task_id="T1").field(key="messages_read") == "2"
+    assert main(["task", "inbox", "--id", "T404"]) == EXIT_UNKNOWN_TASK
+
+
+def test_step_hands_over_new_messages_once(capsys: pytest.CaptureFixture[str]) -> None:
+    run(capsys, "add", "widgets")
+    assert run(capsys, "step", "--id", "T1", "--step", "working")[1] == ["T1\tworking"]
+    assert "messages_read" not in TaskStore().get(task_id="T1").fields
+    run(capsys, "say", "--id", "T1", "--text", "also cover ABC-212")
+    run(capsys, "say", "--id", "T1", "--text", "and the docs")
+    assert run(capsys, "step", "--id", "T1")[1] == [
+        "T1\tworking",
+        "New messages for this task:",
+        "- also cover ABC-212",
+        "- and the docs",
+    ]
+    assert run(capsys, "step", "--id", "T1")[1] == ["T1\tworking"]
+    assert run(capsys, "inbox", "--id", "T1") == (0, [])

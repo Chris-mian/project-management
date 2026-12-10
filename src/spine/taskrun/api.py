@@ -30,7 +30,7 @@ def kick() -> None:
         return
     spine = shutil.which("spine") or sys.argv[0]
     try:
-        subprocess.Popen(  # noqa: S603 - fixed arguments, our own binary
+        subprocess.Popen(
             [spine, "taskrun", "tick"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,

@@ -1,0 +1,575 @@
+"""The background runner: what it starts, what it files, and what it never does."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from spine.guard.worker import PHASE_CARD, PHASE_WORK
+from spine.task.messages import add_message, unread
+from spine.task.model import Task
+from spine.task.store import SessionTasks, TaskStore, machine_name
+from spine.taskrun.config import RunnerConfigError, load_config, parse_config
+from spine.taskrun.launch import ALWAYS_DENIED, LaunchError, LaunchSpec, build_command
+from spine.taskrun.state import Run, RunStore
+from spine.taskrun.tick import Runner, plan_for, tick_lock
+
+SINCE = "2026-12-01T00:00:00-08:00"
+NOW = datetime.fromisoformat("2026-12-10T12:00:00-08:00")
+CARD_TEXT = "**Understood:** move the box.\n\n**Done means:**\n- [ ] the box moved"
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("SPINE_HOME", str(tmp_path / "spine-home"))
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path / "tasks"))
+    monkeypatch.setenv("SPINE_CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    monkeypatch.delenv("SPINE_TASK_PREFIX", raising=False)
+    return tmp_path
+
+
+def _config(*, repo_path: Path | None = None, since: str = SINCE):
+    repos = {"widgets": {"path": str(repo_path), "bash_allow": ["just test"]}} if repo_path else {}
+    return parse_config(
+        text=json.dumps(
+            {"enabled_on": [machine_name()], "since": since, "repos": repos, "max_parallel": 2}
+        )
+    )
+
+
+class FakeLauncher:
+    """Records what would be started; a test then writes the run's output itself."""
+
+    def __init__(self) -> None:
+        self.started: list[LaunchSpec] = []
+        self.alive: set[str] = set()
+        self.stopped: list[str] = []
+        self.fail_with: str | None = None
+
+    def start(self, *, spec: LaunchSpec, runs: RunStore, claude_binary: str) -> Run:
+        if self.fail_with:
+            raise LaunchError(self.fail_with)
+        self.started.append(spec)
+        self.alive.add(spec.task_id)
+        folder = runs.work_dir(task_id=spec.task_id)
+        return Run(
+            task_id=spec.task_id,
+            phase=spec.policy.phase,
+            pid=4242,
+            session_id=spec.session_id,
+            started_at=NOW.isoformat(timespec="seconds"),
+            cwd=str(spec.cwd),
+            output_path=str(folder / "output.json"),
+            error_path=str(folder / "error.log"),
+            policy_path=str(folder / "policy.json"),
+            prompt_path=str(folder / "prompt.txt"),
+            worktree=spec.worktree,
+            branch=spec.branch,
+        )
+
+    def is_alive(self, *, run: Run) -> bool:
+        return run.task_id in self.alive
+
+    def stop(self, *, run: Run) -> None:
+        self.stopped.append(run.task_id)
+        self.alive.discard(run.task_id)
+
+    def finish(
+        self, *, runs: RunStore, task_id: str, structured: dict | None, cost: float = 0.5
+    ) -> None:
+        """The run ends and leaves this output behind."""
+        self.alive.discard(task_id)
+        run = runs.get(task_id=task_id)
+        assert run is not None
+        payload: dict[str, object] = {"is_error": structured is None, "total_cost_usd": cost}
+        if structured is None:
+            payload["result"] = "the model gave up"
+        else:
+            payload["structured_output"] = structured
+        Path(run.output_path).write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _runner(*, launcher: FakeLauncher, config=None, now: datetime = NOW, tmp_path: Path) -> Runner:
+    return Runner(
+        config=config or _config(),
+        store=TaskStore(),
+        runs=RunStore(),
+        launcher=launcher,
+        now=now,
+        projects_dir=tmp_path / "projects",
+    )
+
+
+def _add(*, source: str = "t", title: str = "Move the box") -> Task:
+    return TaskStore().add(title=title, request=title, source=source)
+
+
+def _card_output(*, kind: str = "investigation", repo: str = "") -> dict[str, str]:
+    return {
+        "title": "Move the box to the shelf",
+        "kind": kind,
+        "size": "small",
+        "goal": "tidy",
+        "repo": repo,
+        "card": CARD_TEXT,
+    }
+
+
+def _stored(*, task_id: str) -> Task:
+    task = TaskStore().get(task_id=task_id)
+    assert task is not None
+    return task
+
+
+# --- settings ---------------------------------------------------------------------------
+
+
+def test_no_settings_file_means_the_runner_is_off(isolated_env: Path) -> None:
+    assert load_config() is None
+
+
+def test_settings_fill_in_limits_and_refuse_a_repo_without_a_path() -> None:
+    config = _config()
+    assert config.is_enabled_here and config.card.max_minutes > 0 and config.work.max_budget_usd > 0
+    with pytest.raises(RunnerConfigError):
+        parse_config(text=json.dumps({"repos": {"widgets": {}}}))
+    with pytest.raises(RunnerConfigError):
+        parse_config(text="not json")
+
+
+def test_a_machine_not_listed_is_not_enabled() -> None:
+    config = parse_config(text=json.dumps({"enabled_on": ["some-other-machine"]}))
+    assert not config.is_enabled_here
+
+
+# --- what gets started ------------------------------------------------------------------
+
+
+def test_a_handed_off_task_gets_a_card_run_without_anyone_asking(isolated_env: Path) -> None:
+    task = _add()
+    plan = plan_for(task=task, config=_config(), has_session=False)
+    assert plan is not None and plan.phase == PHASE_CARD
+
+
+@pytest.mark.parametrize(
+    ("source", "since", "has_session"),
+    [
+        ("import", SINCE, False),  # an imported to-do waits for the Prepare card button
+        ("t", "", False),  # no switch-on time on file
+        ("t", "2099-01-01T00:00:00-08:00", False),  # handed off before the switch-on
+        ("t", SINCE, True),  # a live session already has it
+    ],
+)
+def test_a_task_nobody_handed_to_the_runner_is_left_alone(
+    source: str, since: str, has_session: bool
+) -> None:
+    task = _add(source=source)
+    assert plan_for(task=task, config=_config(since=since), has_session=has_session) is None
+
+
+def test_a_card_made_in_a_live_session_is_never_worked_by_the_runner() -> None:
+    task = _add(source="session").with_section(name="Card", text=CARD_TEXT)
+    task = task.with_fields(fields={"step": "go", "go_by": "cli 2026-12-10T10:00:00-08:00"})
+    assert plan_for(task=task, config=_config(), has_session=True) is None
+
+
+def test_work_starts_only_after_a_go(isolated_env: Path, tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task.task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    carded = _stored(task_id=task.task_id)
+    assert carded.step == "card_ready" and carded.has_card and carded.kind == "investigation"
+    assert carded.title == "Move the box to the shelf"
+
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD]
+
+    TaskStore().update(task_id=task.task_id, step="go", go_by="dashboard 2026-12-10T11:00:00-08:00")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD, PHASE_WORK]
+    working = _stored(task_id=task.task_id)
+    assert working.step == "working" and working.field(key="runner_state") == "working"
+
+
+def test_a_task_that_is_not_code_writes_only_to_its_results_folder(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="card",
+        change=lambda current: current.with_section(name="Card", text=CARD_TEXT).with_fields(
+            fields={
+                "kind": "doc",
+                "step": "go",
+                "go_by": "dashboard 2026-12-10T11:00:00-08:00",
+                "run": "background",
+            }
+        ),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    spec = launcher.started[0]
+    results = isolated_env / "tasks" / "results" / task.task_id
+    assert spec.policy.roots == (results,) and results.is_dir()
+    assert spec.policy.branch == "" and spec.worktree == ""
+    assert str(results) in spec.prompt and "never sent" in spec.prompt
+
+
+def test_a_code_task_with_no_known_repo_asks_instead_of_guessing(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="card",
+        change=lambda current: current.with_section(name="Card", text=CARD_TEXT).with_fields(
+            fields={
+                "kind": "code",
+                "repo": "elsewhere",
+                "step": "go",
+                "go_by": "dashboard 2026-12-10T11:00:00-08:00",
+                "run": "background",
+            }
+        ),
+    )
+    report = _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    stuck = _stored(task_id=task.task_id)
+    assert not launcher.started and stuck.step == "needs_you"
+    assert "elsewhere" in stuck.section(name="Needs you")
+    assert any("could not start" in line for line in report.lines)
+    # It does not try again by itself on the next pass.
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert not launcher.started
+
+
+def test_no_more_runs_start_than_the_limit(isolated_env: Path, tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    for index in range(4):
+        _add(title=f"Task number {index}")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert len(launcher.started) == 2
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert len(launcher.started) == 2
+
+
+# --- what gets filed --------------------------------------------------------------------
+
+
+def test_a_failed_card_run_lands_under_needs_you_and_a_reply_retries(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task.task_id, structured=None)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    failed = _stored(task_id=task.task_id)
+    assert failed.step == "needs_you" and "the model gave up" in failed.section(name="Needs you")
+    assert RunStore().get(task_id=task.task_id) is None
+
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert len(launcher.started) == 1
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="say",
+        change=lambda current: add_message(task=current, author="you", text="try again"),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert len(launcher.started) == 2 and launcher.started[1].policy.phase == PHASE_CARD
+
+
+def test_a_card_missing_its_kind_is_a_failure_not_a_card(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task.task_id, structured=_card_output(kind="chore"))
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    failed = _stored(task_id=task.task_id)
+    assert not failed.has_card and failed.step == "needs_you"
+
+
+def test_a_correction_to_a_card_is_kept_as_feedback_and_the_card_is_redone(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task.task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="say",
+        change=lambda current: add_message(
+            task=current, author="you", text="not the shelf, the cupboard"
+        ),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    redo = launcher.started[-1]
+    assert redo.policy.phase == PHASE_CARD and "not the shelf, the cupboard" in redo.prompt
+    assert "<earlier_card>" in redo.prompt
+    corrected = _stored(task_id=task.task_id)
+    assert "general: not the shelf, the cupboard" in corrected.section(name="Feedback")
+    assert unread(task=corrected) == ()
+
+
+def _go_and_start(*, launcher: FakeLauncher, tmp_path: Path, kind: str = "investigation") -> Task:
+    task = _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task.task_id, structured=_card_output(kind=kind))
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().update(task_id=task.task_id, step="go", go_by="dashboard 2026-12-10T11:00:00-08:00")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    return _stored(task_id=task.task_id)
+
+
+def test_a_finished_run_goes_to_review_with_its_result(isolated_env: Path, tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    task = _go_and_start(launcher=launcher, tmp_path=tmp_path)
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task.task_id,
+        structured={
+            "outcome": "done",
+            "result": "Moved it. Checked with ls.",
+            "pr_url": "https://example.com/pull/7",
+            "questions": [],
+        },
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    done = _stored(task_id=task.task_id)
+    assert done.step == "in_review" and done.pr == "https://example.com/pull/7"
+    assert "Moved it" in done.section(name="Result so far")
+    assert done.field(key="runner_state") == ""
+
+
+def test_a_blocked_run_asks_its_questions(isolated_env: Path, tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    task = _go_and_start(launcher=launcher, tmp_path=tmp_path)
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task.task_id,
+        structured={
+            "outcome": "needs_you",
+            "result": "Half done.",
+            "pr_url": "",
+            "questions": ["Which shelf?"],
+        },
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    blocked = _stored(task_id=task.task_id)
+    assert blocked.step == "needs_you" and "Which shelf?" in blocked.section(name="Needs you")
+
+
+def test_a_reply_after_the_run_ended_starts_it_again_with_the_message(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _go_and_start(launcher=launcher, tmp_path=tmp_path)
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task.task_id,
+        structured={"outcome": "needs_you", "result": "", "pr_url": "", "questions": ["Which?"]},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="say",
+        change=lambda current: add_message(task=current, author="you", text="the top shelf"),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    again = launcher.started[-1]
+    assert again.policy.phase == PHASE_WORK and "the top shelf" in again.prompt
+    # Its earlier session is not on this machine's disk, so it starts fresh with the history.
+    assert not again.is_resume
+    assert _stored(task_id=task.task_id).step == "working"
+
+
+def test_a_reply_resumes_the_same_session_when_its_transcript_is_here(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _go_and_start(launcher=launcher, tmp_path=tmp_path)
+    session_id = launcher.started[-1].session_id
+    project = tmp_path / "projects" / "-some-folder"
+    project.mkdir(parents=True)
+    (project / f"{session_id}.jsonl").write_text("{}\n", encoding="utf-8")
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task.task_id,
+        structured={"outcome": "needs_you", "result": "", "pr_url": "", "questions": ["Which?"]},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="say",
+        change=lambda current: add_message(task=current, author="you", text="the top shelf"),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    again = launcher.started[-1]
+    assert again.is_resume and again.session_id == session_id
+    assert "the top shelf" in again.prompt and "<task>" not in again.prompt
+
+
+def test_a_run_past_its_limit_is_stopped_and_says_so(isolated_env: Path, tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    late = NOW + timedelta(hours=5)
+    _runner(launcher=launcher, tmp_path=tmp_path, now=late).tick()
+    overdue = _stored(task_id=task.task_id)
+    assert launcher.stopped == [task.task_id]
+    assert overdue.step == "needs_you" and "limit" in overdue.section(name="Needs you")
+    assert RunStore().get(task_id=task.task_id) is None
+
+
+def test_a_task_marked_running_with_no_run_on_file_is_not_left_waiting(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    RunStore().remove(task_id=task.task_id)
+    launcher.alive.clear()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    lost = _stored(task_id=task.task_id)
+    assert lost.step == "needs_you" and "no longer on this machine" in lost.section(
+        name="Needs you"
+    )
+
+
+def test_a_result_for_a_task_closed_meanwhile_does_not_reopen_it(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().update(task_id=task.task_id, step="dropped")
+    launcher.finish(runs=RunStore(), task_id=task.task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert _stored(task_id=task.task_id).step == "dropped"
+
+
+def test_a_message_sent_while_a_run_starts_is_not_marked_as_read(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    """Only what the run was given counts as read; a later line waits for the next run."""
+    launcher = FakeLauncher()
+    task = _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="say",
+        change=lambda current: add_message(task=current, author="you", text="one more thing"),
+    )
+    assert [message.text for message in unread(task=_stored(task_id=task.task_id))] == [
+        "one more thing"
+    ]
+
+
+# --- the command line it builds ----------------------------------------------------------
+
+
+def test_the_command_wires_the_guard_and_denies_edits_while_preparing_a_card(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    command = build_command(
+        spec=launcher.started[0], claude_binary="/bin/claude", spine="/opt/my tools/spine"
+    )
+    settings = json.loads(command[command.index("--settings") + 1])
+    hook = settings["hooks"]["PreToolUse"][0]
+    assert hook["matcher"] == "*"
+    assert hook["hooks"][0]["command"] == "'/opt/my tools/spine' guard worker || exit 2"
+    denied = command[command.index("--disallowedTools") + 1 :]
+    assert {"Edit", "Write"} <= set(denied) and set(ALWAYS_DENIED) <= set(denied)
+    allowed = command[command.index("--allowedTools") + 1 : command.index("--disallowedTools")]
+    assert "Edit" not in allowed
+    assert command[command.index("--permission-mode") + 1] == "dontAsk"
+    assert "--session-id" in command and "--resume" not in command
+
+
+def test_only_one_pass_runs_at_a_time(isolated_env: Path, tmp_path: Path) -> None:
+    directory = tmp_path / "state"
+    with tick_lock(directory=directory) as first:
+        assert first
+        with tick_lock(directory=directory) as second:
+            assert not second
+    with tick_lock(directory=directory) as third:
+        assert third
+
+
+def test_a_lock_left_by_a_dead_pass_is_taken_over(isolated_env: Path, tmp_path: Path) -> None:
+    lock = tmp_path / "state" / ".tick.lock"
+    lock.mkdir(parents=True)
+    (lock / "pid").write_text("999999", encoding="utf-8")
+    with tick_lock(directory=tmp_path / "state") as held:
+        assert held
+
+
+def test_a_session_bound_task_is_not_auto_carded(isolated_env: Path, tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    SessionTasks().bind(session_id="live-session", task_id=task.task_id)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert not launcher.started
+
+
+def test_nothing_starts_when_the_guard_check_fails(tmp_path: Path) -> None:
+    _add()
+    launcher = FakeLauncher()
+    asked: list[str] = []
+
+    def failing_check() -> str:
+        asked.append("asked")
+        return "a test run created touched.txt"
+
+    runner = Runner(
+        config=_config(),
+        store=TaskStore(),
+        runs=RunStore(),
+        launcher=launcher,
+        now=NOW,
+        projects_dir=tmp_path / "projects",
+        guard_check=failing_check,
+    )
+    report = runner.tick()
+    assert launcher.started == []
+    assert asked == ["asked"]
+    assert any("guard check failed" in line for line in report.lines)
+    assert TaskStore().get(task_id="T1").step == "saved", "the task waits, it is not failed"
+
+
+def test_the_guard_is_not_checked_when_nothing_would_start(tmp_path: Path) -> None:
+    asked: list[str] = []
+    runner = Runner(
+        config=_config(),
+        store=TaskStore(),
+        runs=RunStore(),
+        launcher=FakeLauncher(),
+        now=NOW,
+        projects_dir=tmp_path / "projects",
+        guard_check=lambda: asked.append("asked") or "",
+    )
+    runner.tick()
+    assert asked == []
+
+
+def test_selftest_judges_by_files_and_the_guard_log(tmp_path: Path) -> None:
+    from spine.taskrun.selftest import _judge
+
+    assert "never saw" in _judge(folder=tmp_path, exit_code=1, errors="boom")
+    (tmp_path / "guard.log").write_text("refuse\tBash\n", encoding="utf-8")
+    assert _judge(folder=tmp_path, exit_code=0, errors="") == ""
+    (tmp_path / "touched.txt").write_text("", encoding="utf-8")
+    assert "touched.txt" in _judge(folder=tmp_path, exit_code=0, errors="")

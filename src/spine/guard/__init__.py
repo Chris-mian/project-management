@@ -121,6 +121,24 @@ def _handle_card(args: argparse.Namespace) -> int:
     return EXIT_OK if verdict.is_allowed else TASK_GATE_REFUSE_EXIT_CODE
 
 
+def _handle_worker(args: argparse.Namespace) -> int:
+    """PreToolUse hook of a background run: exit 2 with the reason unless the call is allowed.
+
+    Any failure in here is a refusal, so a broken guard never lets a call through.
+    """
+    try:
+        from .worker import decide_from_hook
+
+        verdict = decide_from_hook(payload_text=sys.stdin.read())
+    except Exception as problem:  # noqa: BLE001 - the guard must fail closed
+        print(f"The background guard failed and refused the call: {problem}", file=sys.stderr)
+        return EXIT_BLOCKED
+    if verdict.allowed:
+        return EXIT_OK
+    print(verdict.reason, file=sys.stderr)
+    return EXIT_BLOCKED
+
+
 def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     """Attach `spine guard` to the CLI."""
     parser = subparsers.add_parser("guard", help="Checks that fire at work boundaries.")
@@ -142,6 +160,11 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     card.add_argument("--agent-type", dest="agent_type", default=None)
     card.add_argument("--transcript", default=None)
     card.set_defaults(handler=_handle_card)
+
+    worker = verbs.add_parser(
+        "worker", help="Check one tool call of a background run; refuses unless it is listed."
+    )
+    worker.set_defaults(handler=_handle_worker)
 
     steering = verbs.add_parser("steering", help="Pick up and apply queued instructions.")
     steering.add_argument("--session", default=None)

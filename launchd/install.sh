@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Renders the launchd agents for this checkout and loads them. Re-run after editing a template
 # or moving the repo; each agent is booted out first so the running one is replaced, not doubled.
+#
+# With no arguments it loads every agent. Name labels to load only those:
+#   launchd/install.sh com.chrisliu.spine-task-runner
 set -euo pipefail
 
 readonly LAUNCHD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,11 +32,22 @@ bootstrap_once_the_old_service_is_gone() {
 }
 
 failed_labels=()
+wanted_labels=("$@")
+
+is_wanted() {
+  local label="$1" wanted
+  ((${#wanted_labels[@]} == 0)) && return 0
+  for wanted in "${wanted_labels[@]}"; do
+    [[ "$wanted" == "$label" ]] && return 0
+  done
+  return 1
+}
 
 for template in "$LAUNCHD_DIR"/*.plist.template; do
   plist_name="$(basename "$template" .template)"
   label="${plist_name%.plist}"
   target="$TARGET_DIR/$plist_name"
+  is_wanted "$label" || continue
 
   sed -e "s|__HOME__|$HOME|g" -e "s|__REPO__|$REPO_DIR|g" "$template" >"$target"
   plutil -lint "$target" >/dev/null

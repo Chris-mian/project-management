@@ -1,0 +1,11 @@
+# The background runner on Linux: one pass, started every minute by spine-task-runner.timer.
+# Install: copy both files to ~/.config/systemd/user/, then
+#   systemctl --user daemon-reload && systemctl --user enable --now spine-task-runner.timer
+# It does nothing unless task-runner.json exists and lists this machine.
+[Unit]
+Description=spine background task runner (one pass)
+
+[Service]
+Type=oneshot
+Environment=SHELL=/usr/bin/zsh
+ExecStart=%h/.local/bin/spine taskrun tick

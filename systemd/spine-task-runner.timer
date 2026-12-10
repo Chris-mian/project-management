@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the spine background task runner every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

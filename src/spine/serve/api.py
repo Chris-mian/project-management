@@ -31,6 +31,8 @@ TASK_BOARD_OK_FIELD = "task_board_ok"
 TASK_PROBLEM_COUNT_FIELD = "task_problem_count"
 TASKS_UNAVAILABLE = "tasks are unavailable"
 EMPTY_TASK_TITLE_MESSAGE = "a task needs a title"
+NO_TASK_NAMED_MESSAGE = "name a task"
+EMPTY_TASK_MESSAGE_TEXT = "type a message"
 
 
 def _doc_entry(*, doc: Doc) -> dict[str, object]:
@@ -236,24 +238,69 @@ def _task_write(*, write: Callable[[], Task], task_id: str) -> dict[str, object]
     return {OK_FIELD: True, "task_id": task.task_id, "step": task.step}
 
 
+def _kick_after(*, payload: dict[str, object]) -> dict[str, object]:
+    """Start a runner pass when the write landed, so the runner sees it at once."""
+    if payload.get(OK_FIELD):
+        try:
+            from ..taskrun import api as taskrun_api
+        except ImportError:
+            return payload
+        taskrun_api.kick()
+    return payload
+
+
 def task_add_payload(*, title: str) -> dict[str, object]:
     """Capture a task from the board's add box."""
     if not title.strip():
         return {ERROR_FIELD: EMPTY_TASK_TITLE_MESSAGE}
     from ..taskboard.actions import add_task
 
-    return _task_write(write=lambda: add_task(title=title.strip()), task_id="")
+    return _kick_after(payload=_task_write(write=lambda: add_task(title=title.strip()), task_id=""))
 
 
 def task_go_payload(*, task_id: str, updated_at: str) -> dict[str, object]:
     """Record a go from the dashboard for the card shown at `updated_at`."""
     if not task_id.strip():
-        return {ERROR_FIELD: "name a task"}
+        return {ERROR_FIELD: NO_TASK_NAMED_MESSAGE}
     from ..taskboard.actions import go_task
 
-    return _task_write(
-        write=lambda: go_task(task_id=task_id.strip(), seen_updated_at=updated_at),
-        task_id=task_id,
+    return _kick_after(
+        payload=_task_write(
+            write=lambda: go_task(task_id=task_id.strip(), seen_updated_at=updated_at),
+            task_id=task_id,
+        )
+    )
+
+
+def task_say_payload(*, task_id: str, text: str) -> dict[str, object]:
+    """Send one message from the board's reply box to a task's thread."""
+    if not task_id.strip():
+        return {ERROR_FIELD: NO_TASK_NAMED_MESSAGE}
+    if not text.strip():
+        return {ERROR_FIELD: EMPTY_TASK_MESSAGE_TEXT}
+    from ..task.messages import AUTHOR_YOU, add_message
+    from ..task.store import TaskStore
+
+    return _kick_after(
+        payload=_task_write(
+            write=lambda: TaskStore().edit(
+                task_id=task_id.strip(),
+                message="message from dashboard",
+                change=lambda task: add_message(task=task, author=AUTHOR_YOU, text=text),
+            ),
+            task_id=task_id,
+        )
+    )
+
+
+def task_prepare_payload(*, task_id: str) -> dict[str, object]:
+    """Hand a task to the background runner to prepare its card."""
+    if not task_id.strip():
+        return {ERROR_FIELD: NO_TASK_NAMED_MESSAGE}
+    from ..taskrun.api import request_card
+
+    return _kick_after(
+        payload=_task_write(write=lambda: request_card(task_id=task_id.strip()), task_id=task_id)
     )
 
 
@@ -262,7 +309,7 @@ def task_state_payload(*, task_id: str, action: str) -> dict[str, object]:
     from ..taskboard.actions import STATE_ACTIONS, change_state
 
     if not task_id.strip():
-        return {ERROR_FIELD: "name a task"}
+        return {ERROR_FIELD: NO_TASK_NAMED_MESSAGE}
     if action not in STATE_ACTIONS:
         return {ERROR_FIELD: f"unknown action {action!r}"}
     return _task_write(

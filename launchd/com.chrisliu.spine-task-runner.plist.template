@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The background runner, one pass a minute: files runs that finished, then starts a card or
+     an approved task that is waiting. A pass is short; the runs it starts carry on by
+     themselves. It does nothing unless task-runner.json exists and lists this machine.
+     Load only this agent with: launchd/install.sh com.chrisliu.spine-task-runner -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.chrisliu.spine-task-runner</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/.local/bin/spine</string>
+    <string>taskrun</string>
+    <string>tick</string>
+  </array>
+
+  <key>StartInterval</key>
+  <integer>60</integer>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/.local/state/spine/task-runner.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.local/state/spine/task-runner.log</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:__HOME__/.local/bin</string>
+    <key>SHELL</key>
+    <string>/bin/zsh</string>
+  </dict>
+
+  <key>LowPriorityIO</key>
+  <true/>
+</dict>
+</plist>

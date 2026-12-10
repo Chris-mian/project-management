@@ -1,0 +1,50 @@
+"""Names and defaults for the background runner."""
+
+from __future__ import annotations
+
+CONFIG_FILE_NAME = "task-runner.json"
+STATE_DIR_NAME = "taskrun"
+RESULTS_DIR_NAME = "results"
+TICK_LOCK_DIR_NAME = ".tick.lock"
+
+# Front matter the runner keeps on a task.
+FIELD_RUN = "run"
+RUN_BACKGROUND = "background"
+FIELD_STATE = "runner_state"
+STATE_QUEUED = "queued"
+STATE_PREPARING = "preparing"
+STATE_WORKING = "working"
+FIELD_SESSION = "runner_session"
+FIELD_MACHINE = "runner_machine"
+FIELD_STARTED = "runner_started"
+FIELD_REPO = "repo"
+FIELD_PREPARED_BY = "prepared_by"
+PREPARED_BY_RUNNER = "runner"
+
+# A task from one of these gets its card prepared without anyone asking.
+AUTO_CARD_SOURCES = frozenset({"t", "later", "dashboard", "missed", "slack"})
+SWEEP_SOURCE = "sweep"
+CODE_KIND = "code"
+CARD_SIZES = ("small", "big")
+
+DEFAULT_MAX_PARALLEL = 2
+DEFAULT_BRANCH_PREFIX = "task"
+DEFAULT_CLAUDE_BINARY = "claude"
+DEFAULT_BASE_REF = "origin/main"
+DEFAULT_CARD_MODEL = "claude-fable-5-2"
+DEFAULT_WORK_MODEL = "claude-opus-5-5"
+DEFAULT_CARD_MINUTES = 20
+DEFAULT_WORK_MINUTES = 180
+DEFAULT_CARD_BUDGET_USD = 3.0
+DEFAULT_WORK_BUDGET_USD = 25.0
+
+OUTCOME_DONE = "done"
+OUTCOME_NEEDS_YOU = "needs_you"
+OUTCOME_FAILED = "failed"
+OUTCOMES = (OUTCOME_DONE, OUTCOME_NEEDS_YOU, OUTCOME_FAILED)
+
+SLUG_MAX_CHARS = 40
+GIT_TIMEOUT_SECONDS = 180
+SETUP_TIMEOUT_SECONDS = 900
+PROCESS_CHECK_TIMEOUT_SECONDS = 10
+FAILURE_DETAIL_MAX_CHARS = 300

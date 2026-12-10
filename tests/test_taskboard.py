@@ -18,16 +18,19 @@ from spine.serve.api import (
     ERROR_FIELD,
     task_add_payload,
     task_go_payload,
+    task_prepare_payload,
+    task_say_payload,
     task_state_payload,
     tasks_payload,
     todos_payload,
 )
 from spine.serve.page import render_page
 from spine.serve.server import build_server
+from spine.task.messages import add_message, mark_read
 from spine.task.model import Task, new_task, parse_task, render_task
 from spine.task.store import TaskStore
 from spine.taskboard import build_board, render_board
-from spine.taskboard.board import group_key
+from spine.taskboard.board import group_key, status_clause
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=timezone(timedelta(hours=-8)))
 LOOPBACK = "127.0.0.1"
@@ -463,7 +466,10 @@ def test_routes_add_go_and_list_tasks(running_server: ThreadingHTTPServer) -> No
     assert state["step"] == "dropped"
 
 
-@pytest.mark.parametrize("path", ["/api/task/add", "/api/task/go", "/api/task/state"])
+@pytest.mark.parametrize(
+    "path",
+    ["/api/task/add", "/api/task/go", "/api/task/state", "/api/task/say", "/api/task/prepare"],
+)
 def test_task_writes_over_get_are_refused(running_server: ThreadingHTTPServer, path: str) -> None:
     with pytest.raises(HTTPError) as refused:
         urlopen(_url(server=running_server, path=f"{path}?id=T1&title=x&action=done"))
@@ -479,3 +485,107 @@ def test_the_page_puts_the_tasks_card_above_the_todo_card() -> None:
         assert label in page
     assert 'id="taskform"' in page and 'id="todoform"' in page
     assert "updated_at:t.updated_at" in page
+
+
+# ---- the message thread ----------------------------------------------------------------------
+
+
+def test_a_row_carries_its_messages_and_unread_count() -> None:
+    task = add_message(task=_task(task_id="T1", step="working"), author="you", text="one")
+    task = mark_read(task=add_message(task=task, author="worker", text="reply"))
+    task = add_message(task=task, author="you", text="two")
+    row = build_board(tasks=[task], now=NOW).group(key="working").rows[0]
+    assert [(author, text) for _, author, text in row.messages] == [
+        ("you", "one"),
+        ("worker", "reply"),
+        ("you", "two"),
+    ]
+    assert row.unread_count == 1
+    shown = row.as_dict()
+    assert [(entry["by"], entry["text"]) for entry in shown["messages"]] == [
+        ("you", "one"),
+        ("worker", "reply"),
+        ("you", "two"),
+    ]
+    assert shown["messages"][0]["at"] == row.messages[0][0]
+    assert shown["unread"] == 1
+    quiet = build_board(tasks=[_task(task_id="T2", step="working")], now=NOW)
+    assert quiet.group(key="working").rows[0].as_dict()["messages"] == []
+
+
+def test_say_and_prepare_write_and_kick_the_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    kicks: list[str] = []
+    monkeypatch.setattr("spine.taskrun.api.kick", lambda: kicks.append("kick"))
+    added = task_add_payload(title="Widgets")
+    assert added["ok"] is True and kicks == ["kick"]
+    payload = task_say_payload(task_id="T1", text="  use the backend_api ")
+    assert payload == {"ok": True, "task_id": "T1", "step": "saved"}
+    assert "you: use the backend_api" in _stored(task_id="T1").section(name="Messages")
+    assert kicks == ["kick"] * 2
+    assert task_prepare_payload(task_id="T1") == {"ok": True, "task_id": "T1", "step": "saved"}
+    assert _stored(task_id="T1").field(key="runner_state") == "queued"
+    assert kicks == ["kick"] * 3
+    shown = TaskStore().update(task_id="T1", step="card_ready")
+    assert task_go_payload(task_id="T1", updated_at=shown.updated_at)["step"] == "go"
+    assert kicks == ["kick"] * 4
+    refused = [
+        task_say_payload(task_id="", text="x"),
+        task_say_payload(task_id="T1", text="   "),
+        task_say_payload(task_id="T404", text="x"),
+        task_prepare_payload(task_id=" "),
+        task_prepare_payload(task_id="T404"),
+        task_add_payload(title=" "),
+        task_go_payload(task_id="T1", updated_at=""),
+    ]
+    assert refused[:2] == [{ERROR_FIELD: "name a task"}, {ERROR_FIELD: "type a message"}]
+    assert refused[2] == {ERROR_FIELD: "no task 'T404'"}
+    assert all(ERROR_FIELD in payload for payload in refused)
+    assert kicks == ["kick"] * 4, "a refused write must not start the runner"
+
+
+def test_routes_say_and_prepare(running_server: ThreadingHTTPServer) -> None:
+    _post(server=running_server, path="/api/task/add", fields={"title": "Widgets"})
+    said = _post(server=running_server, path="/api/task/say", fields={"id": "T1", "text": "hi"})
+    assert said == {"ok": True, "task_id": "T1", "step": "saved"}
+    prepared = _post(server=running_server, path="/api/task/prepare", fields={"id": "T1"})
+    assert prepared["ok"] is True
+    with urlopen(_url(server=running_server, path="/api/tasks")) as response:
+        board = json.loads(response.read().decode("utf-8"))
+    row = next(group for group in board["groups"] if group["key"] == "not_started")["tasks"][0]
+    assert [(entry["by"], entry["text"]) for entry in row["messages"]] == [("you", "hi")]
+    assert row["unread"] == 1
+    empty = _post(server=running_server, path="/api/task/say", fields={"id": "T1", "text": ""})
+    assert empty == {ERROR_FIELD: "type a message"}
+
+
+def test_the_page_has_the_thread_the_reply_box_and_prepare_card() -> None:
+    page = render_page()
+    assert "taskSection('messages'" in page
+    assert "send more to this task: a correction, an answer, extra context" in page
+    assert "taskAct('/api/task/say',{id:t.id,text:text})" in page
+    assert "if(TASK_CLOSED_STEPS.includes(t.step))return null;" in page
+    assert "taskDrafts" in page and "data-reply-for" in page
+    assert "t.step==='saved'&&!t.card" in page
+    assert "taskAct('/api/task/prepare',{id:t.id})" in page
+    assert "'Prepare card'" in page
+
+
+@pytest.mark.parametrize(
+    ("fields", "step", "expected"),
+    [
+        ({"runner_state": "preparing"}, "saved", "card being prepared in the background"),
+        ({"runner_state": "queued"}, "saved", "waiting for a free background slot"),
+        ({"runner_state": "working"}, "working", "working in the background"),
+        ({"run": "background"}, "go", "go given, starting in the background"),
+        ({}, "go", "go given, waiting for a session to pick it up"),
+        ({}, "in_review", "result ready: Done to accept, or reply to send it back"),
+        ({"runner_state": "working"}, "done", "done"),
+    ],
+)
+def test_status_says_what_the_background_runner_is_doing(
+    fields: dict[str, str], step: str, expected: str
+) -> None:
+    task = new_task(
+        task_id="T1", title="Widgets", request="Widgets", source="t", step=step
+    ).with_fields(fields=fields)
+    assert status_clause(task=task) == expected

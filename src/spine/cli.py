@@ -47,6 +47,7 @@ SUBCOMMAND_MODULES: tuple[str, ...] = (
     "taskimport",
     "taskfresh",
     "tasklearn",
+    "taskrun",
 )
 
 

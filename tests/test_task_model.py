@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from spine.constants import TASK_FIELDS, TASK_SECTIONS
+from spine.task.messages import Message, add_message, mark_read, messages, unread
 from spine.task.model import (
     InvalidTaskValueError,
     TaskParseError,
@@ -181,3 +182,62 @@ def test_task_to_dict_includes_card_flag() -> None:
     assert view["has_card"] is True
     assert view["priority_hint"] == "high"
     assert view["open_questions"] == 1
+
+
+# ---- the message thread ----------------------------------------------------------------------
+
+
+def _fresh_task():
+    return new_task(task_id="T8", title="Widgets", request="make widgets", source="t")
+
+
+def test_messages_survive_render_and_parse_and_sit_before_the_log() -> None:
+    task = add_message(task=_fresh_task(), author="you", text="  use the\n backend_api  ")
+    task = add_message(task=task, author="worker", text="on it")
+    reread = parse_task(text=render_task(task=task))
+    assert reread.section_names == (*TASK_SECTIONS[:-1], "Messages", TASK_SECTIONS[-1])
+    assert reread.request == "make widgets"
+    assert reread.section(name="Log").startswith("- ")
+    found = messages(task=reread)
+    assert [(found_message.author, found_message.text) for found_message in found] == [
+        ("you", "use the backend_api"),
+        ("worker", "on it"),
+    ]
+    assert all(found_message.stamp for found_message in found)
+    assert render_task(task=parse_task(text=render_task(task=reread))) == render_task(task=reread)
+
+
+def test_a_message_needs_text_and_a_known_author() -> None:
+    with pytest.raises(InvalidTaskValueError):
+        add_message(task=_fresh_task(), author="you", text="   ")
+    with pytest.raises(InvalidTaskValueError):
+        add_message(task=_fresh_task(), author="someone", text="hi")
+
+
+def test_lines_that_are_not_messages_are_skipped() -> None:
+    task = _fresh_task().with_section(
+        name="Messages",
+        text="- 2026-12-09T10:00:00-08:00 you: first\nfree text\n- stamp nobody: x",
+    )
+    assert messages(task=task) == (
+        Message(stamp="2026-12-09T10:00:00-08:00", author="you", text="first"),
+    )
+
+
+def test_unread_counts_only_your_messages_past_messages_read() -> None:
+    task = add_message(task=_fresh_task(), author="you", text="one")
+    task = add_message(task=task, author="worker", text="reply")
+    task = add_message(task=task, author="you", text="two")
+    assert [message.text for message in unread(task=task)] == ["one", "two"]
+    task = mark_read(task=task)
+    assert task.field(key="messages_read") == "2"
+    assert unread(task=task) == ()
+    task = add_message(task=task, author="you", text="three")
+    assert [message.text for message in unread(task=task)] == ["three"]
+
+
+@pytest.mark.parametrize("stored", ["", "lots", "-3", "1.5"])
+def test_an_invalid_messages_read_counts_as_none_read(stored: str) -> None:
+    task = add_message(task=_fresh_task(), author="you", text="one")
+    task = task.with_fields(fields={"messages_read": stored})
+    assert [message.text for message in unread(task=task)] == ["one"]

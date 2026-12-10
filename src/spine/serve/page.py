@@ -481,6 +481,9 @@ const openTaskRows=new Set(),openTaskGroups=new Set();
 const TASK_GO_STEPS=['saved','card_ready'];
 const TASK_CLOSED_STEPS=['done','dropped'];
 const NO_GOAL='no goal yet',NO_TICKET='none';
+const TASK_REPLY_HINT='send more to this task: a correction, an answer, extra context';
+// Typed into a task's reply box and not sent yet, by task id, so a board reload keeps it.
+const taskDrafts=new Map();
 
 function taskButton(label,run){
   const b=document.createElement('button');b.type='button';b.textContent=label;
@@ -491,9 +494,10 @@ function taskButton(label,run){
 async function taskAct(path,fields){
   try{
     const j=await postForm(path,fields).then(r=>r.json());
-    if(j.error){alert(j.error);return}
+    if(j.error){alert(j.error);return false}
     await keepingScroll(()=>loadTasks());
-  }catch(e){alert(e.message)}
+    return true;
+  }catch(e){alert(e.message);return false}
 }
 
 function taskActions(t){
@@ -502,6 +506,8 @@ function taskActions(t){
   // updated_at lets the server refuse a Go when the card changed after this page loaded.
   if(TASK_GO_STEPS.includes(t.step))acts.append(taskButton('Go',
     ()=>taskAct('/api/task/go',{id:t.id,updated_at:t.updated_at})));
+  if(t.step==='saved'&&!t.card)acts.append(taskButton('Prepare card',
+    ()=>taskAct('/api/task/prepare',{id:t.id})));
   if(t.step==='suggested')acts.append(taskButton('Keep',setState('keep')),
     taskButton('Discard',setState('discard')));
   if(!TASK_CLOSED_STEPS.includes(t.step))acts.append(taskButton('Done',setState('done')),
@@ -525,6 +531,40 @@ function taskSaidLabel(t){
   const folder=(t.said_in||'').split('/').filter(Boolean).pop();
   if(folder)parts.push('in '+folder);
   return parts.join(' · ');
+}
+
+function taskShortTime(stamp){
+  const at=stamp?new Date(stamp):null;
+  if(!at||isNaN(at))return stamp||'';
+  return at.toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+}
+
+function taskMessages(t){
+  const lines=(t.messages||[]).map(m=>taskShortTime(m.at)+' · '+m.by+': '+m.text);
+  return taskSection('messages',lines.join('\\n'));
+}
+
+// One line to send the task more: Enter or Send posts it, and the draft survives a reload.
+function taskReply(t){
+  if(TASK_CLOSED_STEPS.includes(t.step))return null;
+  const form=el('form','kreply');form.dataset.replyFor=t.id;
+  const box=document.createElement('input');
+  box.placeholder=TASK_REPLY_HINT;box.setAttribute('aria-label','Message to '+t.id);
+  box.value=taskDrafts.get(t.id)||'';
+  box.addEventListener('input',()=>{
+    box.value?taskDrafts.set(t.id,box.value):taskDrafts.delete(t.id)});
+  const send=document.createElement('button');send.type='submit';send.textContent='Send';
+  form.append(box,send);
+  form.addEventListener('submit',async ev=>{
+    ev.preventDefault();
+    const text=box.value.trim();
+    if(!text)return;
+    // Focus the box so the reload puts the cursor back in it, then clear the draft it restores.
+    box.focus({preventScroll:true});
+    taskDrafts.delete(t.id);
+    if(!await taskAct('/api/task/say',{id:t.id,text:text}))taskDrafts.set(t.id,box.value);
+  });
+  return form;
 }
 
 function taskFacts(t){
@@ -555,7 +595,8 @@ function taskRow(t){
   [taskSection(taskSaidLabel(t),t.request),taskSection('card',t.card),
    taskSection('result so far',t.result),
    taskSection('what is missing',t.missing),
-   taskSection('open questions',(t.questions||[]).map(q=>'- '+q).join('\\n'))]
+   taskSection('open questions',(t.questions||[]).map(q=>'- '+q).join('\\n')),
+   taskMessages(t),taskReply(t)]
     .filter(Boolean).forEach(n=>body.append(n));
   body.append(taskFacts(t),taskActions(t));
   row.append(head,body);
@@ -593,7 +634,13 @@ async function loadTasks(){
     const j=await fetch('/api/tasks').then(r=>r.json());
     if(j.error){swapIn(host,el('p','err',j.error));return}
     const shown=(j.groups||[]).filter(g=>g.count||g.key==='needs_you');
+    // Rebuilding the rows drops the focus; put it back in the reply box being typed in.
+    const typing=document.activeElement&&document.activeElement.closest?
+      document.activeElement.closest('[data-reply-for]'):null;
     swapIn(host,shown.map(taskGroup));
+    const again=typing&&host.querySelector(
+      '[data-reply-for="'+CSS.escape(typing.dataset.replyFor)+'"] input');
+    if(again)again.focus({preventScroll:true});
     stats.textContent=taskStats(j);
     taskNeedsYou=j.needs_you_count||0;
     updateTitle();

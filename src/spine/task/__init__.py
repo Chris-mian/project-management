@@ -40,6 +40,7 @@ from ..constants import (
     TASK_UNSET,
     TASK_WAIVED_MARK,
 )
+from .messages import AUTHOR_YOU, Message, add_message, mark_read, unread
 from .model import (
     InvalidTaskValueError,
     Task,
@@ -100,6 +101,7 @@ FIELD_SEPARATOR = "\t"
 ANSWERED_QUESTION_TEMPLATE = "- [x] {question} — answer: {answer}"
 UNANSWERED_QUESTION_PREFIX = "- [ ] "
 QUESTION_LINE_PATTERN = re.compile(r"^- \[[ xX]\] ")
+NEW_MESSAGES_HEADING = "New messages for this task:"
 
 Handler = Callable[[argparse.Namespace], int]
 
@@ -142,6 +144,22 @@ def _print_task_line(*, task: Task) -> None:
 
 def _print_id_and_step(*, task: Task) -> None:
     print(f"{task.task_id}{FIELD_SEPARATOR}{task.step}")
+
+
+def _kick_runner() -> None:
+    """Start a runner pass so a new message is seen now; imported here to avoid a cycle."""
+    from ..taskrun import api as taskrun_api
+
+    taskrun_api.kick()
+
+
+def _take_unread(*, task: Task, taken: list[Message]) -> Task:
+    """Collect the unread messages into `taken` and mark them read; unchanged when none."""
+    waiting = unread(task=task)
+    if not waiting:
+        return task
+    taken.extend(waiting)
+    return mark_read(task=task)
 
 
 def _push_message(*, store: TaskStore) -> str:
@@ -262,10 +280,18 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
 
 @_guarded
 def _handle_step(args: argparse.Namespace) -> int:
+    # A running worker calls step as it goes, so messages sent mid-run reach it here.
+    taken: list[Message] = []
     task = TaskStore().edit(
-        task_id=args.id, message="step", change=lambda task: _apply_step(task=task, args=args)
+        task_id=args.id,
+        message="step",
+        change=lambda task: _take_unread(task=_apply_step(task=task, args=args), taken=taken),
     )
     _print_id_and_step(task=task)
+    if taken:
+        print(NEW_MESSAGES_HEADING)
+        for message in taken:
+            print(f"- {message.text}")
     return EXIT_OK
 
 
@@ -397,6 +423,38 @@ def _handle_feedback(args: argparse.Namespace) -> int:
         task_id=args.id, section=TASK_SECTION_FEEDBACK, line=f"- {now_stamp()} {line}: {text}"
     )
     print(task.task_id)
+    return EXIT_OK
+
+
+@_guarded
+def _handle_say(args: argparse.Namespace) -> int:
+    task = TaskStore().edit(
+        task_id=args.id,
+        message="message",
+        change=lambda task: add_message(task=task, author=AUTHOR_YOU, text=args.text),
+    )
+    _print_id_and_step(task=task)
+    _kick_runner()
+    return EXIT_OK
+
+
+@_guarded
+def _handle_inbox(args: argparse.Namespace) -> int:
+    store = TaskStore()
+    task = store.get(task_id=args.id)
+    if task is None:
+        raise TaskNotFoundError(task_id=args.id)
+    waiting = list(unread(task=task))
+    if args.take and waiting:
+        # Read again under the lock, so a message sent since is taken too.
+        waiting = []
+        store.edit(
+            task_id=args.id,
+            message="messages taken",
+            change=lambda current: _take_unread(task=current, taken=waiting),
+        )
+    for message in waiting:
+        print(f"{message.stamp} {message.text}")
     return EXIT_OK
 
 
@@ -557,6 +615,16 @@ def _register_progress(verbs: argparse._SubParsersAction) -> None:
     feedback.add_argument("--line", default=None, help='Card line it is about; default "general".')
     feedback.add_argument("--text", required=True)
     feedback.set_defaults(handler=_handle_feedback)
+
+    sayer = verbs.add_parser("say", help="Send the task a message: a correction, answer or more.")
+    sayer.add_argument("--id", required=True)
+    sayer.add_argument("--text", required=True)
+    sayer.set_defaults(handler=_handle_say)
+
+    inbox = verbs.add_parser("inbox", help="Print the messages the worker has not been given.")
+    inbox.add_argument("--id", required=True)
+    inbox.add_argument("--take", action="store_true", help="Also mark them read.")
+    inbox.set_defaults(handler=_handle_inbox)
 
 
 def _register_settle(verbs: argparse._SubParsersAction) -> None:

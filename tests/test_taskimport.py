@@ -399,3 +399,70 @@ def test_t_function_with_no_words_prints_usage() -> None:
     )
     assert completed.returncode == 2
     assert "usage: t" in completed.stderr
+
+
+def _recording_spine(*, tmp_path: Path, reply: str, exit_code: int = 0) -> tuple[Path, Path]:
+    fake_spine = tmp_path / "fake-spine"
+    calls = tmp_path / "calls.txt"
+    fake_spine.write_text(
+        "#!/bin/sh\n"
+        + f'for word in "$@"; do printf "%s\\n" "$word" >> "{calls}"; done\n'
+        + f'printf "{reply}"\n'
+        + f"exit {exit_code}\n"
+    )
+    fake_spine.chmod(0o755)
+    return fake_spine, calls
+
+
+def _run_t(*, fake_spine: Path, words: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["zsh", "-fc", f'source "{T_FUNCTION_FILE}" && t {words}'],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "SPINE_BIN": str(fake_spine)},
+        check=False,
+    )
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh is not installed")
+@pytest.mark.parametrize("words", ["T8: fix the title", "'T8: fix the title'"])
+def test_t_function_sends_a_message_when_the_first_word_names_a_task(
+    tmp_path: Path, words: str
+) -> None:
+    fake_spine, calls = _recording_spine(tmp_path=tmp_path, reply="T8\\tsaved\\n")
+    completed = _run_t(fake_spine=fake_spine, words=words)
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "Sent to T8 · fix the title"
+    assert calls.read_text().splitlines() == [
+        "task",
+        "say",
+        "--id",
+        "T8",
+        "--text=fix the title",
+    ]
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh is not installed")
+def test_t_function_reports_a_failed_message_and_its_status(tmp_path: Path) -> None:
+    fake_spine, _ = _recording_spine(tmp_path=tmp_path, reply="no task T99\\n", exit_code=4)
+    completed = _run_t(fake_spine=fake_spine, words="T99: hello")
+    assert completed.returncode == 4
+    assert completed.stdout.strip() == "no task T99"
+    assert "Sent to" not in completed.stdout
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh is not installed")
+def test_t_function_still_saves_titles_that_only_look_like_ids(tmp_path: Path) -> None:
+    fake_spine, calls = _recording_spine(tmp_path=tmp_path, reply="T9\\non GitHub\\n")
+    completed = _run_t(fake_spine=fake_spine, words="T8:glued text")
+    assert completed.stdout.strip() == "Saved as T9 · T8:glued text · on GitHub"
+    assert calls.read_text().splitlines()[:2] == ["task", "add"]
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh is not installed")
+def test_t_function_with_an_id_and_no_message_prints_usage(tmp_path: Path) -> None:
+    fake_spine, calls = _recording_spine(tmp_path=tmp_path, reply="")
+    completed = _run_t(fake_spine=fake_spine, words="T8:")
+    assert completed.returncode == 2
+    assert "usage: t T8: <message>" in completed.stderr
+    assert not calls.exists()

@@ -29,7 +29,16 @@ from ..constants import (
     TASK_STEP_WORKING,
     TASK_UNSET,
 )
+from ..task.messages import messages, unread
 from ..task.model import Task
+from ..taskrun.constants import (
+    FIELD_RUN,
+    FIELD_STATE,
+    RUN_BACKGROUND,
+    STATE_PREPARING,
+    STATE_QUEUED,
+    STATE_WORKING,
+)
 
 # Board-only limits; candidates to move into constants.py.
 TASKBOARD_DONE_WINDOW_DAYS = 7
@@ -111,6 +120,9 @@ class BoardRow:
     request: str = ""
     said_at: str = ""
     said_in: str = ""
+    # The task's message thread as (stamp, author, text), and how many the worker has not seen.
+    messages: tuple[tuple[str, str, str], ...] = ()
+    unread_count: int = 0
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -137,6 +149,10 @@ class BoardRow:
             "request": self.request,
             "said_at": self.said_at,
             "said_in": self.said_in,
+            "messages": [
+                {"at": stamp, "by": author, "text": text} for stamp, author, text in self.messages
+            ],
+            "unread": self.unread_count,
         }
 
 
@@ -328,9 +344,33 @@ def group_key(*, task: Task, now: datetime) -> str | None:
     return GROUP_NOT_STARTED
 
 
+RUNNER_STATE_CLAUSES = {
+    STATE_QUEUED: "waiting for a free background slot",
+    STATE_PREPARING: "card being prepared in the background",
+    STATE_WORKING: "working in the background",
+}
+BACKGROUND_GO_CLAUSE = "go given, starting in the background"
+SESSION_GO_CLAUSE = "go given, waiting for a session to pick it up"
+RESULT_READY_CLAUSE = "result ready: Done to accept, or reply to send it back"
+
+
+def _runner_clause(*, task: Task) -> str:
+    """What the background runner is doing with the task right now, or empty."""
+    clause = RUNNER_STATE_CLAUSES.get(task.field(key=FIELD_STATE), "")
+    if not clause:
+        return ""
+    result = _first_line(text=task.section(name=TASK_SECTION_RESULT))
+    if task.field(key=FIELD_STATE) == STATE_WORKING and result:
+        return _shorten(text=CLAUSE_SEPARATOR.join((clause, result)))
+    return clause
+
+
 def status_clause(*, task: Task) -> str:
     """One short clause saying where the task stands."""
     step = task.step
+    runner = _runner_clause(task=task)
+    if runner and step not in (TASK_STEP_DONE, TASK_STEP_DROPPED):
+        return runner
     questions = _open_questions(task=task)
     if questions and step not in (TASK_STEP_DONE, TASK_STEP_SUGGESTED, TASK_STEP_SAVED):
         noun = "question" if len(questions) == 1 else "questions"
@@ -340,7 +380,8 @@ def status_clause(*, task: Task) -> str:
     if step == TASK_STEP_NEEDS_YOU:
         return "needs you"
     if step == TASK_STEP_GO:
-        return "go given, waiting for a session to pick it up"
+        in_background = task.field(key=FIELD_RUN) == RUN_BACKGROUND
+        return BACKGROUND_GO_CLAUSE if in_background else SESSION_GO_CLAUSE
     if step == TASK_STEP_WORKING:
         parts = []
         items = checklist(card=task.card)
@@ -351,7 +392,7 @@ def status_clause(*, task: Task) -> str:
             parts.append(result)
         return _shorten(text=CLAUSE_SEPARATOR.join(parts) or "working")
     if step == TASK_STEP_IN_REVIEW:
-        return "pull request open, waiting on your review" if task.pr else "in review"
+        return "pull request open, waiting on your review" if task.pr else RESULT_READY_CLAUSE
     if step == TASK_STEP_SUGGESTED:
         return f"suggested from {task.source or 'unknown'}, keep or discard"
     if step == TASK_STEP_SAVED:
@@ -394,6 +435,10 @@ def build_row(*, task: Task, now: datetime) -> BoardRow:
         request=task.request,
         said_at=task.field(key="said_at"),
         said_in=task.field(key="said_in"),
+        messages=tuple(
+            (message.stamp, message.author, message.text) for message in messages(task=task)
+        ),
+        unread_count=len(unread(task=task)),
     )
 
 
