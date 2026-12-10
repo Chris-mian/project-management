@@ -256,6 +256,8 @@ def build_command(
     else:
         allowed += EDIT_TOOLS
     session = ["--resume", spec.session_id] if spec.is_resume else ["--session-id", spec.session_id]
+    budget = spec.limits.max_budget_usd
+    spend_limit = ["--max-budget-usd", f"{budget:g}"] if budget > 0 else []
     return [
         claude_binary,
         "-p",
@@ -267,8 +269,7 @@ def build_command(
         spec.limits.model,
         "--permission-mode",
         "dontAsk",
-        "--max-budget-usd",
-        f"{spec.limits.max_budget_usd:g}",
+        *spend_limit,
         "--settings",
         run_settings(spine=spine, sandbox=spec.sandbox, cwd=spec.cwd, with_guard=with_guard),
         *session,

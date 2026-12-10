@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import subprocess
@@ -221,6 +222,17 @@ def test_files_named_like_secrets_stay_hidden_inside_a_readable_folder(tmp_path:
 def test_no_setting_can_make_the_home_folder_readable_again(place: Path) -> None:
     settings = _settings(cwd=place, sandbox=Sandbox(read=(str(place), "~")))
     assert settings["sandbox"]["filesystem"]["allowRead"] == []
+
+
+def test_a_spend_limit_of_zero_means_none(tmp_path: Path) -> None:
+    config = parse_config(text=json.dumps({"work": {"max_budget_usd": 0}}))
+    assert config.work.max_budget_usd == 0 and config.card.max_budget_usd > 0
+    spec = _spec(cwd=tmp_path, sandbox=Sandbox())
+    limited = build_command(spec=spec, claude_binary="claude", spine="spine")
+    assert limited[limited.index("--max-budget-usd") + 1] == "1"
+    unlimited = dataclasses.replace(spec, limits=config.work)
+    command = build_command(spec=unlimited, claude_binary="claude", spine="spine")
+    assert "--max-budget-usd" not in command
 
 
 def test_the_guard_hook_is_left_out_only_when_asked(tmp_path: Path) -> None:

@@ -175,7 +175,8 @@ machine under `enabled_on`. That file also names the repositories it may work in
 commands, what their tests need beyond the worktree (`sandbox_write` for a package cache,
 `sandbox_domains` for a package index, `sandbox_local_network` for a database on this machine),
 `sandbox_read` for folders under the home folder every run may read, the read-only outside
-tools, and the time and spend limit per run. It stays out of this repository.
+tools, and the time and spend limit per run (a spend limit of 0 means none). It stays out of
+this repository.
 
 ### Always on
 

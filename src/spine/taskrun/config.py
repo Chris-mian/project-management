@@ -37,6 +37,7 @@ class PhaseLimits:
 
     model: str
     max_minutes: int
+    # Zero means no spend limit.
     max_budget_usd: float
     mcp_read: tuple[str, ...] = ()
     allow_web_search: bool = False
@@ -101,7 +102,11 @@ def _limits(*, raw: object, model: str, minutes: int, budget: float) -> PhaseLim
         model=values.get("model") if isinstance(values.get("model"), str) else model,
         max_minutes=max_minutes if isinstance(max_minutes, int) and max_minutes > 0 else minutes,
         max_budget_usd=(
-            float(max_budget) if isinstance(max_budget, (int, float)) and max_budget > 0 else budget
+            float(max_budget)
+            if isinstance(max_budget, (int, float))
+            and not isinstance(max_budget, bool)
+            and max_budget >= 0
+            else budget
         ),
         mcp_read=_strings(value=values.get("mcp_read")),
         allow_web_search=values.get("allow_web_search") is True,
