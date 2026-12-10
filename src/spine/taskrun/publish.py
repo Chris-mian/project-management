@@ -1,10 +1,10 @@
 """Push a finished run's branch and open its draft pull request.
 
 This runs after the run has ended, outside its sandbox, with the user's login, so it treats
-everything the run could write as data: git never runs inside the worktree, commits are named
-by hash, the base comes from the remote, and the push goes to the address in the repository's
-own settings file, which a run cannot write. A run that forges git's object files is not
-defended against.
+everything the run could write as data: git never runs inside the worktree, a pointer planted
+in the git folder stops the push, commits are named by hash, the base comes from the remote,
+and the push goes to the address in the repository's own settings file, which a run cannot
+write. A run that forges git's object files is not defended against.
 """
 
 from __future__ import annotations
@@ -22,6 +22,13 @@ from .launch import PATH_ENV_VAR, shell_path
 
 GIT = "git"
 GH = "gh"
+ENV = "/usr/bin/env"
+# Git reads a `commondir` file in any git folder and takes its settings from where it points.
+# Naming the folder keeps the settings coming from the real one; branches still follow the
+# file, so finding one also stops the push.
+COMMON_DIR_ENV_VAR = "GIT_COMMON_DIR"
+COMMON_DIR_FILE_NAME = "commondir"
+SHORT_HASH_CHARS = 12
 REMOTE_PREFIX = "origin/"
 URL_PREFIX = "https://"
 HEADS = "refs/heads/"
@@ -43,6 +50,8 @@ NOT_PUSHED = "The branch was not pushed: {reason}"
 PUSHED = "The runner pushed branch `{branch}` ({count} commit(s) ahead of `{base}`)."
 NO_PULL_REQUEST = " No pull request was opened: {reason}"
 NOT_HOSTED = "the repository's remote is not on GitHub."
+REDIRECTED = "the repository's git folder holds a `commondir` file, which only a worktree has."
+MOVED = "the branch moved after it was held (held at {held}, now at {now})."
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +66,8 @@ class PublishRequest:
     body_path: Path
     open_pr: bool
     remote: str = ""
+    # The only commit that may be pushed; empty means whatever the branch names.
+    tip: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,7 +134,19 @@ class _Repository:
 
     def git(self, *arguments: str) -> Ran:
         settings = [part for setting in SAFE_SETTINGS for part in ("-c", setting)]
-        return self.run([GIT, f"--git-dir={self.git_dir}", *settings, *arguments], self.cwd)
+        pinned = [ENV, f"{COMMON_DIR_ENV_VAR}={self.git_dir}"]
+        return self.run(
+            [*pinned, GIT, f"--git-dir={self.git_dir}", *settings, *arguments], self.cwd
+        )
+
+    def tip(self, *, branch: str) -> str:
+        """The commit `branch` names."""
+        return _commit(
+            text=self.must(
+                "rev-parse", "--verify", f"{HEADS}{branch}^{{commit}}", failure="no branch"
+            ),
+            failure="the branch does not name a commit.",
+        )
 
     def must(self, *arguments: str, failure: str) -> str:
         done = self.git(*arguments)
@@ -152,6 +175,15 @@ def _commit(*, text: str, failure: str) -> str:
     return found
 
 
+def _listed(*, text: str, ref: str) -> str:
+    """What a remote's listing says `ref` is. A ref that only ends in the same name is another."""
+    for line in text.splitlines():
+        found, _, name = line.partition("\t")
+        if name.strip() == ref:
+            return found.strip()
+    return ""
+
+
 def _closed_path(*, paths: Sequence[str]) -> str:
     """The first changed path a background run may never change, or empty."""
     closed = [tuple(part.casefold() for part in subpath) for subpath in CLOSED_SUBPATHS]
@@ -165,16 +197,17 @@ def _closed_path(*, paths: Sequence[str]) -> str:
 def _ahead(*, repository: _Repository, request: PublishRequest, remote: str) -> tuple[str, int]:
     """The branch's commit and how many commits it adds to the base as the code host has it."""
     base_branch = request.base.removeprefix(REMOTE_PREFIX)
-    tip = _commit(
-        text=repository.must(
-            "rev-parse", "--verify", f"{HEADS}{request.branch}^{{commit}}", failure="no branch"
-        ),
-        failure="the branch does not name a commit.",
-    )
+    tip = repository.tip(branch=request.branch)
+    if request.tip and tip != request.tip:
+        held, now = request.tip[:SHORT_HASH_CHARS], tip[:SHORT_HASH_CHARS]
+        raise NotPublished(MOVED.format(held=held, now=now))
     listed = repository.must(
         "ls-remote", remote, f"{HEADS}{base_branch}", failure="the remote did not answer"
     )
-    base = _commit(text=listed, failure=f"the remote has no `{base_branch}` branch.")
+    base = _commit(
+        text=_listed(text=listed, ref=f"{HEADS}{base_branch}"),
+        failure=f"the remote has no `{base_branch}` branch.",
+    )
     repository.must(
         "fetch", "--no-tags", "--no-write-fetch-head", remote, f"{HEADS}{base_branch}",
         failure="the base could not be fetched",
@@ -235,10 +268,20 @@ def _pull_request(*, request: PublishRequest, hosted: str, run: Execute) -> tupl
     return (address, "") if created.code == 0 and address else ("", created.last_line)
 
 
+def branch_tip(request: PublishRequest, *, run: Execute = execute) -> str:
+    """The commit the request's branch names now, or empty when it names none."""
+    try:
+        return _Repository(request=request, run=run).tip(branch=request.branch)
+    except NotPublished:
+        return ""
+
+
 def publish(request: PublishRequest, *, run: Execute = execute) -> Published:
     """Push the branch when it has commits; open a draft pull request when asked to."""
     repository = _Repository(request=request, run=run)
     try:
+        if os.path.lexists(repository.git_dir / COMMON_DIR_FILE_NAME):
+            raise NotPublished(REDIRECTED)
         remote = repository.remote(request=request)
         tip, count = _ahead(repository=repository, request=request, remote=remote)
         if count == 0:

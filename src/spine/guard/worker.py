@@ -99,6 +99,8 @@ SECRET_FILES: tuple[str, ...] = (
     "~/.pypirc",
     "~/.graphd/token",
     "~/.claude/.credentials.json",
+    "~/.git-credentials",
+    "~/.config/git/credentials",
 )
 SECRET_NAME_PATTERNS: tuple[str, ...] = (
     ".env",
@@ -110,6 +112,14 @@ SECRET_NAME_PATTERNS: tuple[str, ...] = (
     "id_rsa*",
     "id_ed25519*",
     "id_ecdsa*",
+    ".envrc",
+    ".netrc",
+    ".pypirc",
+    ".dev.vars",
+    "*.tfstate",
+    "*.tfstate.*",
+    "settings.local.json",
+    "credentials*.json",
 )
 SECRET_NAME_EXCEPTIONS: tuple[str, ...] = (".env.example", ".env.sample", ".env.template")
 

@@ -22,10 +22,20 @@ from spine.taskrun.launch import (
     build_command,
     child_environment,
 )
-from spine.taskrun.publish import ATTRIBUTION, Published, PublishRequest, Ran, execute, publish
+from spine.taskrun.publish import (
+    ATTRIBUTION,
+    Published,
+    PublishRequest,
+    Ran,
+    _listed,
+    _Repository,
+    execute,
+    publish,
+)
 from spine.taskrun.selftest import _judge_sandbox
 from spine.taskrun.state import RunStore
 from spine.taskrun.tick import Runner
+from spine.taskrun.worktree import WorktreeError, ensure_worktree, git_internals
 
 from .test_taskrun import CARD_TEXT, NOW, FakeLauncher, _add, _card_output, _runner, _stored
 
@@ -199,6 +209,9 @@ def test_files_named_like_secrets_stay_hidden_inside_a_readable_folder(tmp_path:
     code = Path.home() / "code"
     for hidden in (f"{code}/.env", f"{code}/**/.env", f"{code}/**/*.pem", f"{code}/**/id_rsa*"):
         assert hidden in hidden_paths
+    for name in (".envrc", ".netrc", "*.tfstate", "settings.local.json", "credentials*.json"):
+        assert f"{code}/**/{name}" in hidden_paths
+    assert str(Path.home() / ".config/git/credentials") in hidden_paths
     assert not any(entry.startswith(f"{tmp_path}/") for entry in hidden_paths), (
         "the folder a run starts in keeps its own environment files"
     )
@@ -309,9 +322,84 @@ def test_git_never_runs_in_a_folder_the_run_could_write(
     for call, cwd in host.git_calls:
         assert cwd == tmp_path, "git starts where the run cannot write"
         assert f"--git-dir={repo / '.git'}" in call or "--file" in call
+        assert f"GIT_COMMON_DIR={repo / '.git'}" in call or "--file" in call
     (push,) = host.pushes
     assert PUSH_BY_HASH.match(push[-1]) and "--force" not in push and "-f" not in push
     assert push[-2] == HOSTED_REMOTE, "it pushes to the address it was given, not a remote name"
+
+
+def _plant_pointer(*, repo: Path, tmp_path: Path) -> None:
+    """A `commondir` file in the main git folder, aimed at a folder with other settings."""
+    decoy = tmp_path / "decoy.git"
+    _git("init", "--bare", str(decoy), cwd=tmp_path)
+    (repo / ".git" / "commondir").write_text(f"{decoy}\n", encoding="utf-8")
+
+
+def test_a_planted_pointer_cannot_swap_the_settings_git_runs_with(
+    repo: Path, tmp_path: Path
+) -> None:
+    _git("config", "probe.owner", "real", cwd=repo)
+    _plant_pointer(repo=repo, tmp_path=tmp_path)
+    _git(
+        "config",
+        "--file",
+        str(tmp_path / "decoy.git" / "config"),
+        "probe.owner",
+        "decoy",
+        cwd=tmp_path,
+    )
+    repository = _Repository(request=_request(repo=repo, tmp_path=tmp_path), run=execute)
+    assert repository.git("config", "--get", "probe.owner").out.strip() == "real"
+
+
+def test_a_planted_pointer_stops_the_push(repo: Path, tmp_path: Path, host: FakeCodeHost) -> None:
+    _branch(repo=repo)
+    _plant_pointer(repo=repo, tmp_path=tmp_path)
+    published = publish(_request(repo=repo, tmp_path=tmp_path), run=host)
+    assert "not pushed" in published.note and "commondir" in published.note
+    assert host.git_calls == [] and host.calls == []
+
+
+def test_a_remote_branch_that_only_ends_in_the_base_name_is_not_the_base(
+    repo: Path, tmp_path: Path, host: FakeCodeHost
+) -> None:
+    tip = _branch(repo=repo)
+    lookalike = f"{tip}:refs/heads/evil/refs/heads/main"
+    _git("push", str(tmp_path / "origin.git"), lookalike, cwd=repo)
+    published = publish(_request(repo=repo, tmp_path=tmp_path), run=host)
+    assert published.pr_url == PULL_REQUEST_URL and "1 commit" in published.note
+    listing = "aa\trefs/heads/evil/refs/heads/main\nbb\trefs/heads/main\n"
+    assert _listed(text=listing, ref="refs/heads/main") == "bb"
+    assert _listed(text="aa\trefs/heads/evil/refs/heads/main\n", ref="refs/heads/main") == ""
+
+
+def test_a_push_pinned_to_a_commit_refuses_a_branch_that_moved(
+    repo: Path, tmp_path: Path, host: FakeCodeHost
+) -> None:
+    held = _branch(repo=repo)
+    _commit(cwd=repo, file_name="later.txt")
+    published = publish(_request(repo=repo, tmp_path=tmp_path, tip=held), run=host)
+    assert "moved after it was held" in published.note and host.pushes == []
+
+
+def test_a_run_cannot_write_git_folders_of_other_worktrees(repo: Path, tmp_path: Path) -> None:
+    mine, theirs = tmp_path / "mine", tmp_path / "theirs"
+    _git("worktree", "add", str(mine), "-b", "task/mine", cwd=repo)
+    _git("worktree", "add", str(theirs), "-b", "someone/else", cwd=repo)
+    closed = git_internals(worktree=mine, repo=repo)
+    shared = repo / ".git"
+    assert str(shared / "commondir") in closed
+    assert str(shared / "worktrees" / "theirs") in closed
+    assert str(shared / "worktrees" / "mine") not in closed, "its own folder takes its commits"
+
+
+def test_no_worktree_is_made_from_a_repository_with_a_planted_pointer(
+    repo: Path, tmp_path: Path
+) -> None:
+    _plant_pointer(repo=repo, tmp_path=tmp_path)
+    config = parse_config(text=json.dumps({"repos": {"widgets": {"path": str(repo)}}}))
+    with pytest.raises(WorktreeError, match="commondir"):
+        ensure_worktree(repo=config.repo(key="widgets"), task=_add(), prefix="task")
 
 
 def test_a_branch_with_no_commits_is_left_alone(
@@ -576,7 +664,9 @@ def test_a_held_repository_pushes_only_after_a_reply_of_push(
     runner().tick()
     held = _stored(task_id=task_id)
     assert held.step == "in_review" and held.pr == ""
+    tip = _git("rev-parse", "HEAD", cwd=launcher.started[0].cwd)
     assert "Reply `push`" in held.section(name="Result so far")
+    assert f"at commit {tip[:12]}" in held.section(name="Result so far")
     assert host.pushes == [] and host.calls == []
 
     TaskStore().edit(
@@ -591,6 +681,46 @@ def test_a_held_repository_pushes_only_after_a_reply_of_push(
     assert len(launcher.started) == 1, "a push needs no new run"
     (created,) = host.created
     assert created[created.index("--title") + 1] == "Move the box"
+
+
+def test_a_held_push_never_sends_commits_added_after_it_was_held(
+    repo: Path, tmp_path: Path, host: FakeCodeHost
+) -> None:
+    launcher = FakeLauncher()
+
+    def runner() -> Runner:
+        return _code_runner(
+            launcher=launcher,
+            repo=repo,
+            tmp_path=tmp_path,
+            publisher=lambda request: publish(request, run=host),
+            hold_push=True,
+        )
+
+    task_id = _start_code_run(runner=runner())
+    _finish_code_run(launcher=launcher, task_id=task_id)
+    runner().tick()
+    _commit(cwd=launcher.started[0].cwd, file_name="slipped-in.txt")
+    TaskStore().edit(
+        task_id=task_id,
+        message="say",
+        change=lambda current: add_message(task=current, author="you", text="push"),
+    )
+    runner().tick()
+    refused = _stored(task_id=task_id)
+    assert refused.pr == "" and host.pushes == []
+    assert "moved after it was held" in refused.section(name="Result so far")
+
+    held_file = RunStore().work_dir(task_id=task_id) / "held-pull-request.json"
+    held_file.write_text(json.dumps({"title": "Move the box"}), encoding="utf-8")
+    TaskStore().edit(
+        task_id=task_id,
+        message="say",
+        change=lambda current: add_message(task=current, author="you", text="push"),
+    )
+    runner().tick()
+    assert "no commit was on record" in _stored(task_id=task_id).section(name="Result so far")
+    assert host.pushes == []
 
 
 def test_a_run_that_is_not_code_is_never_published(tmp_path: Path) -> None:

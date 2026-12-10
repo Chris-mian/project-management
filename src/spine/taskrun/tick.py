@@ -61,7 +61,7 @@ from .constants import (
 )
 from .launch import Launcher, LaunchError, LaunchSpec, Sandbox
 from .prompts import CARD_SCHEMA, WORK_SCHEMA, card_prompt, resume_prompt, work_prompt
-from .publish import Published, Publisher, PublishRequest
+from .publish import Published, Publisher, PublishRequest, branch_tip
 from .results import RunOutput, read_output, settle_card, settle_failure, settle_work
 from .state import Run, RunStore
 from .worktree import (
@@ -84,8 +84,12 @@ CARD_CWD_NAME = "card"
 PUSH_WORD = "push"
 HELD_NOTE = (
     "Not pushed: this repository's settings hold every push for your word. Reply `push` on "
-    "this task to push branch `{branch}` and open the draft pull request."
+    "this task to push branch `{branch}` as it stands now, at commit {tip}, and open the "
+    "draft pull request."
 )
+HELD_TIP_KEY = "tip"
+NOTHING_HELD = "no commit was on record as held for this task."
+SHORT_HASH_CHARS = 12
 NOTHING_TO_PUSH = "Nothing was pushed: the branch has no new commits."
 PUBLISH_FAILED = "The branch was not pushed: {reason}"
 
@@ -290,7 +294,7 @@ class Runner:
             self.runs.remove(task_id=run.task_id)
 
     def _request(
-        self, *, task: Task, branch: str, title: str, body: str, open_pr: bool
+        self, *, task: Task, branch: str, title: str, body: str, open_pr: bool, tip: str = ""
     ) -> PublishRequest | None:
         repo = self.config.repo(key=task.field(key=FIELD_REPO))
         if repo is None or not branch:
@@ -304,6 +308,7 @@ class Runner:
             body_path=self.runs.work_dir(task_id=task.task_id) / PR_BODY_FILE_NAME,
             open_pr=open_pr,
             remote=repo.remote,
+            tip=tip,
         )
 
     def _published(self, *, request: PublishRequest) -> Published:
@@ -338,11 +343,14 @@ class Runner:
             return output
         repo = self.config.repo(key=task.field(key=FIELD_REPO))
         if repo is not None and repo.hold_push:
-            held = {"title": request.title, "body": request.body}
+            # The commit is written down now, so a later `push` sends this and nothing newer.
+            tip = branch_tip(request)
+            held = {"title": request.title, "body": request.body, HELD_TIP_KEY: tip}
             self._held_path(task_id=task.task_id).write_text(
                 json.dumps(held, ensure_ascii=True), encoding="utf-8"
             )
-            published = Published(note=HELD_NOTE.format(branch=run.branch))
+            shown = tip[:SHORT_HASH_CHARS] or "none"
+            published = Published(note=HELD_NOTE.format(branch=run.branch, tip=shown))
         else:
             published = self._published(request=request)
         return _with_published(output=output, published=published)
@@ -362,10 +370,15 @@ class Runner:
             title=held.get("title", ""),
             body=held.get("body", ""),
             open_pr=True,
+            tip=held.get(HELD_TIP_KEY, ""),
         )
         if request is None:
             return False
-        published = self._published(request=request)
+        repo = self.config.repo(key=task.field(key=FIELD_REPO))
+        if repo is not None and repo.hold_push and not request.tip:
+            published = Published(note=PUBLISH_FAILED.format(reason=NOTHING_HELD))
+        else:
+            published = self._published(request=request)
         self.store.edit(
             task_id=task.task_id,
             message="pushed on request",

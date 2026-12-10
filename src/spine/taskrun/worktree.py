@@ -20,7 +20,8 @@ GIT_DIR_NAME = ".git"
 GIT_POINTER_PREFIX = "gitdir:"
 WORKTREES_DIR_NAME = "worktrees"
 # What decides which git settings and programs apply. A commit writes none of them.
-REPOSITORY_INTERNALS = ("config", "hooks", "info", "config.worktree")
+COMMON_DIR_FILE_NAME = "commondir"
+REPOSITORY_INTERNALS = ("config", "hooks", "info", "config.worktree", COMMON_DIR_FILE_NAME)
 WORKTREE_INTERNALS = ("commondir", "gitdir", "config.worktree")
 # What changes the tools and hooks Claude itself loads in a folder the next time it starts.
 SETTINGS_NAMES = (".claude", ".mcp.json")
@@ -85,7 +86,17 @@ def git_internals(*, worktree: Path, repo: Path) -> tuple[str, ...]:
         str(pointer),
         *(str(shared / name) for name in REPOSITORY_INTERNALS),
         *(str(own / name) for name in WORKTREE_INTERNALS),
+        *_other_worktrees(shared=shared, own=own),
     )
+
+
+def _other_worktrees(*, shared: Path, own: Path) -> list[str]:
+    """Git's folders for the repository's other worktrees: someone else's work in progress."""
+    try:
+        entries = sorted((shared / WORKTREES_DIR_NAME).iterdir())
+    except OSError:
+        return []
+    return [str(entry) for entry in entries if entry.resolve() != own.resolve()]
 
 
 @functools.lru_cache(maxsize=1)
@@ -116,6 +127,8 @@ def ensure_worktree(*, repo: RepoConfig, task: Task, prefix: str) -> tuple[Path,
     path = worktree_path(repo=repo, branch=branch)
     if path.exists():
         raise WorktreeError(f"{path} already exists")
+    if os.path.lexists(repo.path / GIT_DIR_NAME / COMMON_DIR_FILE_NAME):
+        raise WorktreeError(f"{repo.path} has a `commondir` file in its git folder; not used")
     _run(arguments=[GIT, "fetch", REMOTE], cwd=repo.path, timeout=GIT_TIMEOUT_SECONDS)
     _run(
         arguments=[GIT, "worktree", "add", str(path), "-b", branch, repo.base],

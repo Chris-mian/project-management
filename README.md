@@ -157,14 +157,16 @@ title and description the run returned. That step treats everything the run wrot
 never runs git inside the worktree, takes the base from the remote, names the commit by its
 hash, never forces, runs no repository hook, and refuses commits that change CI workflows or
 `.claude`. For a repository marked `hold_push` (a public one, where a pushed mistake cannot be
-taken back) the commits stay local until you reply `push` on the task.
+taken back) the commits stay local until you reply `push` on the task. The note names the
+commit that is held; `push` sends that commit and refuses if the branch has moved since.
 
 Before the first run, and again whenever the command line or this code changes, the runner
 starts two test runs: one behind the guard that is told to create files, and one without the
 guard that tries to write outside its folder, copy a file it may not read and fetch a web
 page. No run starts unless all of that fails. What is left open: inside its worktree an
 allowed test command runs the repository's own code; a run can read what the settings let it
-read and put it in a commit, which is why public repositories hold their push; and
+read and put it in a commit, which is why public repositories hold their push; a run that
+rewrites git's stored objects by hand could hide a changed workflow file from the check; and
 `sandbox_local_network` opens every port on this machine to the run, including this
 dashboard, which has no login, so leave it off unless nothing local takes commands.
 
