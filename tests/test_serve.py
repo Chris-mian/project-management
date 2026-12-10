@@ -19,7 +19,7 @@ from spine.model import Project
 from spine.registry import TomlProjectRegistry
 from spine.serve.api import ERROR_FIELD, PROJECTS_FIELD, pick_payload, projects_payload
 from spine.serve.page import render_page
-from spine.serve.server import build_server
+from spine.serve.server import PortInUseError, build_server
 
 EPHEMERAL_PORT = 0
 LOOPBACK = "127.0.0.1"
@@ -35,7 +35,12 @@ def isolated_spine_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
 
 @pytest.fixture
 def running_server():
-    server = build_server(host=LOOPBACK, port=EPHEMERAL_PORT)
+    try:
+        server = build_server(host=LOOPBACK, port=EPHEMERAL_PORT)
+    except PortInUseError as problem:
+        if isinstance(problem.__cause__, PermissionError):
+            pytest.skip("this shell may not open a local port")
+        raise
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield server
@@ -182,11 +187,21 @@ def test_a_second_serve_reports_the_running_dashboard(
     assert "already running" in capsys.readouterr().out
 
 
+def _bound_socket() -> socket.socket:
+    """A socket on a free local port. Where a shell may not open one, the test is skipped."""
+    held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        held.bind((LOOPBACK, EPHEMERAL_PORT))
+    except PermissionError:
+        held.close()
+        pytest.skip("this shell may not open a local port")
+    return held
+
+
 def test_a_port_held_by_something_else_says_so(capsys: pytest.CaptureFixture[str]) -> None:
     from spine.serve import _handle_serve
 
-    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    blocker.bind((LOOPBACK, EPHEMERAL_PORT))
+    blocker = _bound_socket()
     blocker.listen(1)
     try:
         args = argparse.Namespace(host=LOOPBACK, port=blocker.getsockname()[1])
@@ -199,8 +214,7 @@ def test_a_port_held_by_something_else_says_so(capsys: pytest.CaptureFixture[str
 def test_probing_an_unbound_port_is_false() -> None:
     from spine.serve import is_dashboard_at
 
-    free = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    free.bind((LOOPBACK, EPHEMERAL_PORT))
+    free = _bound_socket()
     port = free.getsockname()[1]
     free.close()
     assert is_dashboard_at(host=LOOPBACK, port=port) is False

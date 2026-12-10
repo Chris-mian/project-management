@@ -14,6 +14,7 @@ import pytest
 from spine.guard.worker import PHASE_CARD, PHASE_WORK, RunPolicy
 from spine.task.messages import add_message, unread
 from spine.task.store import TaskStore, machine_name
+from spine.taskrun.api import held_commit
 from spine.taskrun.config import PhaseLimits, parse_config
 from spine.taskrun.launch import (
     RUN_SHELL,
@@ -260,6 +261,8 @@ def test_a_card_run_cannot_write_even_where_it_starts(tmp_path: Path) -> None:
     spec = launcher.started[0]
     assert spec.policy.phase == PHASE_CARD
     assert spec.sandbox.read_only == (str(spec.cwd),) and spec.sandbox.write == ()
+    assert "three lines and nothing else" in spec.prompt, "a small task gets a small card"
+    assert "At most three short lines per section" in spec.prompt
 
 
 def test_a_card_run_never_starts_in_the_home_folder(tmp_path: Path) -> None:
@@ -628,6 +631,10 @@ def test_a_code_run_ends_with_the_runner_pushing_and_filing_the_pull_request(
     ):
         assert str(closed) in spec.sandbox.read_only
     assert "Do not push" in spec.prompt and "only example.org" in spec.prompt
+    assert "Never ask Chris to run a command" in spec.prompt
+    assert (
+        "cannot open a network port" in spec.prompt and "at most six short bullets" in spec.prompt
+    )
     _finish_code_run(launcher=launcher, task_id=task_id)
     runner().tick()
     done = _stored(task_id=task_id)
@@ -680,6 +687,7 @@ def test_a_held_repository_pushes_only_after_a_reply_of_push(
     assert "Reply `push`" in held.section(name="Result so far")
     assert f"at commit {tip[:12]}" in held.section(name="Result so far")
     assert host.pushes == [] and host.calls == []
+    assert held_commit(task_id=task_id) == tip[:12], "the board can offer a Push button"
 
     TaskStore().edit(
         task_id=task_id,
@@ -689,6 +697,7 @@ def test_a_held_repository_pushes_only_after_a_reply_of_push(
     runner().tick()
     pushed = _stored(task_id=task_id)
     assert pushed.pr == PULL_REQUEST_URL and unread(task=pushed) == ()
+    assert held_commit(task_id=task_id) == "", "once pushed, nothing is held"
     assert "The runner pushed branch" in pushed.section(name="Result so far")
     assert len(launcher.started) == 1, "a push needs no new run"
     (created,) = host.created

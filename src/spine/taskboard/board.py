@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from ..constants import (
+    TASK_CLOSED_STEPS,
     TASK_SECTION_CARD,
     TASK_SECTION_FEEDBACK,
     TASK_SECTION_MISSING,
@@ -32,6 +33,7 @@ from ..constants import (
 from ..paths import tasks_dir, visible_files
 from ..task.messages import messages, unread
 from ..task.model import Task
+from ..taskrun.api import held_commit
 from ..taskrun.constants import (
     FIELD_RUN,
     FIELD_STATE,
@@ -128,6 +130,8 @@ class BoardRow:
     # Files a background run wrote for this task, as (name, path, text); text is empty for a
     # file too long or not text.
     result_files: tuple[tuple[str, str, str], ...] = ()
+    # The commit a finished background run left unpushed until Chris says `push`, or empty.
+    held_commit: str = ""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -161,6 +165,7 @@ class BoardRow:
             "result_files": [
                 {"name": name, "path": path, "text": text} for name, path, text in self.result_files
             ],
+            "held_commit": self.held_commit,
         }
 
 
@@ -360,6 +365,7 @@ RUNNER_STATE_CLAUSES = {
 BACKGROUND_GO_CLAUSE = "go given, starting in the background"
 SESSION_GO_CLAUSE = "go given, waiting for a session to pick it up"
 RESULT_READY_CLAUSE = "result ready: Done to accept, or reply to send it back"
+HELD_CLAUSE = "finished, waiting for Push"
 
 
 def _runner_clause(*, task: Task) -> str:
@@ -373,12 +379,24 @@ def _runner_clause(*, task: Task) -> str:
     return clause
 
 
-def status_clause(*, task: Task) -> str:
+def _held_clause(*, task: Task, held_commit: str) -> str:
+    """Where a finished run with an unpushed commit stands, or empty."""
+    if not held_commit or task.step not in (TASK_STEP_NEEDS_YOU, TASK_STEP_IN_REVIEW):
+        return ""
+    count = len(_open_questions(task=task))
+    asked = f", {count} question{'' if count == 1 else 's'} inside" if count else ""
+    return HELD_CLAUSE + asked
+
+
+def status_clause(*, task: Task, held_commit: str = "") -> str:
     """One short clause saying where the task stands."""
     step = task.step
     runner = _runner_clause(task=task)
     if runner and step not in (TASK_STEP_DONE, TASK_STEP_DROPPED):
         return runner
+    held = _held_clause(task=task, held_commit=held_commit)
+    if held:
+        return held
     questions = _open_questions(task=task)
     if questions and step not in (TASK_STEP_DONE, TASK_STEP_SUGGESTED, TASK_STEP_SAVED):
         noun = "question" if len(questions) == 1 else "questions"
@@ -438,6 +456,7 @@ def build_row(*, task: Task, now: datetime) -> BoardRow:
         and now - updated >= timedelta(hours=TASK_STALE_AFTER_HOURS)
     )
     links = (("pull request", task.pr),) if task.pr.startswith(URL_PREFIXES) else ()
+    held = "" if task.step in TASK_CLOSED_STEPS else held_commit(task_id=task.task_id)
     return BoardRow(
         task_id=task.task_id,
         title=task.title,
@@ -446,7 +465,7 @@ def build_row(*, task: Task, now: datetime) -> BoardRow:
         step=task.step,
         kind=task.kind,
         size=task.size,
-        status=status_clause(task=task),
+        status=status_clause(task=task, held_commit=held),
         machine=_machine(owner=task.owner),
         updated_at=task.updated_at,
         age=age_text(then=updated, now=now),
@@ -467,6 +486,7 @@ def build_row(*, task: Task, now: datetime) -> BoardRow:
         ),
         unread_count=len(unread(task=task)),
         result_files=_result_files(task_id=task.task_id),
+        held_commit=held,
     )
 
 

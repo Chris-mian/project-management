@@ -25,7 +25,7 @@ from spine.serve.api import (
     todos_payload,
 )
 from spine.serve.page import render_page
-from spine.serve.server import build_server
+from spine.serve.server import PortInUseError, build_server
 from spine.task.messages import add_message, mark_read
 from spine.task.model import Task, new_task, parse_task, render_task
 from spine.task.store import TaskStore
@@ -119,6 +119,20 @@ def test_tasks_land_in_the_six_groups_in_order() -> None:
     assert _ids(board=board, key="not_started") == ["T7"]
     assert _ids(board=board, key="done_this_week") == ["T8"]
     assert board.needs_you_count == 2
+
+
+def test_a_finished_run_with_an_unpushed_commit_says_so_on_the_row(tmp_path: Path) -> None:
+    held = tmp_path / "spine-home" / "taskrun" / "T1" / "held-pull-request.json"
+    held.parent.mkdir(parents=True)
+    held.write_text(json.dumps({"title": "Move it", "tip": "ecbce5b2f5cb" + "0" * 28}))
+    task = _task(task_id="T1", step="needs_you").with_section(
+        name="Needs you", text="- [ ] Which table?"
+    )
+    row = build_board(tasks=[task], now=NOW).group(key="needs_you").rows[0]
+    assert row.held_commit == "ecbce5b2f5cb" and row.as_dict()["held_commit"] == "ecbce5b2f5cb"
+    assert row.status == "finished, waiting for Push, 1 question inside"
+    closed = build_board(tasks=[_task(task_id="T1", step="done")], now=NOW)
+    assert closed.group(key="done_this_week").rows[0].held_commit == ""
 
 
 def test_an_open_question_on_a_working_task_puts_it_under_needs_you() -> None:
@@ -420,7 +434,12 @@ def test_an_unreadable_task_file_marks_the_count_as_partial() -> None:
 
 @pytest.fixture
 def running_server():
-    server = build_server(host=LOOPBACK, port=EPHEMERAL_PORT)
+    try:
+        server = build_server(host=LOOPBACK, port=EPHEMERAL_PORT)
+    except PortInUseError as problem:
+        if isinstance(problem.__cause__, PermissionError):
+            pytest.skip("this shell may not open a local port")
+        raise
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield server
@@ -481,8 +500,9 @@ def test_the_page_puts_the_tasks_card_above_the_todo_card() -> None:
     assert page.index('id="tasks-card"') < page.index('id="todos-card"')
     for needed in ("/api/tasks", "/api/task/add", "/api/task/go", "/api/task/state"):
         assert needed in page
-    for label in ("'Go'", "'Keep'", "'Discard'", "'Done'", "'Drop'"):
+    for label in ("'Go'", "'Keep'", "'Discard'", "'Done'", "'Drop'", "'Push'"):
         assert label in page
+    assert "head.append(main)" in page, "the buttons that move a task on sit on its top line"
     assert 'id="taskform"' in page and 'id="todoform"' in page
     assert "updated_at:t.updated_at" in page
 

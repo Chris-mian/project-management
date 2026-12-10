@@ -50,6 +50,8 @@ from .constants import (
     FIELD_SESSION,
     FIELD_STARTED,
     FIELD_STATE,
+    HELD_FILE_NAME,
+    HELD_TIP_KEY,
     OUTCOME_DONE,
     PREPARED_BY_RUNNER,
     RESULTS_DIR_NAME,
@@ -79,7 +81,6 @@ OVERDUE_DETAIL = "it ran past its {minutes}-minute limit and was stopped."
 STEPS_BEFORE_GO = (TASK_STEP_SAVED, TASK_STEP_CARD_READY)
 STEPS_AFTER_GO = (TASK_STEP_WORKING, TASK_STEP_NEEDS_YOU, TASK_STEP_IN_REVIEW)
 PR_BODY_FILE_NAME = "pull-request-body.md"
-HELD_FILE_NAME = "held-pull-request.json"
 CARD_CWD_NAME = "card"
 PUSH_WORD = "push"
 HELD_NOTE = (
@@ -87,7 +88,6 @@ HELD_NOTE = (
     "this task to push branch `{branch}` as it stands now, at commit {tip}, and open the "
     "draft pull request."
 )
-HELD_TIP_KEY = "tip"
 NOTHING_HELD = "no commit was on record as held for this task."
 SHORT_HASH_CHARS = 12
 NOTHING_TO_PUSH = "Nothing was pushed: the branch has no new commits."
@@ -379,6 +379,8 @@ class Runner:
             published = Published(note=PUBLISH_FAILED.format(reason=NOTHING_HELD))
         else:
             published = self._published(request=request)
+        if published.is_pushed:
+            self._held_path(task_id=task.task_id).unlink(missing_ok=True)
         self.store.edit(
             task_id=task.task_id,
             message="pushed on request",

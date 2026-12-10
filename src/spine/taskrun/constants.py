@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 CONFIG_FILE_NAME = "task-runner.json"
+# In a task's run folder: the pull request text and commit a held push waits with.
+HELD_FILE_NAME = "held-pull-request.json"
+HELD_TIP_KEY = "tip"
 STATE_DIR_NAME = "taskrun"
 RESULTS_DIR_NAME = "results"
 TICK_LOCK_DIR_NAME = ".tick.lock"

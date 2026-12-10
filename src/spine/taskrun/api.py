@@ -5,14 +5,17 @@ Kept small and free of heavy imports so the board and the CLI can call it on eve
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 
+from ..paths import spine_home
 from ..task.model import Task
 from ..task.store import TaskStore
 
+SHORT_HASH_CHARS = 12
 RUN_FIELD = "run"
 RUN_BACKGROUND = "background"
 RUNNER_STATE_FIELD = "runner_state"
@@ -39,6 +42,19 @@ def kick() -> None:
         )
     except OSError:
         return
+
+
+def held_commit(*, task_id: str) -> str:
+    """The commit a finished run left unpushed until Chris says `push`, shortened; or empty."""
+    from .constants import HELD_FILE_NAME, HELD_TIP_KEY, STATE_DIR_NAME
+
+    path = spine_home() / STATE_DIR_NAME / task_id / HELD_FILE_NAME
+    try:
+        held = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    tip = held.get(HELD_TIP_KEY) if isinstance(held, dict) else ""
+    return tip[:SHORT_HASH_CHARS] if isinstance(tip, str) else ""
 
 
 def request_card(*, task_id: str, store: TaskStore | None = None) -> Task:

@@ -29,7 +29,7 @@ WORK_SCHEMA: dict[str, object] = {
         "outcome": {"type": "string", "enum": list(OUTCOMES)},
         "result": {
             "type": "string",
-            "description": "Result, Checked how (command and output), Not checked.",
+            "description": "One sentence with the outcome, then at most six short bullets.",
         },
         "pr_title": {
             "type": "string",
@@ -39,7 +39,11 @@ WORK_SCHEMA: dict[str, object] = {
             "type": "string",
             "description": "For a code change: Summary, Risk and Test plan. Otherwise empty.",
         },
-        "questions": {"type": "array", "items": {"type": "string"}},
+        "questions": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Only what the task cannot be finished without. Usually empty.",
+        },
     },
     "required": ["outcome", "result", "pr_title", "pr_body", "questions"],
     "additionalProperties": False,
@@ -53,7 +57,38 @@ NOBODY_HOME = (
 PLAIN_WRITING = (
     "Write in plain, full sentences that someone without the code open can follow. No labels "
     "you made up, and no clipped fragment style, even if other instructions ask for terse "
-    "replies: this text is filed and read later."
+    "replies: this text is filed and read later. Keep it short: Chris reads it in a narrow "
+    "row on a board, so say each thing once and leave out how you got there."
+)
+SMALL_CARD = (
+    "A `small` task gets a small card, three lines and nothing else, under 80 words in all: "
+    "`Understood:` one sentence, `Done means:` one sentence, `Plan:` one sentence. Add a "
+    "fourth line, `Need from you:`, only when the work cannot start without an answer. The "
+    'kind\'s "must also state" lines do not apply to a small card.'
+)
+BIG_CARD = (
+    "A `big` task gets the full card, in this order: Understood, Done means (as `- [ ]` "
+    "lines), Plan, Won't do, Need from you, Read / Not read. At most three short lines per "
+    "section; name a file or a line number only where the plan depends on it. If the request "
+    'can be read two ways, say both under "Need from you" and name the one you would do. '
+    'Under "Not read", list what you could not read, including anything the guard refused.'
+)
+SHORT_RESULT = (
+    "`result` starts with the outcome in one sentence. Then at most six short bullets: what "
+    "changed, how it was checked (the command and the one line it printed), and what was not "
+    "checked and why. Nothing else."
+)
+REAL_QUESTIONS = (
+    "`questions` holds only what the task cannot be finished without. Something you would "
+    "do by default is not a question: do it, and say so in one bullet of `result`. Never ask "
+    "Chris to run a command, and never ask whether to fix something outside the card: one "
+    "bullet naming it is enough."
+)
+SHELL_LIMITS = (
+    "This shell cannot open a network port on this machine or reach a local service such as "
+    "a database. Tests that need one cannot run here: run the rest, and name the ones left "
+    "out in one bullet. Judge lint and tests by what your change touches; a failure that is "
+    "already there without your change is one bullet, not a reason to stop."
 )
 
 
@@ -100,12 +135,10 @@ What to do:
    its "must also state" lines and its checklists.
 2. Find out what the task is really about. Read the owning docs first (the module's AGENTS.md,
    the project's docs), then the code. Do not rebuild a domain model from code alone.
-3. Write the card, in this order: Understood, Done means (as `- [ ]` lines), Plan, Won't do,
-   Need from you, Read / Not read. If the request can be read two ways, say both under
-   "Need from you" and name the one you would do. Under "Not read", list what you could not
-   read, including anything the guard refused.
-4. Size: `small` when the work is read-only or easy to undo; `big` when it changes code in a
+3. Size: `small` when the work is read-only or easy to undo; `big` when it changes code in a
    shared repository, sends or posts anything, or can be read two ways.
+4. Write the card to fit the size. {SMALL_CARD}
+   {BIG_CARD}
 5. Repo: when the work would change code, the key of the repository it lives in, one of:
    {repos}. Otherwise an empty string.
 
@@ -126,7 +159,8 @@ def _place_and_finish(
             "Stay on this branch."
         )
         finish = (
-            "Finish a code change this way: tests and lint pass, then commit everything on "
+            "Finish a code change this way: tests and lint pass for what you changed, as "
+            "far as this shell can run them, then commit everything on "
             "this branch. Do not push and do not open a pull request: your shell has no "
             "login for that. Once you finish, the runner pushes the branch and opens the "
             "draft pull request from `pr_title` and `pr_body` in your final reply; "
@@ -185,19 +219,20 @@ or write to a ticket tracker.
 The approved card is the plan. Skip any "wait for human approval" step your standing
 instructions describe, and do not start a multi-agent workflow.
 
-After each real step, rewrite {results_dir}/progress.md: what is done, how it was checked,
-and what is still missing. Chris reads that file on his board while you work.
+After each real step, rewrite {results_dir}/progress.md in at most twelve lines: what is
+done, how it was checked, and what is still missing. Chris reads that file on his board while
+you work.
 
 When only Chris can unblock something, carry on with everything that does not depend on the
-answer, and put the question, with what you would do by default, in `questions` in your final
-reply.
+answer, and put the question in `questions` in your final reply. {REAL_QUESTIONS}
+
+{SHELL_LIMITS}
 
 {finish}
 
-Final reply, the JSON object and nothing else: `outcome` is `done` when every "Done means"
-line on the card is met and checked, `needs_you` when what is left waits on Chris, `failed`
-otherwise. `result` says what was done, how it was checked (the command and what it printed)
-and what was not checked. {PLAIN_WRITING}
+Final reply, the JSON object and nothing else: `outcome` is `done` when the work on the card
+is finished and checked as far as this shell allows, `needs_you` when it cannot be finished
+without an answer from Chris, `failed` otherwise. {SHORT_RESULT} {PLAIN_WRITING}
 """
 
 

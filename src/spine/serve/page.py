@@ -192,6 +192,11 @@ button:hover{opacity:.9}
 .kgoal,.kticket{font-family:var(--mono);font-size:.68rem;color:var(--accent);
   border:1px solid var(--rule);border-radius:999px;padding:.05em .5em;white-space:nowrap}
 .kstatus{font-size:.8rem;color:var(--muted)}
+.krow>summary .acts{display:flex;gap:.3rem;margin-left:auto}
+.krow>summary .acts button.main{color:var(--ink);border-color:var(--accent);font-weight:600}
+.kfold>summary{font-family:var(--mono);font-size:.68rem;color:var(--muted);cursor:pointer;
+  text-transform:uppercase;letter-spacing:.04em}
+.kfold[open]>summary{margin-bottom:.2rem}
 .kwhen{font-family:var(--mono);font-size:.68rem;color:var(--faint);white-space:nowrap}
 .kbody{padding:.2rem .7rem .7rem;display:flex;flex-direction:column;gap:.6rem}
 .kbody .eyebrow{margin:0 0 .2rem}
@@ -480,6 +485,10 @@ let taskNeedsYou=0;
 const openTaskRows=new Set(),openTaskGroups=new Set();
 const TASK_GO_STEPS=['saved','card_ready'];
 const TASK_CLOSED_STEPS=['done','dropped'];
+// A run has stopped and the task waits on Chris.
+const TASK_RESTING_STEPS=['needs_you','in_review'];
+// Lines of a long section shown before the rest folds away.
+const TASK_SHOWN_LINES=8;
 const NO_GOAL='no goal yet',NO_TICKET='none';
 const TASK_REPLY_HINT='send more to this task: a correction, an answer, extra context';
 // Typed into a task's reply box and not sent yet, by task id, so a board reload keeps it.
@@ -500,18 +509,33 @@ async function taskAct(path,fields){
   }catch(e){alert(e.message);return false}
 }
 
+const taskSetState=(t,action)=>()=>taskAct('/api/task/state',{id:t.id,action:action});
+
+// The buttons that move a task on, shown on its top line so no row has to be opened to
+// find them. The first one is the step the task is waiting for.
+function taskMainActions(t){
+  const acts=el('span','acts'),add=(label,run)=>acts.append(taskButton(label,run));
+  // updated_at lets the server refuse a Go when the card changed after this page loaded.
+  if(t.step==='card_ready'||(t.step==='saved'&&t.card))
+    add('Go',()=>taskAct('/api/task/go',{id:t.id,updated_at:t.updated_at}));
+  if(t.step==='saved'&&!t.card)add('Prepare card',()=>taskAct('/api/task/prepare',{id:t.id}));
+  if(t.step==='suggested'){add('Keep',taskSetState(t,'keep'));add('Discard',taskSetState(t,'discard'))}
+  if(t.held_commit&&TASK_RESTING_STEPS.includes(t.step)){
+    add('Push',()=>taskAct('/api/task/say',{id:t.id,text:'push'}));
+    acts.lastChild.title='push commit '+t.held_commit+' and open the draft pull request';
+  }
+  if(TASK_RESTING_STEPS.includes(t.step))add('Done',taskSetState(t,'done'));
+  if(acts.firstChild)acts.firstChild.className='main';
+  return acts.firstChild?acts:null;
+}
+
+// The rest, inside the opened row.
 function taskActions(t){
   const acts=el('div','acts');
-  const setState=action=>()=>taskAct('/api/task/state',{id:t.id,action:action});
-  // updated_at lets the server refuse a Go when the card changed after this page loaded.
-  if(TASK_GO_STEPS.includes(t.step))acts.append(taskButton('Go',
-    ()=>taskAct('/api/task/go',{id:t.id,updated_at:t.updated_at})));
-  if(t.step==='saved'&&!t.card)acts.append(taskButton('Prepare card',
-    ()=>taskAct('/api/task/prepare',{id:t.id})));
-  if(t.step==='suggested')acts.append(taskButton('Keep',setState('keep')),
-    taskButton('Discard',setState('discard')));
-  if(!TASK_CLOSED_STEPS.includes(t.step))acts.append(taskButton('Done',setState('done')),
-    taskButton('Drop',()=>{if(confirm('Drop '+t.id+' without doing it?'))setState('drop')()}));
+  if(TASK_CLOSED_STEPS.includes(t.step))return acts;
+  if(!TASK_RESTING_STEPS.includes(t.step))acts.append(taskButton('Done',taskSetState(t,'done')));
+  acts.append(taskButton('Drop',
+    ()=>{if(confirm('Drop '+t.id+' without doing it?'))taskSetState(t,'drop')()}));
   return acts;
 }
 
@@ -519,6 +543,26 @@ function taskSection(label,text){
   if(!text)return null;
   const box=el('div');
   box.append(el('p','eyebrow',label),el('pre',null,text));
+  return box;
+}
+
+// A section shut until asked for: background, not what the row is waiting on.
+function taskFold(label,text){
+  if(!text)return null;
+  const box=document.createElement('details');box.className='kfold';
+  const head=document.createElement('summary');head.textContent=label;
+  box.append(head,el('pre',null,text));
+  return box;
+}
+
+// A section whose first lines show and whose rest folds away.
+function taskClipped(label,text){
+  if(!text)return null;
+  const lines=text.split('\\n');
+  if(lines.length<=TASK_SHOWN_LINES)return taskSection(label,text);
+  const box=taskSection(label,lines.slice(0,TASK_SHOWN_LINES).join('\\n'));
+  box.append(taskFold('the rest ('+(lines.length-TASK_SHOWN_LINES)+' more lines)',
+    lines.slice(TASK_SHOWN_LINES).join('\\n')));
   return box;
 }
 
@@ -591,13 +635,21 @@ function taskRow(t){
   const when=[t.machine,t.age?'updated '+t.age:''].filter(Boolean).join(' · ');
   if(when)head.append(el('span','kwhen',when));
   if(t.stale)head.append(el('span','sev warn','stale'));
+  const main=taskMainActions(t);
+  if(main)head.append(main);
   const body=el('div','kbody');
-  [taskSection(taskSaidLabel(t),t.request),taskSection('card',t.card),
-   taskSection('result so far',t.result),
-   ...(t.result_files||[]).map(f=>taskSection('result file · '+f.name,f.text||f.path)),
-   taskSection('what is missing',t.missing),
-   taskSection('open questions',(t.questions||[]).map(q=>'- '+q).join('\\n')),
-   taskMessages(t),taskReply(t)]
+  // What the row waits on comes first and stays open; the background folds away.
+  const isBeforeGo=TASK_GO_STEPS.includes(t.step)||t.step==='suggested';
+  const card=isBeforeGo?taskClipped('card',t.card):taskFold('card',t.card);
+  [taskSection('needs your answer',(t.questions||[]).map(q=>'- '+q).join('\\n')),
+   isBeforeGo?taskSection(taskSaidLabel(t),t.request):null,
+   isBeforeGo?card:null,
+   taskClipped('result',t.result),
+   taskMessages(t),taskReply(t),
+   isBeforeGo?null:card,
+   isBeforeGo?null:taskFold(taskSaidLabel(t),t.request),
+   ...(t.result_files||[]).map(f=>taskFold('file · '+f.name,f.text||f.path)),
+   taskFold('what is missing',t.missing)]
     .filter(Boolean).forEach(n=>body.append(n));
   body.append(taskFacts(t),taskActions(t));
   row.append(head,body);

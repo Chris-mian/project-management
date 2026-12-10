@@ -76,6 +76,7 @@ class Published:
 
     pr_url: str = ""
     note: str = ""
+    is_pushed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,9 +297,10 @@ def publish(request: PublishRequest, *, run: Execute = execute) -> Published:
     hosted = _hosted(remote=remote)
     if not hosted:
         return Published(
-            note=note + (NO_PULL_REQUEST.format(reason=NOT_HOSTED) if request.open_pr else "")
+            note=note + (NO_PULL_REQUEST.format(reason=NOT_HOSTED) if request.open_pr else ""),
+            is_pushed=True,
         )
     address, problem = _pull_request(request=request, hosted=hosted, run=run)
     if problem:
         note += NO_PULL_REQUEST.format(reason=problem)
-    return Published(pr_url=address, note=note)
+    return Published(pr_url=address, note=note, is_pushed=True)
