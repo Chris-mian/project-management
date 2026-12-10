@@ -55,6 +55,10 @@ class RepoConfig:
     sandbox_write: tuple[str, ...] = ()
     sandbox_domains: tuple[str, ...] = ()
     sandbox_local_network: bool = False
+    # Where to push, when not the address in the repository's own settings.
+    remote: str = ""
+    # A public repository: commits stay local until a reply of `push` on the task.
+    hold_push: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +72,8 @@ class RunnerConfig:
     branch_prefix: str = DEFAULT_BRANCH_PREFIX
     claude_binary: str = DEFAULT_CLAUDE_BINARY
     default_cwd: Path | None = None
+    # Folders under the home folder every run's shell may read, beyond the built-in list.
+    sandbox_read: tuple[str, ...] = ()
 
     def repo(self, *, key: str) -> RepoConfig | None:
         return next((repo for repo in self.repos if repo.key == key), None)
@@ -120,6 +126,8 @@ def _repos(*, raw: object) -> tuple[RepoConfig, ...]:
                 sandbox_write=_strings(value=values.get("sandbox_write")),
                 sandbox_domains=_strings(value=values.get("sandbox_domains")),
                 sandbox_local_network=values.get("sandbox_local_network") is True,
+                remote=values.get("remote") if isinstance(values.get("remote"), str) else "",
+                hold_push=values.get("hold_push") is True,
             )
         )
     return tuple(repos)
@@ -159,6 +167,7 @@ def parse_config(*, text: str) -> RunnerConfig:
         branch_prefix=prefix if isinstance(prefix, str) and prefix else DEFAULT_BRANCH_PREFIX,
         claude_binary=binary if isinstance(binary, str) and binary else DEFAULT_CLAUDE_BINARY,
         default_cwd=Path(default_cwd).expanduser() if isinstance(default_cwd, str) else None,
+        sandbox_read=_strings(value=raw.get("sandbox_read")),
     )
 
 

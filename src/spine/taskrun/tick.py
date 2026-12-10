@@ -7,6 +7,7 @@ minute and again whenever a task or message arrives.
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import shutil
 import uuid
@@ -20,6 +21,7 @@ from ..constants import (
     TASK_CLOSED_STEPS,
     TASK_FEEDBACK_GENERAL_LINE,
     TASK_SECTION_FEEDBACK,
+    TASK_SECTION_RESULT,
     TASK_STEP_CARD_READY,
     TASK_STEP_GO,
     TASK_STEP_IN_REVIEW,
@@ -29,7 +31,7 @@ from ..constants import (
     TASK_STEP_WORKING,
 )
 from ..guard.worker import PHASE_CARD, PHASE_WORK, RunPolicy
-from ..paths import task_cards_dir, tasks_dir, visible_files
+from ..paths import claude_config_dir, task_cards_dir, tasks_dir, visible_files
 from ..task.messages import AUTHOR_YOU, MESSAGES_READ_FIELD, messages, unread
 from ..task.model import Task, now_stamp
 from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_name
@@ -40,7 +42,7 @@ from .config import RunnerConfig
 from .constants import (
     AUTO_CARD_SOURCES,
     CODE_KIND,
-    DEFAULT_BASE_REF,
+    DEFAULT_SANDBOX_READ,
     FIELD_MACHINE,
     FIELD_PREPARED_BY,
     FIELD_REPO,
@@ -62,7 +64,13 @@ from .prompts import CARD_SCHEMA, WORK_SCHEMA, card_prompt, resume_prompt, work_
 from .publish import Published, Publisher, PublishRequest
 from .results import RunOutput, read_output, settle_card, settle_failure, settle_work
 from .state import Run, RunStore
-from .worktree import WorktreeError, ensure_worktree
+from .worktree import (
+    WorktreeError,
+    ensure_worktree,
+    git_internals,
+    included_settings_files,
+    settings_paths,
+)
 
 LOCK_PID_FILE_NAME = "pid"
 TRANSCRIPT_SUFFIX = ".jsonl"
@@ -71,6 +79,31 @@ OVERDUE_DETAIL = "it ran past its {minutes}-minute limit and was stopped."
 STEPS_BEFORE_GO = (TASK_STEP_SAVED, TASK_STEP_CARD_READY)
 STEPS_AFTER_GO = (TASK_STEP_WORKING, TASK_STEP_NEEDS_YOU, TASK_STEP_IN_REVIEW)
 PR_BODY_FILE_NAME = "pull-request-body.md"
+HELD_FILE_NAME = "held-pull-request.json"
+CARD_CWD_NAME = "card"
+PUSH_WORD = "push"
+HELD_NOTE = (
+    "Not pushed: this repository's settings hold every push for your word. Reply `push` on "
+    "this task to push branch `{branch}` and open the draft pull request."
+)
+NOTHING_TO_PUSH = "Nothing was pushed: the branch has no new commits."
+PUBLISH_FAILED = "The branch was not pushed: {reason}"
+
+
+def read_roots(*, config: RunnerConfig) -> tuple[str, ...]:
+    """Under the home folder, what every run's shell may read: the tools tests run, the
+    repositories and documents, the ledger, and git's own settings."""
+    places = [
+        *DEFAULT_SANDBOX_READ,
+        *config.sandbox_read,
+        *included_settings_files(),
+        str(claude_config_dir()),
+        str(tasks_dir()),
+        *(str(repo.path) for repo in config.repos),
+    ]
+    if config.default_cwd is not None:
+        places.append(str(config.default_cwd))
+    return tuple(place for place in places if Path(place).expanduser().exists())
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +245,13 @@ class Runner:
         self._guard_problem: str | None = None
         # Pushes a finished run's branch and opens its draft pull request. None: nothing is.
         self.publisher = publisher
+        self._read_roots: tuple[str, ...] | None = None
+
+    @property
+    def read_roots(self) -> tuple[str, ...]:
+        if self._read_roots is None:
+            self._read_roots = read_roots(config=self.config)
+        return self._read_roots
 
     def tick(self) -> TickReport:
         report = TickReport()
@@ -249,27 +289,90 @@ class Runner:
                 self._settle(run=run, report=report)
             self.runs.remove(task_id=run.task_id)
 
+    def _request(
+        self, *, task: Task, branch: str, title: str, body: str, open_pr: bool
+    ) -> PublishRequest | None:
+        repo = self.config.repo(key=task.field(key=FIELD_REPO))
+        if repo is None or not branch:
+            return None
+        return PublishRequest(
+            repo=repo.path,
+            branch=branch,
+            base=repo.base,
+            title=" ".join(title.split()) or task.title,
+            body=body,
+            body_path=self.runs.work_dir(task_id=task.task_id) / PR_BODY_FILE_NAME,
+            open_pr=open_pr,
+            remote=repo.remote,
+        )
+
+    def _published(self, *, request: PublishRequest) -> Published:
+        """The push's outcome. Whatever goes wrong becomes a line on the task, not a crash
+        that would stop every later pass."""
+        if self.publisher is None:
+            return Published()
+        try:
+            return self.publisher(request)
+        except Exception as problem:  # noqa: BLE001
+            return Published(note=PUBLISH_FAILED.format(reason=problem))
+
+    def _held_path(self, *, task_id: str) -> Path:
+        return self.runs.work_dir(task_id=task_id) / HELD_FILE_NAME
+
     def _publish(self, *, run: Run, output: RunOutput) -> RunOutput:
         """Push what a code run committed, and put the outcome into what gets filed."""
         task = self.store.get(task_id=run.task_id)
-        if self.publisher is None or task is None or not run.worktree or not run.branch:
+        if self.publisher is None or task is None or not run.worktree:
             return output
-        repo = self.config.repo(key=task.field(key=FIELD_REPO))
         structured = output.structured
         title = structured.get("pr_title") if isinstance(structured.get("pr_title"), str) else ""
         body = structured.get("pr_body") if isinstance(structured.get("pr_body"), str) else ""
-        published = self.publisher(
-            PublishRequest(
-                worktree=Path(run.worktree),
-                branch=run.branch,
-                base=repo.base if repo is not None else DEFAULT_BASE_REF,
-                title=" ".join(title.split()) or task.title,
-                body=body,
-                body_path=Path(run.output_path).with_name(PR_BODY_FILE_NAME),
-                open_pr=output.is_ok and structured.get("outcome") == OUTCOME_DONE,
-            )
+        request = self._request(
+            task=task,
+            branch=run.branch,
+            title=title,
+            body=body,
+            open_pr=output.is_ok and structured.get("outcome") == OUTCOME_DONE,
         )
+        if request is None:
+            return output
+        repo = self.config.repo(key=task.field(key=FIELD_REPO))
+        if repo is not None and repo.hold_push:
+            held = {"title": request.title, "body": request.body}
+            self._held_path(task_id=task.task_id).write_text(
+                json.dumps(held, ensure_ascii=True), encoding="utf-8"
+            )
+            published = Published(note=HELD_NOTE.format(branch=run.branch))
+        else:
+            published = self._published(request=request)
         return _with_published(output=output, published=published)
+
+    def _push_on_request(self, *, task: Task, report: TickReport) -> bool:
+        """A reply of just `push` pushes the task's branch, with no new run."""
+        pending = unread(task=task)
+        is_asked = bool(pending) and all(
+            message.text.strip().lower() == PUSH_WORD for message in pending
+        )
+        if self.publisher is None or not is_asked or task.step not in STEPS_AFTER_GO:
+            return False
+        held = _read_held(path=self._held_path(task_id=task.task_id))
+        request = self._request(
+            task=task,
+            branch=task.branch,
+            title=held.get("title", ""),
+            body=held.get("body", ""),
+            open_pr=True,
+        )
+        if request is None:
+            return False
+        published = self._published(request=request)
+        self.store.edit(
+            task_id=task.task_id,
+            message="pushed on request",
+            change=lambda current: _with_push(task=current, published=published),
+        )
+        report.note(text=f"{task.task_id}: pushed on request")
+        return True
 
     def _settle(self, *, run: Run, report: TickReport) -> None:
         output = read_output(run=run)
@@ -322,6 +425,8 @@ class Runner:
                 return
             if task.task_id in running:
                 continue
+            if self._push_on_request(task=task, report=report):
+                continue
             has_session = bool(self.sessions.sessions_for(task_id=task.task_id))
             plan = plan_for(task=task, config=self.config, has_session=has_session)
             if plan is None:
@@ -365,10 +470,21 @@ class Runner:
     def _default_cwd(self) -> Path:
         return self.config.default_cwd or Path.home()
 
+    def _card_cwd(self, *, task: Task) -> Path:
+        """Where the task was sent from, else the usual folder; never the home folder or
+        above it, because a run can read the folder it starts in."""
+        home = Path.home()
+        said_in = task.field(key="said_in")
+        for folder in (Path(said_in) if said_in else None, self.config.default_cwd):
+            if folder is not None and folder.is_dir() and not home.is_relative_to(folder):
+                return folder
+        neutral = self.runs.work_dir(task_id=task.task_id) / CARD_CWD_NAME
+        neutral.mkdir(exist_ok=True)
+        return neutral
+
     def _card_spec(self, *, plan: Plan) -> LaunchSpec:
         task = plan.task
-        said_in = Path(task.field(key="said_in") or "")
-        cwd = said_in if task.field(key="said_in") and said_in.is_dir() else self._default_cwd()
+        cwd = self._card_cwd(task=task)
         limits = self.config.card
         return LaunchSpec(
             task_id=task.task_id,
@@ -390,7 +506,7 @@ class Runner:
             ),
             session_id=str(uuid.uuid4()),
             # A card run writes nothing, not even where it starts.
-            sandbox=Sandbox(read_only=(str(cwd),)),
+            sandbox=Sandbox(read_only=(str(cwd),), read=self.read_roots),
         )
 
     def _has_transcript(self, *, session_id: str) -> bool:
@@ -405,7 +521,11 @@ class Runner:
         repo_key = task.field(key=FIELD_REPO)
         repo = self.config.repo(key=repo_key)
         branch, base, worktree, bash_allow = "", "", "", ()
-        sandbox = Sandbox(write=(str(results),))
+        sandbox = Sandbox(
+            write=(str(results),),
+            read=self.read_roots,
+            read_only=settings_paths(folder=results),
+        )
         if task.kind == CODE_KIND:
             if repo is None:
                 raise LaunchError(
@@ -417,6 +537,11 @@ class Runner:
             roots: tuple[Path, ...] = (cwd, results)
             sandbox = Sandbox(
                 write=(str(results), *repo.sandbox_write),
+                read=(*self.read_roots, *repo.sandbox_write),
+                read_only=(
+                    *git_internals(worktree=cwd, repo=repo.path),
+                    *settings_paths(folder=cwd),
+                ),
                 domains=repo.sandbox_domains,
                 is_local_network_open=repo.sandbox_local_network,
             )
@@ -478,6 +603,35 @@ def _with_published(*, output: RunOutput, published: Published) -> RunOutput:
         said = structured.get("result") if isinstance(structured.get("result"), str) else ""
         structured["result"] = f"{said}\n\n{published.note}".strip()
     return dataclasses.replace(output, structured=structured)
+
+
+def _read_held(*, path: Path) -> dict[str, str]:
+    """The title and description a held run left for its pull request, if any."""
+    try:
+        held = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(held, dict):
+        return {}
+    return {key: value for key, value in held.items() if isinstance(value, str)}
+
+
+def _with_push(*, task: Task, published: Published) -> Task:
+    """The task after a push its owner asked for: the outcome added, the request read."""
+    note = published.note or NOTHING_TO_PUSH
+    said = task.section(name=TASK_SECTION_RESULT)
+    fields: dict[str, object] = {
+        MESSAGES_READ_FIELD: str(
+            sum(1 for message in messages(task=task) if message.author == AUTHOR_YOU)
+        )
+    }
+    if published.pr_url:
+        fields["pr"] = published.pr_url
+    return (
+        task.with_section(name=TASK_SECTION_RESULT, text=f"{said}\n\n{note}".strip())
+        .with_fields(fields=fields)
+        .with_log_entry(event="pushed on request")
+    )
 
 
 def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:

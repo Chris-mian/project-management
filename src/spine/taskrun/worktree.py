@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shlex
@@ -15,6 +16,15 @@ from .launch import PATH_ENV_VAR, shell_path
 
 GIT = "git"
 REMOTE = "origin"
+GIT_DIR_NAME = ".git"
+GIT_POINTER_PREFIX = "gitdir:"
+WORKTREES_DIR_NAME = "worktrees"
+# What decides which git settings and programs apply. A commit writes none of them.
+REPOSITORY_INTERNALS = ("config", "hooks", "info", "config.worktree")
+WORKTREE_INTERNALS = ("commondir", "gitdir", "config.worktree")
+# What changes the tools and hooks Claude itself loads in a folder the next time it starts.
+SETTINGS_NAMES = (".claude", ".mcp.json")
+INCLUDED_SETTINGS_PATTERN = r"^include(if\..*)?\.path$"
 NON_SLUG_CHARS = re.compile(r"[^a-z0-9]+")
 
 
@@ -51,6 +61,49 @@ def _run(*, arguments: list[str], cwd: Path, timeout: int) -> None:
     if done.returncode != 0:
         lines = (done.stderr or done.stdout).strip().splitlines()
         raise WorktreeError(f"`{shown}` failed: {lines[-1] if lines else 'no output'}")
+
+
+def settings_paths(*, folder: Path) -> tuple[str, ...]:
+    """In `folder`, the files a run must not write: Claude would load them on its next start."""
+    return tuple(str(folder / name) for name in SETTINGS_NAMES)
+
+
+def git_internals(*, worktree: Path, repo: Path) -> tuple[str, ...]:
+    """The files a run in `worktree` must not write: they choose git's settings and hooks."""
+    pointer = worktree / GIT_DIR_NAME
+    try:
+        text = pointer.read_text(encoding="utf-8").strip()
+    except OSError as cause:
+        raise WorktreeError(f"{worktree} is not a git worktree: {cause}") from cause
+    own = Path(text.removeprefix(GIT_POINTER_PREFIX).strip())
+    shared = repo / GIT_DIR_NAME
+    if not text.startswith(GIT_POINTER_PREFIX) or (
+        own.parent.resolve() != (shared / WORKTREES_DIR_NAME).resolve()
+    ):
+        raise WorktreeError(f"{worktree} is not a worktree of {repo}")
+    return (
+        str(pointer),
+        *(str(shared / name) for name in REPOSITORY_INTERNALS),
+        *(str(own / name) for name in WORKTREE_INTERNALS),
+    )
+
+
+@functools.lru_cache(maxsize=1)
+def included_settings_files() -> tuple[str, ...]:
+    """Files the user's git settings pull in, such as a per-folder name and email. A commit
+    made without them would carry the wrong author."""
+    try:
+        listed = subprocess.run(
+            [GIT, "config", "--global", "--get-regexp", INCLUDED_SETTINGS_PATTERN],
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    values = [line.split(maxsplit=1)[1] for line in listed.stdout.splitlines() if " " in line]
+    return tuple(str(Path.home() / Path(value).expanduser()) for value in values)
 
 
 def ensure_worktree(*, repo: RepoConfig, task: Task, prefix: str) -> tuple[Path, str]:

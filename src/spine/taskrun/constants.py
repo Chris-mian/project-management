@@ -38,6 +38,22 @@ DEFAULT_WORK_MINUTES = 180
 DEFAULT_CARD_BUDGET_USD = 3.0
 DEFAULT_WORK_BUDGET_USD = 25.0
 
+# Under the home folder, what a run's shell may read without being told: common homes of the
+# tools tests run, and git's own settings. The settings file adds this machine's own.
+DEFAULT_SANDBOX_READ: tuple[str, ...] = (
+    "~/.local/bin",
+    "~/.local/share/uv",
+    "~/.cache/uv",
+    "~/.cargo/bin",
+    "~/.rustup",
+    "~/.nvm",
+    "~/.pyenv",
+    "~/.bun",
+    "~/Library/pnpm",
+    "~/.gitconfig",
+    "~/.config/git",
+)
+
 OUTCOME_DONE = "done"
 OUTCOME_NEEDS_YOU = "needs_you"
 OUTCOME_FAILED = "failed"

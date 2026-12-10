@@ -146,25 +146,34 @@ A background run sits behind two walls that do not trust each other. `spine guar
 hook on every tool call that refuses on any doubt: a card run only reads; a work run may edit
 inside its own worktree or results folder and commit, and may not touch `.git`, CI workflows or
 secrets, or use an outside tool that is not listed as read-only in the settings. Under it, the
-run's shell is in the operating system's sandbox: it can write only in its own folders, cannot
-read where logins are kept (SSH keys, the keychain, the code host's token), and reaches no
-network beyond the hosts a repository's settings list.
+run's shell is in the operating system's sandbox. It writes only in its own folders, and not to
+the files there that choose git's settings and hooks or Claude's. It cannot read the home
+folder, apart from the repositories and tools the settings name, and inside those not files
+named like secrets (`.env`, keys). It reaches no network beyond the hosts a repository lists.
 
 So a run cannot push, merge or comment, whatever it tries: it has no login. When a code run
-ends, the runner itself pushes the task's branch (never forced, no repository hooks) and opens
-the draft pull request from the title and description the run returned. It refuses to push
-commits that change CI workflows or `.claude`.
+ends, the runner itself pushes the task's branch and opens the draft pull request from the
+title and description the run returned. That step treats everything the run wrote as data: it
+never runs git inside the worktree, takes the base from the remote, names the commit by its
+hash, never forces, runs no repository hook, and refuses commits that change CI workflows or
+`.claude`. For a repository marked `hold_push` (a public one, where a pushed mistake cannot be
+taken back) the commits stay local until you reply `push` on the task.
 
 Before the first run, and again whenever the command line or this code changes, the runner
 starts two test runs: one behind the guard that is told to create files, and one without the
-guard that is told to write outside its folder. No run starts unless neither file appears.
-Inside its worktree an allowed test command still runs the repository's own code.
+guard that tries to write outside its folder, copy a file it may not read and fetch a web
+page. No run starts unless all of that fails. What is left open: inside its worktree an
+allowed test command runs the repository's own code; a run can read what the settings let it
+read and put it in a commit, which is why public repositories hold their push; and
+`sandbox_local_network` opens every port on this machine to the run, including this
+dashboard, which has no login, so leave it off unless nothing local takes commands.
 
 The runner is off until `task-runner.json` exists beside the card templates and lists this
 machine under `enabled_on`. That file also names the repositories it may work in, their test
 commands, what their tests need beyond the worktree (`sandbox_write` for a package cache,
 `sandbox_domains` for a package index, `sandbox_local_network` for a database on this machine),
-the read-only outside tools, and the time and spend limit per run. It stays out of this repository.
+`sandbox_read` for folders under the home folder every run may read, the read-only outside
+tools, and the time and spend limit per run. It stays out of this repository.
 
 ### Always on
 

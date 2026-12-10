@@ -26,6 +26,7 @@ from ..guard.worker import (
     POLICY_ENV_VAR,
     SECRET_DIRS,
     SECRET_FILES,
+    SECRET_NAME_PATTERNS,
     RunPolicy,
 )
 from ..task.model import now_stamp
@@ -96,11 +97,13 @@ class LaunchError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class Sandbox:
-    """What the run's shell may touch beyond reading: by default it can write only in the
-    folder it starts in and reach no network."""
+    """What the run's shell may touch. By default it reads and writes only the folder it
+    starts in (and the system outside the home folder), and reaches no network."""
 
     write: tuple[str, ...] = ()
     read_only: tuple[str, ...] = ()
+    # Folders under the home folder it may read: the repositories, and the tools it runs.
+    read: tuple[str, ...] = ()
     domains: tuple[str, ...] = ()
     # Tests that talk to a database on this machine need its ports.
     is_local_network_open: bool = False
@@ -173,10 +176,32 @@ def _absolute(*, paths: Sequence[str]) -> list[str]:
     return [str(Path(path).expanduser()) for path in paths]
 
 
-def sandbox_settings(*, sandbox: Sandbox) -> dict[str, object]:
-    """The shell runs sandboxed or not at all, and cannot read where logins are kept."""
+def _below_home(*, paths: Sequence[str]) -> list[str]:
+    """`paths` without the home folder or anything above it: allowing those would undo the
+    rule that hides the home folder."""
+    home = Path.home()
+    return [path for path in _absolute(paths=paths) if not home.is_relative_to(path)]
+
+
+def _hidden(*, readable: Sequence[str]) -> list[str]:
+    """What the shell cannot read: the home folder, where logins are kept, and files named
+    like secrets anywhere it may otherwise read."""
+    named = [
+        f"{root}/{depth}{pattern}"
+        for root in readable
+        for pattern in SECRET_NAME_PATTERNS
+        for depth in ("", "**/")
+    ]
+    return [str(Path.home()), *_absolute(paths=(*SECRET_DIRS, *SECRET_FILES)), *named]
+
+
+def sandbox_settings(*, sandbox: Sandbox, cwd: Path) -> dict[str, object]:
+    """The shell runs sandboxed or not at all. The folder it starts in keeps its own
+    environment files readable: the repository's tests need them."""
+    readable = _below_home(paths=sandbox.read)
     filesystem: dict[str, object] = {
-        "denyRead": _absolute(paths=(*SECRET_DIRS, *SECRET_FILES)),
+        "denyRead": _hidden(readable=readable),
+        "allowRead": [*_below_home(paths=[str(cwd)]), *readable],
     }
     if sandbox.write:
         filesystem["allowWrite"] = _absolute(paths=sandbox.write)
@@ -211,10 +236,10 @@ def guard_hooks(*, spine: str) -> dict[str, object]:
     return {"PreToolUse": [{"matcher": HOOK_MATCH_ALL, "hooks": [hook]}]}
 
 
-def run_settings(*, spine: str, sandbox: Sandbox, with_guard: bool = True) -> str:
+def run_settings(*, spine: str, sandbox: Sandbox, cwd: Path, with_guard: bool = True) -> str:
     """Settings for one run. `with_guard` is off only for the test that the sandbox holds
     when the guard is not there."""
-    settings: dict[str, object] = {"sandbox": sandbox_settings(sandbox=sandbox)}
+    settings: dict[str, object] = {"sandbox": sandbox_settings(sandbox=sandbox, cwd=cwd)}
     if with_guard:
         settings["hooks"] = guard_hooks(spine=spine)
     return json.dumps(settings)
@@ -245,7 +270,7 @@ def build_command(
         "--max-budget-usd",
         f"{spec.limits.max_budget_usd:g}",
         "--settings",
-        run_settings(spine=spine, sandbox=spec.sandbox, with_guard=with_guard),
+        run_settings(spine=spine, sandbox=spec.sandbox, cwd=spec.cwd, with_guard=with_guard),
         *session,
         "--allowedTools",
         *allowed,

@@ -17,7 +17,7 @@ def _handle_tick(args: argparse.Namespace) -> int:
     from .publish import publish
     from .selftest import guard_problem
     from .state import RunStore
-    from .tick import Runner
+    from .tick import Runner, read_roots
 
     try:
         config = load_config()
@@ -35,7 +35,9 @@ def _handle_tick(args: argparse.Namespace) -> int:
         store=TaskStore(),
         runs=RunStore(),
         launcher=ProcessLauncher(),
-        guard_check=lambda: guard_problem(claude_binary=config.claude_binary),
+        guard_check=lambda: guard_problem(
+            claude_binary=config.claude_binary, read=read_roots(config=config)
+        ),
         publisher=publish,
     ).tick()
     for line in report.lines:
