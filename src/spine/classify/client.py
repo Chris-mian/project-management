@@ -33,6 +33,9 @@ JSON_SCHEMA_FORMAT = "json_schema"
 USER_ROLE = "user"
 EPHEMERAL_CACHE = {"type": "ephemeral"}
 ADAPTIVE_THINKING = {"type": "adaptive"}
+# Exception class names the Anthropic SDK raises when it has no usable login: a key turned
+# down, or a credentials profile on disk whose credentials file is missing.
+CREDENTIAL_FAILURE_NAMES = ("AuthenticationError", "PermissionDeniedError", "CredentialsError")
 
 
 class ModelUnavailableError(RuntimeError):
@@ -104,7 +107,20 @@ class AnthropicClassifier:
         """Verdicts for one batch. Raises rather than guessing when the call fails."""
         if not docs:
             return ()
-        response = self._ensure_client().messages.create(
+        try:
+            response = self._create(docs=docs)
+        except Exception as failure:
+            # A machine with no usable login degrades the sweep to indexing only, as with no
+            # key at all; any other failure still raises.
+            if type(failure).__name__ in CREDENTIAL_FAILURE_NAMES:
+                raise ModelUnavailableError(f"no usable Anthropic login: {failure}") from failure
+            raise
+        if getattr(response, "stop_reason", None) == REFUSAL_STOP_REASON:
+            raise ClassifierRefusedError("classifier declined to classify this batch")
+        return parse_response_text(payload=first_text_block(response=response))
+
+    def _create(self, *, docs: tuple[Doc, ...]) -> object:
+        return self._ensure_client().messages.create(
             model=CLASSIFIER_MODEL_ID,
             max_tokens=CLASSIFIER_MAX_TOKENS,
             thinking=ADAPTIVE_THINKING,
@@ -121,9 +137,6 @@ class AnthropicClassifier:
             ],
             messages=[{"role": USER_ROLE, "content": batch_prompt(docs=docs)}],
         )
-        if getattr(response, "stop_reason", None) == REFUSAL_STOP_REASON:
-            raise ClassifierRefusedError("classifier declined to classify this batch")
-        return parse_response_text(payload=first_text_block(response=response))
 
 
 def first_text_block(*, response: object) -> str:

@@ -180,6 +180,29 @@ def test_a_refusal_raises_rather_than_classifying_wrongly() -> None:
         AnthropicClassifier(client=client).classify_batch(docs=(_doc(stem="x"),))
 
 
+def test_a_missing_login_degrades_instead_of_crashing() -> None:
+    class CredentialsError(Exception):
+        """Stands in for the SDK's error for a profile with no credentials file."""
+
+    class NoLoginMessages:
+        def create(self, **_kwargs: object) -> object:
+            raise CredentialsError("Credentials file not found")
+
+    client = type("Client", (), {"messages": NoLoginMessages()})()
+    with pytest.raises(ModelUnavailableError):
+        AnthropicClassifier(client=client).classify_batch(docs=(_doc(stem="x"),))
+
+
+def test_any_other_failed_call_still_raises() -> None:
+    class BrokenMessages:
+        def create(self, **_kwargs: object) -> object:
+            raise RuntimeError("server error")
+
+    client = type("Client", (), {"messages": BrokenMessages()})()
+    with pytest.raises(RuntimeError):
+        AnthropicClassifier(client=client).classify_batch(docs=(_doc(stem="x"),))
+
+
 def test_an_empty_batch_makes_no_call() -> None:
     class ExplodingClient:
         @property
