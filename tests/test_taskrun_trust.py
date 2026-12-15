@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -263,7 +263,10 @@ def test_a_fully_trusted_run_carries_the_repos_hard_stops_and_closed_files(
     }
     assert policy.hard_stops.tools == ("mcp__chat__send_*",)
     assert str(config_path()) in policy.protected
-    assert str(RunStore().work_dir(task_id=task_id)) in policy.protected
+    folder = RunStore().work_dir(task_id=task_id)
+    assert str(folder / "policy.json") in policy.protected
+    assert str(folder / "guard.log") in policy.protected
+    assert str(folder) not in policy.protected
     assert "not sandboxed" in launcher.started[0].prompt
     assert "issue tracker is allowed" in launcher.started[0].prompt
 
@@ -302,6 +305,27 @@ def test_a_hard_stop_becomes_a_question_and_the_task_waits(tmp_path: Path) -> No
     assert task is not None and task.step == "needs_you"
     needs_you = task.section(name="Needs you")
     assert needs_you.count("deploy or publish anything") == 1
+    assert not guard_log.exists()
+
+
+def test_a_run_stopped_for_time_still_asks_about_its_hard_stops(tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    task_id = _approved_doc_task()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    guard_log = RunStore().work_dir(task_id=task_id) / "guard.log"
+    guard_log.write_text("stop\tBash\tdeploy or publish anything\n", encoding="utf-8")
+    late = Runner(
+        config=_full_trust_config(),
+        store=TaskStore(),
+        runs=RunStore(),
+        launcher=launcher,
+        now=NOW + timedelta(days=1),
+        projects_dir=tmp_path / "projects",
+    )
+    late.tick()
+    task = TaskStore().get(task_id=task_id)
+    assert task is not None and task.step == "needs_you"
+    assert "deploy or publish anything" in task.section(name="Needs you")
     assert not guard_log.exists()
 
 

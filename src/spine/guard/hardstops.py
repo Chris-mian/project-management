@@ -5,18 +5,20 @@ checks only these hard stops:
 
 - merging a pull request, or pushing to the base branch, in a repository that is not marked
   as the owner's own;
-- deploying;
+- deploying or publishing;
 - posting to other people (chat, email, comments and reviews on someone else's pull request);
-- changing a feature gate, experiment or dynamic config;
+- changing a feature gate, experiment or dynamic config (tools named in the settings);
 - writing to production data, and any production database query without a short statement
   timeout;
-- changing the guard's own wiring: the run's policy, the runner's settings, Claude's settings.
+- changing the guard's own wiring: the run's policy and log, the runner's settings, Claude's
+  settings.
 
-Generic patterns that name no real product of any one company live here. Everything that
-names a real tool comes from the private settings file as `hard_stops`.
+Generic rules that name no real product of any one company live here. Everything that names a
+real tool comes from the private settings file as `hard_stops`.
 
-Like the rest of the guard, this stops an honest worker from a mistake. It reads command
-text; a run set on getting around it (writing a script, then running it) could.
+Commands are read word by word, one simple command at a time, so a deploy verb inside a commit
+message or a search pattern is not a deploy. Like the rest of the guard, this stops an honest
+worker's mistake; a run set on getting around it (writing a script, then running it) could.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ import re
 import shlex
 import subprocess
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 TRUST_LOCKED = "locked"
@@ -35,41 +37,54 @@ TRUST_FULL = "full"
 # Branches no run may push to in a repository that is not the owner's, besides its base.
 PROTECTED_BRANCHES = frozenset({"main", "master", "develop", "production", "staging", "release"})
 HEADS_PREFIX = "refs/heads/"
-HEAD = "HEAD"
+HEAD_NAMES = frozenset({"HEAD", "@"})
 FORCE_MARK = "+"
 REFSPEC_SEPARATOR = ":"
 GLOB_CHARS = "*?["
+# A word the shell works out when it runs: a variable or a command's output.
+SHELL_WORKED_OUT = ("$", "`", "(")
 
 # Shell words that only come before the command they run.
-LEADING_WORDS = frozenset(
-    {
-        "then",
-        "do",
-        "else",
-        "if",
-        "elif",
-        "while",
-        "until",
-        "!",
-        "{",
-        "}",
-        "time",
-        "exec",
-        "nohup",
-        "command",
-        "builtin",
-        "sudo",
-        "xargs",
-        "env",
-    }
+SHELL_KEYWORDS = frozenset(
+    {"then", "do", "else", "if", "elif", "while", "until", "!", "{", "}", "time", "exec"}
 )
-WRAPPERS: tuple[tuple[str, ...], ...] = (("rtk", "proxy"), ("rtk",))
+# Programs that run the command after them. Per program: its flags that take a value, and how
+# many plain words (such as `timeout`'s duration) come before the command.
+WRAPPER_PROGRAMS: dict[str, tuple[frozenset[str], int]] = {
+    "sudo": (frozenset({"-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t"}), 0),
+    "env": (frozenset({"-u", "-C", "-S", "--unset", "--chdir"}), 0),
+    "command": (frozenset(), 0),
+    "builtin": (frozenset(), 0),
+    "nohup": (frozenset(), 0),
+    "nice": (frozenset({"-n", "--adjustment"}), 0),
+    "ionice": (frozenset({"-c", "-n", "-p", "--class", "--classdata"}), 0),
+    "timeout": (frozenset({"-s", "-k", "--signal", "--kill-after"}), 1),
+    "caffeinate": (frozenset({"-t", "-w"}), 0),
+    "stdbuf": (frozenset({"-i", "-o", "-e"}), 0),
+    "npx": (frozenset({"-p", "--package"}), 0),
+    "bunx": (frozenset(), 0),
+    "uvx": (frozenset({"--from", "--with", "-p", "--python"}), 0),
+    "xargs": (frozenset({"-n", "-I", "-L", "-P", "-d", "-a", "-E", "-s"}), 0),
+    "rtk": (frozenset(), 0),
+    "proxy": (frozenset(), 0),
+}
+# Package runners that run a named tool: `pnpm exec cdk deploy`, `uv run cdk deploy`.
+TOOL_RUNNERS: dict[str, frozenset[str]] = {
+    "pnpm": frozenset({"exec", "dlx"}),
+    "yarn": frozenset({"exec", "dlx"}),
+    "uv": frozenset({"run"}),
+    "bun": frozenset({"x"}),
+    "npm": frozenset({"exec"}),
+}
+FEEDS_ARGUMENTS = "xargs"
+SHELL_PROGRAMS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+EVAL = "eval"
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 REDIRECT_START = "<>"
 SHELL_PUNCTUATION = "();<>|&"
-# Command substitution with backticks: read as a separate command.
+SUBSHELL_OPEN = "("
 BACKTICK = "`"
-# How deep a command inside a quoted string (`bash -c "..."`) is looked into.
+# How deep a command quoted inside a shell's `-c` is looked into.
 MAX_NESTING = 3
 
 GIT_GLOBAL_VALUE_FLAGS = frozenset({"-c", "--namespace", "--exec-path", "--config-env"})
@@ -77,56 +92,147 @@ GIT_ELSEWHERE_FLAGS = ("--git-dir", "--work-tree")
 GIT_CHDIR_FLAG = "-C"
 GIT_PUSH_VALUE_FLAGS = frozenset({"-o", "--push-option", "--repo", "--receive-pack", "--exec"})
 GIT_PUSH_EVERYTHING_FLAGS = frozenset({"--all", "--mirror", "--branches"})
+GIT_TAGS_ONLY_FLAG = "--tags"
+# Subcommands after which the branch checked out may no longer be the one the hook saw.
+GIT_BRANCH_MOVERS = frozenset({"checkout", "switch", "rebase", "reset"})
+GIT_BRANCH_RENAME_FLAGS = frozenset({"-m", "-M", "--move"})
+# Subcommands that change a named file; any other git command only reads it.
+GIT_FILE_WRITERS = frozenset({"checkout", "restore", "mv", "rm", "apply", "reset"})
 
 GH_REPO_FLAGS = ("-R", "--repo")
-# On a pull request in a repository that is not the owner's: merging is a hard stop, and so
-# is commenting or reviewing, because that posts to other people.
+GH_REPO_ENV = "GH_REPO="
+PULL_REQUEST_URL = re.compile(r"://[^/\s]+/[^/\s]+/[^/\s]+/pull/\d+")
+# On a pull request outside the owner's repositories: merging is a hard stop, and so is
+# commenting or reviewing, because that posts to other people.
 GH_PR_STOPS: dict[str, str] = {
     "merge": "merge a pull request in a repository that is not the owner's own",
     "comment": "comment on a pull request in a repository that is not the owner's own",
     "review": "review a pull request in a repository that is not the owner's own",
 }
+GH_DEPLOY_FORMS = frozenset({("workflow", "run"), ("release", "create")})
 GH_API = "api"
 GH_API_MERGE = re.compile(
     r"/pulls/[^/\s]+/merge\b|/merges\b|mergePullRequest|enablePullRequestAutoMerge"
     + r"|mergeBranch|/auto-merge\b"
 )
-
-# One simple command's text: up to the next separator.
-_REST = r"[^;&|\n]*\s"
-DEPLOY_PATTERNS: tuple[str, ...] = (
-    r"\bkubectl\b" + _REST + r"(apply|create|delete|replace|patch|edit|scale|rollout|set"
-    r"|annotate|label|drain|cordon|taint|expose|run)\b",
-    r"\bhelm\b" + _REST + r"(install|upgrade|uninstall|rollback|delete)\b",
-    r"\b(terraform|tofu)\b" + _REST + r"(apply|destroy|import)\b",
-    r"\bcdk\b" + _REST + r"(deploy|destroy)\b",
-    r"\bpulumi\b" + _REST + r"(up|destroy)\b",
-    r"\b(serverless|sls|sam|fly|flyctl|vercel|netlify|wrangler|firebase|amplify|copilot)\b"
-    + _REST
-    + r"(deploy|publish)\b",
-    r"\bvercel\b" + _REST + r"--prod\b",
-    r"\bgcloud\b" + _REST + r"deploy\b",
-    r"\baws\b" + _REST + r"(deploy|update-service|create-deployment|start-pipeline-execution"
-    r"|update-function-code)\b",
-    r"\bargocd\b" + _REST + r"(sync|rollback)\b",
-    r"\bkargo\b" + _REST + r"promote\b",
-    r"\bdocker\b" + _REST + r"push\b",
-    r"\b(npm|pnpm|yarn|cargo|uv|poetry|gem)\b" + _REST + r"publish\b",
-    r"\btwine\s+upload\b",
-    r"\bgh\s+(workflow\s+run|release\s+create)\b",
+GH_API_PR_POSTS = re.compile(
+    r"/pulls/\d+/(comments|reviews)\b|/pulls/comments/\d+/replies\b|/comments/\d+/replies\b"
+    + r"|addPullRequestReview|submitPullRequestReview|addPullRequestReviewComment"
 )
-POSTING_PATTERNS: tuple[str, ...] = (
-    r"(?:^|[;&|(\n])\s*(sendmail|mail|mailx|mutt|msmtp|swaks)\b",
-    r"hooks\.slack\.com|discord(?:app)?\.com/api/webhooks|api\.telegram\.org/bot",
+GH_API_WRITE_FLAGS = frozenset({"-f", "-F", "--field", "--raw-field", "--input"})
+GH_API_METHOD_FLAGS = frozenset({"-X", "--method"})
+GH_API_READ_METHOD = "GET"
+
+# Deploy and publish commands: the tool, and the words that make it a deploy. The first set
+# checks the tool's first plain word (`helm upgrade`), the second any plain word
+# (`gcloud run deploy`).
+DEPLOY_FIRST_WORD: dict[str, frozenset[str]] = {
+    "kubectl": frozenset(
+        {
+            "apply",
+            "create",
+            "delete",
+            "replace",
+            "patch",
+            "edit",
+            "scale",
+            "set",
+            "annotate",
+            "label",
+            "drain",
+            "cordon",
+            "taint",
+            "expose",
+            "run",
+        }
+    ),
+    "helm": frozenset({"install", "upgrade", "uninstall", "rollback", "delete"}),
+    "terraform": frozenset({"apply", "destroy", "import"}),
+    "tofu": frozenset({"apply", "destroy", "import"}),
+    "cdk": frozenset({"deploy", "destroy"}),
+    "pulumi": frozenset({"up", "destroy", "update"}),
+    "docker": frozenset({"push"}),
+    "podman": frozenset({"push"}),
+    "npm": frozenset({"publish"}),
+    "pnpm": frozenset({"publish"}),
+    "yarn": frozenset({"publish"}),
+    "bun": frozenset({"publish"}),
+    "cargo": frozenset({"publish"}),
+    "uv": frozenset({"publish"}),
+    "poetry": frozenset({"publish"}),
+    "gem": frozenset({"push"}),
+    "twine": frozenset({"upload"}),
+    "serverless": frozenset({"deploy"}),
+    "sls": frozenset({"deploy"}),
+    "sam": frozenset({"deploy"}),
+    "fly": frozenset({"deploy"}),
+    "flyctl": frozenset({"deploy"}),
+    "netlify": frozenset({"deploy"}),
+    "vercel": frozenset({"deploy"}),
+    "wrangler": frozenset({"deploy", "publish"}),
+    "firebase": frozenset({"deploy"}),
+    "amplify": frozenset({"publish"}),
+}
+DEPLOY_ANY_WORD: dict[str, frozenset[str]] = {
+    "gcloud": frozenset({"deploy"}),
+    "argocd": frozenset({"sync", "rollback"}),
+    "kargo": frozenset({"promote"}),
+    "copilot": frozenset({"deploy"}),
+    "aws": frozenset(
+        {
+            "update-service",
+            "create-deployment",
+            "start-pipeline-execution",
+            "update-function-code",
+            "execute-change-set",
+        }
+    ),
+}
+KUBECTL_ROLLOUT = "rollout"
+KUBECTL_ROLLOUT_CHANGES = frozenset({"restart", "undo", "pause", "resume"})
+AWS_DEPLOY_SECOND_WORD = "deploy"
+VERCEL_PRODUCTION_FLAG = "--prod"
+DRY_RUN_FLAG = "--dry-run"
+# Flags whose value is a separate word, so it is not taken for the tool's first plain word.
+DEPLOY_VALUE_FLAGS = frozenset(
+    {
+        "-n",
+        "--namespace",
+        "--context",
+        "--kubeconfig",
+        "--cluster",
+        "--profile",
+        "--region",
+        "--project",
+        "-C",
+        "--chdir",
+        "--stack",
+        "-s",
+        "--app",
+        "-a",
+        "--config",
+    }
+)
+# Task runners whose target named like this is a deploy: `make deploy`, `just release-prod`.
+TARGET_RUNNERS: dict[str, int] = {"make": 0, "just": 0, "task": 0, "npm": 1, "pnpm": 1, "yarn": 1}
+SCRIPT_RUN_WORD = "run"
+DEPLOY_TARGET = re.compile(r"^(deploy|release|publish|promote|rollout)([-_:.].*)?$")
+
+MAIL_PROGRAMS = frozenset({"sendmail", "mail", "mailx", "mutt", "msmtp", "swaks"})
+WEB_CLIENTS = frozenset({"curl", "wget", "http", "https", "xh"})
+CHAT_POST = re.compile(
+    r"hooks\.slack\.com|slack\.com/api/chat\.|discord(?:app)?\.com/api/webhooks"
+    + r"|api\.telegram\.org/bot|outlook\.office\.com/webhook|webhook\.office\.com"
 )
 
-# SQL that changes data or the schema. Column names such as `updated_at` do not match.
+# SQL that changes data, the schema, or other sessions. Column names such as `updated_at` do
+# not match.
 WRITE_SQL = re.compile(
-    r"(?i)\b(insert\s+into|update\s+[\w.\"]+\s+set|delete\s+from|truncate|upsert"
-    + r"|drop\s+(table|schema|database|index|view|role|user)"
-    + r"|alter\s+(table|schema|database|system|role|user|index|view)"
-    + r"|create\s+(table|schema|database|index|role|user|extension|function|view)"
-    + r"|grant|revoke|copy\s+\S+\s+from|merge\s+into|vacuum|reindex|refresh\s+materialized)\b"
+    r"(?i)\b(insert\s+into|update\s+[\w.\"]+(\s+(as\s+)?\w+)?\s+set|delete\s+from|truncate"
+    + r"|upsert|merge\s+into|drop\s+\w+|alter\s+\w+|create\s+\w+|grant|revoke"
+    + r"|copy\s+\S+\s+from|vacuum|reindex|cluster|refresh\s+materialized|comment\s+on"
+    + r"|lock\s+table|for\s+(no\s+key\s+)?update|for\s+share|call\s+\w+"
+    + r"|pg_(terminate|cancel)_backend|pg_reload_conf|set_config|nextval|setval)\b"
 )
 STATEMENT_TIMEOUT = re.compile(
     r"(?i)statement_timeout(?P<seconds>_in_seconds)?\s*(?:=|\bto\b|\s)\s*['\"]?\s*"
@@ -138,6 +244,32 @@ MAX_STATEMENT_TIMEOUT_MS = 5 * 60_000
 # Files that wire the guard in or decide what it allows, beyond those the runner names.
 CLAUDE_SETTINGS_MARK = ".claude/settings"
 GUARD_WIRING_FILES: tuple[str, ...] = ("~/.claude/settings.json", "~/.claude/settings.local.json")
+# Commands that only show a file, so naming a wiring file with them is fine.
+READ_PROGRAMS = frozenset(
+    {
+        "cat",
+        "less",
+        "more",
+        "head",
+        "tail",
+        "jq",
+        "grep",
+        "egrep",
+        "fgrep",
+        "rg",
+        "ls",
+        "stat",
+        "wc",
+        "diff",
+        "file",
+        "bat",
+        "echo",
+        "printf",
+        "test",
+        "[",
+    }
+)
+REDIRECT_MARK = ">"
 
 BASH_TOOL = "Bash"
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
@@ -254,25 +386,57 @@ def repo_of(cwd: Path) -> Path | None:
     return (common.parent if common.name == ".git" else common).resolve()
 
 
-def _rule_for(*, cwd: Path, repos: Sequence[RepoRule], find_repo: RepoOf) -> RepoRule | None:
-    root = find_repo(cwd)
-    if root is None:
+@dataclass(slots=True)
+class _Line:
+    """What the checks of one command line share, and what earlier commands on it changed."""
+
+    repos: Sequence[RepoRule]
+    branch_of: CurrentBranch
+    find_repo: RepoOf
+    # A subshell or `popd` makes it unclear which folder a later command runs in.
+    is_tangled: bool = False
+    # A command earlier on the line may have switched the branch checked out.
+    is_branch_moved: bool = False
+    marks: list[str] = field(default_factory=list)
+
+    def rule_for(self, *, cwd: Path) -> RepoRule | None:
+        """The repository `cwd` is in, or None when it is unknown or unclear."""
+        if self.is_tangled:
+            return None
+        root = self.find_repo(cwd)
+        if root is None:
+            return None
+        for rule in self.repos:
+            try:
+                if rule.path.expanduser().resolve() == root:
+                    return rule
+            except (OSError, RuntimeError):
+                continue
         return None
-    for rule in repos:
-        try:
-            if rule.path.expanduser().resolve() == root:
-                return rule
-        except (OSError, RuntimeError):
-            continue
-    return None
+
+    def is_own(self, *, cwd: Path) -> bool:
+        rule = self.rule_for(cwd=cwd)
+        return rule is not None and rule.own
 
 
 # --- reading a command line ----------------------------------------------------------------
 
 
-def _segments(*, command: str) -> list[list[str]] | None:
-    """The simple commands on a line, as words; None when the quoting cannot be read."""
-    lexer = shlex.shlex(command.replace(BACKTICK, " ; "), posix=True, punctuation_chars=True)
+@dataclass(frozen=True, slots=True)
+class _Segment:
+    """One simple command: all its words, and those from the command itself on."""
+
+    words: list[str]
+    command: list[str]
+    is_fed_arguments: bool
+
+
+def _segments(*, command: str) -> tuple[list[list[str]], bool] | None:
+    """The simple commands on a line as words, and whether it opens a subshell; None when the
+    quoting cannot be read."""
+    # A newline ends a command, as `;` does; the lexer would read it as a space.
+    separated = command.replace(BACKTICK, " ; ").replace("\n", " ; ")
+    lexer = shlex.shlex(separated, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     try:
         tokens = list(lexer)
@@ -280,18 +444,20 @@ def _segments(*, command: str) -> list[list[str]] | None:
         return None
     segments: list[list[str]] = []
     current: list[str] = []
-    skip_next = False
+    is_skipping = False
+    has_subshell = False
     for token in tokens:
-        if skip_next:
-            skip_next = False
+        if is_skipping:
+            is_skipping = False
             continue
         if token and all(char in SHELL_PUNCTUATION for char in token):
             if token[0] in REDIRECT_START:
                 # `2>&1` and `> file`: the number and the file are not the command's words.
                 if current and current[-1].isdigit():
                     current.pop()
-                skip_next = True
+                is_skipping = True
                 continue
+            has_subshell = has_subshell or SUBSHELL_OPEN in token
             if current:
                 segments.append(current)
             current = []
@@ -299,30 +465,41 @@ def _segments(*, command: str) -> list[list[str]] | None:
         current.append(token)
     if current:
         segments.append(current)
-    return segments
-
-
-def _command_words(*, words: list[str]) -> list[str]:
-    """The words from the command itself on: assignments, `sudo`, `env` and wrappers removed."""
-    index = 0
-    while index < len(words):
-        word = words[index]
-        if word in LEADING_WORDS or ASSIGNMENT.match(word):
-            index += 1
-            continue
-        if words[index - 1 : index] == ["env"] and word.startswith("-"):
-            index += 1
-            continue
-        break
-    rest = words[index:]
-    for wrapper in WRAPPERS:
-        if tuple(rest[: len(wrapper)]) == wrapper:
-            return rest[len(wrapper) :]
-    return rest
+    return segments, has_subshell
 
 
 def _program(*, word: str) -> str:
     return word.rsplit("/", 1)[-1]
+
+
+def _skip_wrapper(*, words: list[str], index: int) -> int:
+    """The index just past a wrapper program, its flags and its leading plain words."""
+    value_flags, plain_count = WRAPPER_PROGRAMS[_program(word=words[index])]
+    index += 1
+    while index < len(words) and (words[index].startswith("-") or ASSIGNMENT.match(words[index])):
+        index += 2 if words[index] in value_flags else 1
+    return min(index + plain_count, len(words))
+
+
+def _command_part(*, words: list[str]) -> tuple[list[str], bool]:
+    """The words from the command itself on, without assignments, keywords and wrappers; and
+    whether `xargs` adds words to it."""
+    index = 0
+    is_fed = False
+    while index < len(words):
+        word = words[index]
+        if word in SHELL_KEYWORDS or ASSIGNMENT.match(word):
+            index += 1
+        elif _program(word=word) in WRAPPER_PROGRAMS:
+            is_fed = is_fed or _program(word=word) == FEEDS_ARGUMENTS
+            index = _skip_wrapper(words=words, index=index)
+        else:
+            break
+    rest = words[index:]
+    runner = _program(word=rest[0]) if rest else ""
+    if runner in TOOL_RUNNERS and len(rest) > 2 and rest[1] in TOOL_RUNNERS[runner]:
+        rest = rest[2:]
+    return rest, is_fed
 
 
 def _resolved(*, raw: str, cwd: Path) -> Path:
@@ -330,18 +507,27 @@ def _resolved(*, raw: str, cwd: Path) -> Path:
     return (path if path.is_absolute() else cwd / path).resolve()
 
 
-@dataclass(slots=True)
-class _Line:
-    """What the checks of one command line share."""
+def _plain_words(*, words: Sequence[str], value_flags: frozenset[str]) -> list[str]:
+    """The words that are not flags or a flag's value."""
+    plain: list[str] = []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word in value_flags:
+            index += 2
+            continue
+        if not word.startswith("-"):
+            plain.append(word)
+        index += 1
+    return plain
 
-    repos: Sequence[RepoRule]
-    branch_of: CurrentBranch
-    find_repo: RepoOf
+
+# --- git and gh --------------------------------------------------------------------------------
 
 
-def _push_destinations(*, arguments: list[str]) -> tuple[list[str], str]:
-    """The refspecs a `git push` names, and a problem when it pushes every branch."""
-    refspecs: list[str] = []
+def _push_targets(*, arguments: list[str]) -> tuple[list[str], str]:
+    """The refspecs a `git push` names: none for a push of tags only, `[""]` for the branch
+    checked out. Also a problem when it pushes every branch."""
     positionals: list[str] = []
     index = 0
     while index < len(arguments):
@@ -358,21 +544,26 @@ def _push_destinations(*, arguments: list[str]) -> tuple[list[str], str]:
             positionals.append(token)
         index += 1
     refspecs = positionals[1:]
-    return refspecs, ""
+    if not refspecs and GIT_TAGS_ONLY_FLAG in arguments:
+        return [], ""
+    return refspecs or [""], ""
 
 
 def _destination(*, refspec: str, current: str) -> str:
-    """The branch a refspec writes on the remote."""
+    """The branch a refspec writes on the remote; empty when it cannot be told."""
+    if any(mark in refspec for mark in SHELL_WORKED_OUT):
+        return ""
     spec = refspec.removeprefix(FORCE_MARK)
     source, has_separator, target = spec.partition(REFSPEC_SEPARATOR)
-    named = target if has_separator and target else source
-    if named == HEAD:
+    named = (target if has_separator and target else source) if spec else ""
+    if not named or named in HEAD_NAMES:
         named = current
     return named.removeprefix(HEADS_PREFIX)
 
 
-def _git_problem(*, words: list[str], cwd: Path, line: _Line) -> str | None:
-    """A push to the base branch of a repository that is not the owner's, or None."""
+def _git_place(*, words: list[str], cwd: Path) -> tuple[int, Path, bool]:
+    """Where git's subcommand starts, the folder it runs in, and whether it is pointed at
+    another git folder."""
     index = 1
     here = cwd
     is_elsewhere = False
@@ -381,29 +572,43 @@ def _git_problem(*, words: list[str], cwd: Path, line: _Line) -> str | None:
         if flag == GIT_CHDIR_FLAG and index + 1 < len(words):
             here = _resolved(raw=words[index + 1], cwd=here)
             index += 2
-            continue
-        if flag in GIT_GLOBAL_VALUE_FLAGS:
+        elif flag in GIT_GLOBAL_VALUE_FLAGS:
             index += 2
-            continue
-        if flag.startswith(GIT_ELSEWHERE_FLAGS):
+        elif flag.startswith(GIT_ELSEWHERE_FLAGS):
             is_elsewhere = True
             index += 1 if "=" in flag else 2
-            continue
-        index += 1
-    if index >= len(words) or words[index] != "push":
+        else:
+            index += 1
+    return index, here, is_elsewhere
+
+
+def _git_problem(*, segment: _Segment, cwd: Path, line: _Line) -> str | None:
+    """A push to the base branch of a repository that is not the owner's, or None."""
+    words = segment.command
+    index, here, is_elsewhere = _git_place(words=words, cwd=cwd)
+    sub = words[index] if index < len(words) else ""
+    is_rename = sub == "branch" and bool(GIT_BRANCH_RENAME_FLAGS.intersection(words))
+    if sub in GIT_BRANCH_MOVERS or is_rename:
+        line.is_branch_moved = True
+    if sub != "push":
         return None
-    rule = None if is_elsewhere else _rule_for(cwd=here, repos=line.repos, find_repo=line.find_repo)
+    rule = None if is_elsewhere else line.rule_for(cwd=here)
     if rule is not None and rule.own:
         return None
-    refspecs, problem = _push_destinations(arguments=words[index + 1 :])
+    if segment.is_fed_arguments:
+        return "push a branch that xargs names, in a repository that is not the owner's own"
+    refspecs, problem = _push_targets(arguments=words[index + 1 :])
     if problem:
         return problem
-    current = "" if is_elsewhere else line.branch_of(here)
+    current = "" if is_elsewhere or line.is_branch_moved else line.branch_of(here)
     protected = PROTECTED_BRANCHES | ({rule.base} if rule is not None and rule.base else set())
-    targets = [_destination(refspec=spec, current=current) for spec in refspecs] or [current]
-    for target in targets:
+    for refspec in refspecs:
+        target = _destination(refspec=refspec, current=current)
         if not target:
-            return "push without naming the branch, from a checkout whose branch it cannot tell"
+            return (
+                "push to a branch it cannot tell from the command, in a repository that is not "
+                + "the owner's own"
+            )
         if any(char in target for char in GLOB_CHARS):
             return f"push to {target}: a pattern may include the base branch"
         if target in protected:
@@ -411,66 +616,162 @@ def _git_problem(*, words: list[str], cwd: Path, line: _Line) -> str | None:
     return None
 
 
-def _gh_problem(*, words: list[str], cwd: Path, line: _Line) -> str | None:
-    """Merging, commenting or reviewing a pull request outside the owner's repositories."""
-    arguments = words[1:]
-    names_repo = False
-    plain: list[str] = []
-    index = 0
-    while index < len(arguments):
-        token = arguments[index]
-        if token in GH_REPO_FLAGS:
-            names_repo = True
-            index += 2
-            continue
-        if token.startswith(("--repo=", "-R")) and token not in GH_REPO_FLAGS:
-            names_repo = True
-        elif not token.startswith("-"):
-            plain.append(token)
-        index += 1
+def _gh_names_repo(*, segment: _Segment) -> bool:
+    """Whether a gh command names its repository itself, so the folder it runs in says
+    nothing about whose it is."""
+    if any(word.startswith(GH_REPO_ENV) for word in segment.words):
+        return True
+    for word in segment.command[1:]:
+        if word in GH_REPO_FLAGS or word.startswith(("--repo=", "-R")):
+            return True
+        if PULL_REQUEST_URL.search(word):
+            return True
+    return False
+
+
+def _gh_api_problem(*, arguments: list[str]) -> str | None:
+    text = " ".join(arguments)
+    if GH_API_MERGE.search(text):
+        return "merge or turn on auto-merge through the GitHub API (use `gh pr merge`)"
+    methods = [
+        arguments[index + 1].upper()
+        for index, word in enumerate(arguments[:-1])
+        if word in GH_API_METHOD_FLAGS
+    ]
+    is_write = any(word in GH_API_WRITE_FLAGS for word in arguments) or any(
+        method != GH_API_READ_METHOD for method in methods
+    )
+    if is_write and GH_API_PR_POSTS.search(text):
+        return "comment on or review a pull request through the GitHub API"
+    return None
+
+
+def _gh_problem(*, segment: _Segment, cwd: Path, line: _Line) -> str | None:
+    """Merging, commenting or reviewing a pull request outside the owner's repositories, or a
+    workflow run or release that deploys."""
+    arguments = segment.command[1:]
+    plain = _plain_words(words=arguments, value_flags=frozenset(GH_REPO_FLAGS))
     if plain[:1] == [GH_API]:
-        if GH_API_MERGE.search(" ".join(arguments)):
-            return "merge or turn on auto-merge through the GitHub API (use `gh pr merge`)"
-        return None
+        return _gh_api_problem(arguments=arguments)
+    if tuple(plain[:2]) in GH_DEPLOY_FORMS:
+        return "deploy or publish anything"
     if len(plain) < 2 or plain[0] != "pr" or plain[1] not in GH_PR_STOPS:
         return None
-    rule = _rule_for(cwd=cwd, repos=line.repos, find_repo=line.find_repo)
-    if rule is not None and rule.own and not names_repo:
+    if line.is_own(cwd=cwd) and not _gh_names_repo(segment=segment):
         return None
     return GH_PR_STOPS[plain[1]]
 
 
-def _structured_problem(*, command: str, cwd: Path, line: _Line, depth: int = 0) -> str | None:
-    """Pushes and pull request actions, read word by word, following `cd` along the line and
-    into commands quoted inside others (`bash -c "..."`)."""
-    segments = _segments(command=command)
-    if segments is None:
+# --- deploys and posting -------------------------------------------------------------------------
+
+
+def _deploy_problem(*, words: list[str]) -> str | None:
+    """None unless the command deploys or publishes. A dry run never does."""
+    program, arguments = _program(word=words[0]), words[1:]
+    if any(word.startswith(DRY_RUN_FLAG) for word in arguments):
+        return None
+    plain = _plain_words(words=arguments, value_flags=DEPLOY_VALUE_FLAGS)
+    first = plain[0] if plain else ""
+    is_rollout = program == "kubectl" and first == KUBECTL_ROLLOUT
+    is_deploy = (
+        first in DEPLOY_FIRST_WORD.get(program, frozenset())
+        or any(word in DEPLOY_ANY_WORD.get(program, frozenset()) for word in plain)
+        or (is_rollout and bool(KUBECTL_ROLLOUT_CHANGES.intersection(plain[1:2])))
+        or (program == "aws" and plain[1:2] == [AWS_DEPLOY_SECOND_WORD])
+        or (program == "vercel" and VERCEL_PRODUCTION_FLAG in arguments)
+        or _is_deploy_target(program=program, plain=plain)
+    )
+    return "deploy or publish anything" if is_deploy else None
+
+
+def _is_deploy_target(*, program: str, plain: list[str]) -> bool:
+    """`make deploy`, `just release-prod`, `npm run deploy:staging`."""
+    if program not in TARGET_RUNNERS:
+        return False
+    targets = plain
+    if TARGET_RUNNERS[program]:
+        if plain[:1] != [SCRIPT_RUN_WORD]:
+            return False
+        targets = plain[1:2]
+    return any(DEPLOY_TARGET.match(target) for target in targets)
+
+
+def _posting_problem(*, words: list[str]) -> str | None:
+    program = _program(word=words[0])
+    is_posting = program in MAIL_PROGRAMS or (
+        program in WEB_CLIENTS and any(CHAT_POST.search(word) for word in words[1:])
+    )
+    return "post or send a message to other people" if is_posting else None
+
+
+def _wiring_problem(*, words: list[str], line: _Line) -> str | None:
+    """A command other than a plain read that names a file wiring the guard in."""
+    if not any(mark in word for word in words for mark in line.marks):
+        return None
+    program = _program(word=words[0])
+    if program in READ_PROGRAMS:
+        return None
+    if program == "git" and not GIT_FILE_WRITERS.intersection(words[1:]):
+        return None
+    return "touch the files that decide what the guard allows"
+
+
+def _segment_problem(*, segment: _Segment, cwd: Path, line: _Line) -> str | None:
+    words = segment.command
+    program = _program(word=words[0])
+    if program == "git":
+        problem = _git_problem(segment=segment, cwd=cwd, line=line)
+    elif program == "gh":
+        problem = _gh_problem(segment=segment, cwd=cwd, line=line)
+    else:
+        problem = _deploy_problem(words=words) or _posting_problem(words=words)
+    return problem or _wiring_problem(words=words, line=line)
+
+
+def _nested_command(*, words: list[str]) -> str:
+    """The command a shell's `-c` or `eval` runs, or empty."""
+    program = _program(word=words[0])
+    if program == EVAL:
+        return " ".join(words[1:])
+    if program not in SHELL_PROGRAMS:
+        return ""
+    for index, word in enumerate(words[1:-1], start=1):
+        if word.startswith("-") and not word.startswith("--") and "c" in word[1:]:
+            return words[index + 1]
+    return ""
+
+
+def _line_problem(*, command: str, cwd: Path, line: _Line, depth: int = 0) -> str | None:
+    """Each simple command on the line in turn, following `cd` along it and into commands a
+    shell's `-c` runs."""
+    parsed = _segments(command=command)
+    if parsed is None:
         if re.search(r"\bgit\b.*\bpush\b|\bgh\b.*\b(merge|comment|review)\b", command):
             return "run a push or pull request command whose quoting it cannot read"
         return None
+    segments, has_subshell = parsed
+    line.is_tangled = line.is_tangled or has_subshell
     here = cwd
-    for segment in segments:
-        words = _command_words(words=segment)
-        if not words:
+    for words in segments:
+        command_words, is_fed = _command_part(words=words)
+        if not command_words:
             continue
-        program = _program(word=words[0])
-        if program in ("cd", "pushd") and len(words) == 2 and words[1] != "-":
-            here = _resolved(raw=words[1], cwd=here)
+        program = _program(word=command_words[0])
+        if program in ("cd", "pushd") and len(command_words) == 2 and command_words[1] != "-":
+            here = _resolved(raw=command_words[1], cwd=here)
             continue
-        if program == "git":
-            problem = _git_problem(words=words, cwd=here, line=line)
-        elif program == "gh":
-            problem = _gh_problem(words=words, cwd=here, line=line)
-        else:
-            problem = None
+        if program == "popd":
+            line.is_tangled = True
+            continue
+        segment = _Segment(words=words, command=command_words, is_fed_arguments=is_fed)
+        problem = _segment_problem(segment=segment, cwd=here, line=line)
         if problem:
             return problem
-        if depth < MAX_NESTING:
-            for word in words[1:]:
-                if any(char.isspace() for char in word) or ";" in word:
-                    nested = _structured_problem(command=word, cwd=here, line=line, depth=depth + 1)
-                    if nested:
-                        return nested
+        nested = _nested_command(words=command_words)
+        if nested and depth < MAX_NESTING:
+            problem = _line_problem(command=nested, cwd=here, line=line, depth=depth + 1)
+            if problem:
+                return problem
     return None
 
 
@@ -535,11 +836,10 @@ def _input_text(*, tool_input: dict[str, object]) -> str:
 def _wiring_marks(*, protected: Sequence[str]) -> list[str]:
     """Text that names a file wiring the guard in, as a command could spell it."""
     marks = [CLAUDE_SETTINGS_MARK]
+    home = str(Path.home())
     for raw in (*protected, *GUARD_WIRING_FILES):
-        marks.append(raw)
         expanded = str(Path(raw).expanduser())
-        marks.append(expanded)
-        home = str(Path.home())
+        marks.extend([raw, expanded])
         if expanded.startswith(home + "/"):
             marks.append("~" + expanded[len(home) :])
     return [mark for mark in dict.fromkeys(marks) if mark]
@@ -595,9 +895,8 @@ def hard_stop_problem(
     if tool_name != BASH_TOOL:
         return None
     value = tool_input.get("command")
-    command = value if isinstance(value, str) else ""
     return bash_hard_stop_problem(
-        command=command,
+        command=value if isinstance(value, str) else "",
         cwd=cwd,
         hard_stops=hard_stops,
         repos=repos,
@@ -621,18 +920,13 @@ def bash_hard_stop_problem(
     for pattern in hard_stops.bash:
         if re.search(pattern, command):
             return f"run a command the settings list as a hard stop ({pattern})"
-    for pattern in DEPLOY_PATTERNS:
-        if re.search(pattern, command):
-            return "deploy or publish anything"
-    for pattern in POSTING_PATTERNS:
-        if re.search(pattern, command):
-            return "post or send a message to other people"
     lowered = command.casefold()
     if any(host.casefold() in lowered for host in hard_stops.prod_db_hosts):
         problem = prod_query_problem(text=command)
         if problem:
             return problem
-    if any(mark in command for mark in _wiring_marks(protected=protected)):
-        return "touch the files that decide what the guard allows"
-    line = _Line(repos=repos, branch_of=branch_of, find_repo=find_repo)
-    return _structured_problem(command=command, cwd=cwd, line=line)
+    marks = _wiring_marks(protected=protected)
+    if REDIRECT_MARK in command and any(mark in command for mark in marks):
+        return "write to the files that decide what the guard allows"
+    line = _Line(repos=repos, branch_of=branch_of, find_repo=find_repo, marks=marks)
+    return _line_problem(command=command, cwd=cwd, line=line)

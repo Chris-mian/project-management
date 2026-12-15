@@ -231,6 +231,12 @@ DECISION_CASES: tuple[DecisionCase, ...] = (
     ),
     ("an issue tracker write", SAMPLE_TRACKER_TOOL, {"title": "t"}, COMPANY_FOLDER, True),
     _bash_case(
+        shown="a commit message that names a deploy",
+        command='git commit -m "note: helm upgrade now waits"',
+        where=COMPANY_FOLDER,
+        allowed=True,
+    ),
+    _bash_case(
         shown="a production query with a timeout",
         command=f"psql -h {SAMPLE_DB_HOST} -c 'SET statement_timeout = 300000; select 1'",
         where=COMPANY_FOLDER,

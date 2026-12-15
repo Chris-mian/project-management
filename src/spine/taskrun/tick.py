@@ -64,7 +64,14 @@ from .constants import (
     TICK_AGAIN_FILE_NAME,
     TICK_LOCK_DIR_NAME,
 )
-from .launch import GUARD_LOG_FILE_NAME, Launcher, LaunchError, LaunchSpec, Sandbox
+from .launch import (
+    GUARD_LOG_FILE_NAME,
+    POLICY_FILE_NAME,
+    Launcher,
+    LaunchError,
+    LaunchSpec,
+    Sandbox,
+)
 from .prompts import CARD_SCHEMA, WORK_SCHEMA, card_prompt, resume_prompt, work_prompt
 from .publish import Published, Publisher, PublishRequest, branch_tip
 from .results import RunOutput, read_output, settle_card, settle_failure, settle_work
@@ -434,31 +441,43 @@ class Runner:
         except TaskNotFoundError:
             report.note(text=f"{run.task_id}: its task file is gone; result dropped")
             return
-        task = self._ask_about_hard_stops(task=task)
+        task = self._ask_about_hard_stops(task_id=run.task_id) or task
         self._sync_results(task_id=run.task_id)
         report.note(text=f"{run.task_id}: {run.phase} run filed, now {task.step}")
 
-    def _ask_about_hard_stops(self, *, task: Task) -> Task:
-        """Each hard stop the run hit becomes a question for the owner, so the task waits
-        whatever the run itself reported. The guard log is cleared for the next run."""
-        log_path = self.runs.work_dir(task_id=task.task_id) / GUARD_LOG_FILE_NAME
+    def _ask_about_hard_stops(self, *, task_id: str) -> Task | None:
+        """Under full trust, each hard stop a run hit becomes a question for the owner, so the
+        task waits whatever the run itself reported. The log is cleared once that is filed."""
+        if not self.config.is_full_trust:
+            return None
+        log_path = self.runs.work_dir(task_id=task_id) / GUARD_LOG_FILE_NAME
         stopped = hard_stops_logged(log_path=log_path)
-        log_path.unlink(missing_ok=True)
-        if not stopped or task.step in TASK_CLOSED_STEPS:
-            return task
+        if not stopped:
+            log_path.unlink(missing_ok=True)
+            return None
 
         def change(current: Task) -> Task:
+            if current.step in TASK_CLOSED_STEPS:
+                return current.with_log_entry(event="hard stops arrived after the task closed")
             for what in stopped:
                 current = _apply_ask(task=current, question=HARD_STOP_QUESTION.format(what=what))
             return current.with_log_entry(event=f"background run hit {len(stopped)} hard stop(s)")
 
-        return self.store.edit(task_id=task.task_id, message="hard stop", change=change)
+        try:
+            task = self.store.edit(task_id=task_id, message="hard stop", change=change)
+        except TaskNotFoundError:
+            return None
+        log_path.unlink(missing_ok=True)
+        return task
 
     def _fail(self, *, task_id: str, is_card: bool, detail: str) -> None:
+        """Say on the task why its run ended without a result, and ask about any hard stops
+        it hit first (a run stopped for running too long may have)."""
         try:
             settle_failure(store=self.store, task_id=task_id, is_card=is_card, detail=detail)
         except TaskNotFoundError:
             return
+        self._ask_about_hard_stops(task_id=task_id)
 
     def _recover_lost(self, *, report: TickReport) -> None:
         """A task marked as running here with no run on file would otherwise wait forever."""
@@ -558,7 +577,12 @@ class Runner:
             RepoRule(path=repo.path, base=repo.base.removeprefix(REMOTE_PREFIX), own=repo.own)
             for repo in self.config.repos
         )
-        protected = (str(self.runs.work_dir(task_id=policy.task_id)), str(config_path()))
+        folder = self.runs.work_dir(task_id=policy.task_id)
+        protected = (
+            str(folder / POLICY_FILE_NAME),
+            str(folder / GUARD_LOG_FILE_NAME),
+            str(config_path()),
+        )
         return dataclasses.replace(
             policy,
             trust=TRUST_FULL,

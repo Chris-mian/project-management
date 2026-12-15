@@ -360,6 +360,9 @@ class ProcessLauncher:
         error_path = folder / ERROR_FILE_NAME
         prompt_path.write_text(spec.prompt, encoding="utf-8")
         policy_path.write_text(spec.policy.as_json() + "\n", encoding="utf-8")
+        if spec.policy.is_full_trust:
+            # Hard stops logged by an earlier run of this task were filed, or are void.
+            (folder / GUARD_LOG_FILE_NAME).unlink(missing_ok=True)
         spine = spine_binary(search_path=search_path)
         command = settle_when_done(
             command=build_command(spec=spec, claude_binary=binary, spine=spine), spine=spine

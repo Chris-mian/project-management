@@ -354,3 +354,123 @@ def test_a_policy_with_an_unknown_trust_level_is_refused(tmp_path: Path) -> None
         environ={POLICY_ENV_VAR: str(policy_path)},
     )
     assert not verdict.allowed and "trust" in verdict.reason
+
+
+# --- what a review found: ordinary work that must pass, accidents that must not ---------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'git commit -m "chore: bump chart; helm upgrade now waits"',
+        'gh pr create --draft --title t --body "Test plan: ran cdk deploy against staging"',
+        'grep -rn "kubectl apply" docs/',
+        'rg "terraform apply" .',
+        "kubectl rollout status deploy/api",
+        "kubectl rollout history deploy/api",
+        "kubectl auth can-i create pods",
+        "aws deploy list-deployments",
+        "aws deploy get-deployment --deployment-id d-1",
+        "uv run pytest -k publish",
+        "npm test -- publish",
+        "uv run spine guard publish --session s",
+        "uv publish --dry-run",
+        "kubectl apply --dry-run=client -f service.yaml",
+        "cat ~/.claude/settings.json",
+        "jq . .claude/settings.json",
+        'git commit -m "ignore .claude/settings.local.json"',
+        "git branch --show-current && git push",
+    ],
+)
+def test_ordinary_work_that_mentions_a_hard_stop_passes(
+    repos: dict[str, Path], command: str
+) -> None:
+    assert _allowed(repos=repos, command=command)
+
+
+def test_a_tags_only_push_from_the_base_branch_passes(repos: dict[str, Path]) -> None:
+    assert _allowed(repos=repos, command="git push origin --tags", branch="main")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git checkout main && git merge " + FEATURE + " && git push",
+        "git switch main && git push origin HEAD",
+        "git push origin $(git branch --show-current)",
+        'git push origin "$(git rev-parse --abbrev-ref HEAD)"',
+        'git push origin "$BRANCH"',
+        "for b in main; do git push origin $b; done",
+        "timeout 120 git push origin main",
+        "timeout 30 gh pr merge 5",
+        "nice -n 5 git push origin main",
+        "command -p git push origin main",
+        "sudo -u me git push origin main",
+        "env -u FOO git push origin main",
+        "echo main | xargs git push origin",
+        "gh api repos/o/r/pulls/5/comments/99/replies -f body=done",
+        "gh api -X POST repos/o/r/pulls/5/comments",
+        "gh api repos/o/r/pulls/5/reviews -f event=APPROVE",
+        "npx cdk deploy ApiStack",
+        "pnpm exec cdk deploy ApiStack",
+        "make deploy",
+        "just release-prod",
+        "npm run deploy:staging",
+        "curl -X POST https://slack.com/api/chat.postMessage -d @msg.json",
+    ],
+)
+def test_accidents_the_review_found_are_stopped(repos: dict[str, Path], command: str) -> None:
+    assert not _allowed(repos=repos, command=command, branch="main")
+
+
+def test_a_branch_worked_out_by_the_shell_is_not_trusted_even_on_a_feature_branch(
+    repos: dict[str, Path],
+) -> None:
+    assert not _allowed(repos=repos, command="git push origin $(git branch --show-current)")
+    assert _allowed(repos=repos, command="git push origin @")
+    assert not _allowed(repos=repos, command="git push origin @", branch="main")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge https://github.com/acme/widgets/pull/5 --squash",
+        "gh pr comment https://github.com/acme/widgets/pull/5 -b hi",
+        "GH_REPO=acme/widgets gh pr merge 5",
+        "(cd {own}) && git push origin main",
+        "pushd {own} && popd && git push origin main",
+    ],
+)
+def test_naming_another_repo_from_an_own_repo_is_stopped(
+    repos: dict[str, Path], command: str
+) -> None:
+    assert not _allowed(repos=repos, command=command.format(own=repos["own"]), where="own")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select pg_terminate_backend(123)",
+        "create unique index boxes_shelf on boxes (shelf)",
+        "create or replace function f() returns int as 1 language sql",
+        "drop function f",
+        "alter sequence boxes_id_seq restart",
+        "update boxes as b set shelf = 2",
+        "call tidy_boxes()",
+        "select * from boxes for update",
+    ],
+)
+def test_more_production_writes_are_stopped(repos: dict[str, Path], sql: str) -> None:
+    command = f"psql -h {PROD_HOST} -c 'SET statement_timeout = 1000; {sql}'"
+    assert not _allowed(repos=repos, command=command)
+
+
+def test_a_card_run_may_write_in_the_run_folder_but_not_its_policy(
+    repos: dict[str, Path], tmp_path: Path
+) -> None:
+    folder = tmp_path / "taskrun" / "T1"
+    protected = (str(folder / "policy.json"), str(folder / "guard.log"))
+    notes = {"file_path": str(folder / "card" / "notes.md")}
+    policy_file = {"file_path": str(folder / "policy.json")}
+    assert _allowed(repos=repos, tool="Write", tool_input=notes, protected=protected)
+    assert not _allowed(repos=repos, tool="Write", tool_input=policy_file, protected=protected)
