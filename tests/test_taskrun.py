@@ -550,7 +550,7 @@ def test_nothing_starts_when_the_guard_check_fails(tmp_path: Path) -> None:
     assert TaskStore().get(task_id="T1").step == "saved", "the task waits, it is not failed"
 
 
-def test_the_guard_is_not_checked_when_nothing_would_start(tmp_path: Path) -> None:
+def test_the_guard_is_checked_while_idle_so_a_message_never_waits_on_it(tmp_path: Path) -> None:
     asked: list[str] = []
     runner = Runner(
         config=_config(),
@@ -562,7 +562,73 @@ def test_the_guard_is_not_checked_when_nothing_would_start(tmp_path: Path) -> No
         guard_check=lambda: asked.append("asked") or "",
     )
     runner.tick()
-    assert asked == []
+    assert asked == ["asked"], "checked once per pass, even with nothing to start"
+
+
+def test_a_pass_that_finds_the_lock_taken_asks_the_holder_to_go_again(tmp_path: Path) -> None:
+    from spine.taskrun.constants import TICK_AGAIN_FILE_NAME
+
+    runs = RunStore()
+    runner = Runner(
+        config=_config(),
+        store=TaskStore(),
+        runs=runs,
+        launcher=FakeLauncher(),
+        now=NOW,
+        projects_dir=tmp_path / "projects",
+    )
+    with tick_lock(directory=runs.directory) as held:
+        assert held
+        report = runner.tick()
+    assert report.lines == ["another pass is running"]
+    assert (runs.directory / TICK_AGAIN_FILE_NAME).exists()
+
+
+def test_a_request_to_go_again_during_a_pass_starts_what_arrived(tmp_path: Path) -> None:
+    """A task handed over while a pass is busy is started by that same pass."""
+    from spine.taskrun.constants import TICK_AGAIN_FILE_NAME
+
+    launcher = FakeLauncher()
+    runs = RunStore()
+    handed_over: list[str] = []
+
+    def hand_over_once() -> str:
+        if not handed_over:
+            task = _add()
+            TaskStore().edit(
+                task_id=task.task_id,
+                message="handed to the runner",
+                change=lambda t: t.with_fields(fields={"run": "background"}),
+            )
+            (runs.directory / TICK_AGAIN_FILE_NAME).touch()
+            handed_over.append(task.task_id)
+        return ""
+
+    runner = Runner(
+        config=_config(),
+        store=TaskStore(),
+        runs=runs,
+        launcher=launcher,
+        now=NOW,
+        projects_dir=tmp_path / "projects",
+        guard_check=hand_over_once,
+    )
+    runner.tick()
+    assert [spec.task_id for spec in launcher.started] == handed_over
+    assert not (runs.directory / TICK_AGAIN_FILE_NAME).exists()
+
+
+def test_a_run_is_wrapped_so_its_end_starts_a_pass() -> None:
+    from spine.taskrun.launch import RUN_MARKER_ENV_VARS, settle_when_done
+
+    wrapped = settle_when_done(command=["claude", "-p"], spine="/bin/spine")
+    assert wrapped[:2] == ["/bin/sh", "-c"]
+    assert wrapped[-3:] == ["/bin/spine", "claude", "-p"]
+    script = wrapped[2]
+    assert '"$spine" taskrun tick --after-pid "$$"' in script
+    assert script.rstrip().endswith('exit "$status"'), "the run's own exit code is kept"
+    for name in RUN_MARKER_ENV_VARS:
+        assert f"-u {name}" in script, "the pass must not look like part of a run"
 
 
 def test_selftest_judges_by_files_and_the_guard_log(tmp_path: Path) -> None:

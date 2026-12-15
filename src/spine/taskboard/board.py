@@ -410,6 +410,7 @@ RUNNER_STATE_CLAUSES = {
     STATE_WORKING: "working in the background",
 }
 BACKGROUND_GO_CLAUSE = "go given, starting in the background"
+MESSAGE_RECEIVED_CLAUSE = "message received, starting in the background"
 SESSION_GO_CLAUSE = "go given, waiting for a session to pick it up"
 RESULT_READY_CLAUSE = "result ready: Done to accept, or reply to send it back"
 HELD_CLAUSE = "finished, waiting for Push"
@@ -419,6 +420,9 @@ def _runner_clause(*, task: Task) -> str:
     """What the background runner is doing with the task right now, or empty."""
     clause = RUNNER_STATE_CLAUSES.get(task.field(key=FIELD_STATE), "")
     if not clause:
+        # Between a message and the run it starts, say so, so a reply never looks ignored.
+        if task.field(key=FIELD_RUN) == RUN_BACKGROUND and unread(task=task):
+            return MESSAGE_RECEIVED_CLAUSE
         return ""
     result = _first_line(text=task.section(name=TASK_SECTION_RESULT))
     if task.field(key=FIELD_STATE) == STATE_WORKING and result:
