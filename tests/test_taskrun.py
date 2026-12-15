@@ -8,7 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from spine.cli import main
 from spine.guard.worker import PHASE_CARD, PHASE_WORK
+from spine.task import _apply_ask
 from spine.task.messages import add_message, unread
 from spine.task.model import Task
 from spine.task.store import SessionTasks, TaskStore, machine_name
@@ -285,6 +287,47 @@ def test_a_failed_card_run_lands_under_needs_you_and_a_reply_retries(
     assert len(launcher.started) == 2 and launcher.started[1].policy.phase == PHASE_CARD
 
 
+def _answer_first_question(*, task_id: str) -> None:
+    assert main(["task", "answer", "--id", task_id, "--n", "1", "--text", "try it now"]) == 0
+
+
+def test_answering_a_failed_card_run_sends_it_back_for_a_card(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task.task_id, structured=None)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert _stored(task_id=task.task_id).step == "needs_you"
+
+    _answer_first_question(task_id=task.task_id)
+    assert _stored(task_id=task.task_id).step == "saved"
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD, PHASE_CARD]
+
+
+def test_answering_a_carded_task_with_no_go_waits_for_the_go(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task.task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="ask",
+        change=lambda current: _apply_ask(task=current, question="The re-card failed."),
+    )
+
+    _answer_first_question(task_id=task.task_id)
+    answered = _stored(task_id=task.task_id)
+    assert answered.step == "saved" and answered.has_card and not answered.go_by
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD]
+
+
 def test_a_card_missing_its_kind_is_a_failure_not_a_card(
     isolated_env: Path, tmp_path: Path
 ) -> None:
@@ -367,6 +410,26 @@ def test_a_blocked_run_asks_its_questions(isolated_env: Path, tmp_path: Path) ->
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     blocked = _stored(task_id=task.task_id)
     assert blocked.step == "needs_you" and "Which shelf?" in blocked.section(name="Needs you")
+
+
+def test_answering_a_blocked_work_run_starts_the_work_again(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _go_and_start(launcher=launcher, tmp_path=tmp_path)
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task.task_id,
+        structured={"outcome": "needs_you", "result": "", "pr_url": "", "questions": ["Which?"]},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    started_before = len(launcher.started)
+
+    _answer_first_question(task_id=task.task_id)
+    assert _stored(task_id=task.task_id).step == "go"
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert len(launcher.started) == started_before + 1
+    assert launcher.started[-1].policy.phase == PHASE_WORK
 
 
 def test_a_reply_after_the_run_ended_starts_it_again_with_the_message(

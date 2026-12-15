@@ -28,6 +28,7 @@ from ..constants import (
     TASK_STEPS,
     TASK_UNSET,
 )
+from ..taskrun.constants import FIELD_PREPARED_BY, FIELD_RUN, PREPARED_BY_RUNNER, RUN_BACKGROUND
 
 SECTION_HEADING_PREFIX = "## "
 DEMOTED_HEADING_PREFIX = "### "
@@ -289,6 +290,14 @@ class Task:
     @property
     def has_card(self) -> bool:
         return bool(self.card.strip())
+
+    @property
+    def is_runner_carried(self) -> bool:
+        """Whether the background runner, not a live session, carries this task."""
+        return (
+            self.field(key=FIELD_RUN) == RUN_BACKGROUND
+            or self.field(key=FIELD_PREPARED_BY) == PREPARED_BY_RUNNER
+        )
 
     @property
     def is_open(self) -> bool:

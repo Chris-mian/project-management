@@ -125,6 +125,39 @@ def test_step_ask_answer_feedback(capsys: pytest.CaptureFixture[str]) -> None:
     assert task.section(name="Feedback").endswith("Done means: too vague")
 
 
+@pytest.mark.parametrize(
+    ("carried_by", "card", "go_by", "expected"),
+    [
+        ({}, "", "", "working"),
+        ({}, "the card", "dashboard 2026-12-10T11:00:00-08:00", "working"),
+        ({"run": "background"}, "", "", "saved"),
+        ({"prepared_by": "runner"}, "the card", "", "saved"),
+        ({"run": "background"}, "the card", "dashboard 2026-12-10T11:00:00-08:00", "go"),
+    ],
+)
+def test_answering_the_last_question_puts_the_task_where_its_carrier_picks_it_up(
+    capsys: pytest.CaptureFixture[str],
+    carried_by: dict[str, str],
+    card: str,
+    go_by: str,
+    expected: str,
+) -> None:
+    run(capsys, "add", "x")
+    TaskStore().edit(
+        task_id="T1",
+        message="setup",
+        change=lambda task: task.with_section(name="Card", text=card).with_fields(
+            fields={**carried_by, "go_by": go_by}
+        ),
+    )
+    run(capsys, "ask", "--id", "T1", "--question", "First?")
+    run(capsys, "ask", "--id", "T1", "--question", "Second?")
+    _, lines = run(capsys, "answer", "--id", "T1", "--n", "1", "--text", "yes")
+    assert lines == ["T1\tneeds_you"]
+    _, lines = run(capsys, "answer", "--id", "T1", "--n", "2", "--text", "no")
+    assert lines == [f"T1\t{expected}"]
+
+
 def test_done_drop_reopen(capsys: pytest.CaptureFixture[str]) -> None:
     run(capsys, "add", "x")
     assert run(capsys, "done", "--id", "T1")[1] == ["T1\tdone"]

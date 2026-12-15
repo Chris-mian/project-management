@@ -46,7 +46,6 @@ from .constants import (
     CODE_KIND,
     DEFAULT_SANDBOX_READ,
     FIELD_MACHINE,
-    FIELD_PREPARED_BY,
     FIELD_REPO,
     FIELD_RUN,
     FIELD_SESSION,
@@ -55,7 +54,6 @@ from .constants import (
     HELD_FILE_NAME,
     HELD_TIP_KEY,
     OUTCOME_DONE,
-    PREPARED_BY_RUNNER,
     RESULTS_DIR_NAME,
     RUN_BACKGROUND,
     STATE_PREPARING,
@@ -149,10 +147,7 @@ class TickReport:
 
 def _is_ours(*, task: Task) -> bool:
     """Whether the runner, not a live session, carries this task."""
-    return (
-        task.field(key=FIELD_RUN) == RUN_BACKGROUND
-        or task.field(key=FIELD_PREPARED_BY) == PREPARED_BY_RUNNER
-    )
+    return task.is_runner_carried
 
 
 def _is_auto_card(*, task: Task, config: RunnerConfig, has_session: bool) -> bool:

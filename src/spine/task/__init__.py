@@ -337,8 +337,23 @@ def _apply_answer(*, task: Task, number: int, answer: str) -> Task:
     )
     task = task.with_section(name=TASK_SECTION_NEEDS_YOU, text=text)
     if task.open_question_count == 0 and task.step == TASK_STEP_NEEDS_YOU:
-        task = task.with_fields(fields={"step": TASK_STEP_WORKING})
+        task = task.with_fields(fields={"step": _step_after_last_answer(task=task)})
     return task.with_log_entry(event=f"answered question {number}")
+
+
+def _step_after_last_answer(*, task: Task) -> str:
+    """Where a task goes once its last question is answered.
+
+    A live session picks its task up again, so it goes back to working. The runner starts
+    nothing for a working task without a new message, so a task it carries goes where it
+    starts the next run: saved with no card (the card is prepared again), go with a card and
+    a recorded go (the work runs again), and saved with a card but no go (it waits for one).
+    """
+    if not task.is_runner_carried:
+        return TASK_STEP_WORKING
+    if task.has_card and task.go_by:
+        return TASK_STEP_GO
+    return TASK_STEP_SAVED
 
 
 @_guarded
