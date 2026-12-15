@@ -86,12 +86,15 @@ CHECKLIST_PATTERN = re.compile(r"^\s*- \[( |x|X)\] (.*)$")
 # A card heading line: "Done means:", "**Plan**", or a `###` heading (a `##` demoted on save).
 CARD_HEADING_PATTERN = re.compile(
     r"^\s*(?:#+\s*)?[*_]*\s*"
-    r"(understood|done means|plan|won['’]t do|need from you|read / not read|read)"
+    r"(problem|goal|how|success criteria|open questions|"
+    r"understood|done means|plan|won['’]t do|need from you|read / not read|read)"
     r"\s*[*_]*\s*(?::|$)",
     re.IGNORECASE,
 )
 MARKDOWN_HEADING_PREFIX = "#"
 DONE_MEANS_HEADING = "done means"
+# The checklist heading of cards written since 2026-12-15; "done means" is kept for older ones.
+CHECKLIST_HEADINGS = frozenset({DONE_MEANS_HEADING, "success criteria"})
 URL_PREFIXES = ("http://", "https://")
 ELLIPSIS = "…"
 CLAUSE_SEPARATOR = " · "
@@ -322,7 +325,8 @@ def _heading_name(*, line: str) -> str | None:
 
 
 def checklist(*, card: str) -> tuple[tuple[bool, str], ...]:
-    """`- [ ]` / `- [x]` lines under the card's Done means heading, as (ticked, text)."""
+    """`- [ ]` / `- [x]` lines under the card's Success criteria (or older Done means)
+    heading, as (ticked, text)."""
     found: list[tuple[bool, str]] = []
     in_done_means = False
     for line in card.splitlines():
@@ -333,7 +337,7 @@ def checklist(*, card: str) -> tuple[tuple[bool, str], ...]:
             continue
         heading = _heading_name(line=line)
         if heading is not None:
-            in_done_means = heading == DONE_MEANS_HEADING
+            in_done_means = heading in CHECKLIST_HEADINGS
     return tuple(found)
 
 

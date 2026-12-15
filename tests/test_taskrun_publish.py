@@ -261,8 +261,8 @@ def test_a_card_run_cannot_write_even_where_it_starts(tmp_path: Path) -> None:
     spec = launcher.started[0]
     assert spec.policy.phase == PHASE_CARD
     assert spec.sandbox.read_only == (str(spec.cwd),) and spec.sandbox.write == ()
-    assert "three lines and nothing else" in spec.prompt, "a small task gets a small card"
-    assert "At most three short lines per section" in spec.prompt
+    assert "at most two Success criteria lines" in spec.prompt, "a small task gets a small card"
+    assert "at most three short sentences per line" in spec.prompt
 
 
 def test_a_card_run_never_starts_in_the_home_folder(tmp_path: Path) -> None:

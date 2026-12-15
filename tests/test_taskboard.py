@@ -641,3 +641,18 @@ def test_a_row_carries_the_files_a_background_run_left(tmp_path: Path) -> None:
         ("note.md", "the answer"),
     ]
     assert files[0]["path"].endswith("results/T1/big.txt")
+
+
+def test_the_checklist_is_read_from_success_criteria_on_new_cards() -> None:
+    from spine.taskboard.board import checklist
+
+    card = (
+        "Problem: the board is hard to read.\n"
+        + "Goal: one view at a time.\n"
+        + "How: rebuild the page.\n"
+        + "Success criteria:\n"
+        + "- [x] the page has a left rail\n"
+        + "- [ ] tests pass\n"
+        + "Open questions: none.\n"
+    )
+    assert checklist(card=card) == ((True, "the page has a left rail"), (False, "tests pass"))
