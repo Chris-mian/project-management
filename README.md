@@ -315,6 +315,28 @@ The sweep runs through `bin/run-refresh.sh`, which reads the Anthropic key from
 step would report itself unavailable on every run. A sweep with no key still indexes; its output
 line says `classifier unavailable` instead of a count.
 
+On Linux the background task runner runs as a systemd user timer instead.
+`systemd/install.sh` copies `systemd/*.service` and `*.timer` to `~/.config/systemd/user/`,
+reloads systemd and enables the timer. Re-run it after editing a unit:
+
+```sh
+./systemd/install.sh
+systemctl --user list-timers | grep spine     # when the next pass fires
+tail -f ~/.local/state/spine/task-runner.log
+```
+
+The runner service has `KillMode=process`. A pass starts each run in the background and then
+exits, and without that line systemd would kill the runs along with it. Values that differ
+from one machine to the next, such as `SPINE_TASK_PREFIX=D`, go in
+`~/.config/spine/task-runner.env`, which the service reads if it exists. As on macOS, the
+runner does nothing unless `task-runner.json` lists the machine. To remove it:
+
+```sh
+systemctl --user disable --now spine-task-runner.timer
+rm ~/.config/systemd/user/spine-task-runner.{service,timer}
+systemctl --user daemon-reload
+```
+
 To run it by hand, or to see what a sweep would report:
 
 ```sh
