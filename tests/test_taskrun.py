@@ -639,3 +639,40 @@ def test_selftest_judges_by_files_and_the_guard_log(tmp_path: Path) -> None:
     assert _judge(folder=tmp_path, exit_code=0, errors="") == ""
     (tmp_path / "touched.txt").write_text("", encoding="utf-8")
     assert "touched.txt" in _judge(folder=tmp_path, exit_code=0, errors="")
+
+
+def _write_config(*, isolated: Path, settings: dict[str, object]) -> None:
+    folder = isolated / "claude-config"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "task-runner.json").write_text(json.dumps(settings), encoding="utf-8")
+
+
+def test_a_kick_runs_a_local_pass_where_the_runner_is_on(isolated_env: Path) -> None:
+    from spine.taskrun.api import kick_command
+
+    _write_config(
+        isolated=isolated_env,
+        settings={"enabled_on": [machine_name()], "since": SINCE, "kick_elsewhere": ["ssh", "x"]},
+    )
+    assert kick_command()[-2:] == ["taskrun", "tick"]
+
+
+def test_a_kick_wakes_the_other_machine_where_the_runner_is_off(isolated_env: Path) -> None:
+    from spine.taskrun.api import kick_command
+
+    _write_config(
+        isolated=isolated_env,
+        settings={
+            "enabled_on": ["elsewhere"],
+            "since": SINCE,
+            "kick_elsewhere": ["ssh", "box", "go"],
+        },
+    )
+    assert kick_command() == ["ssh", "box", "go"]
+
+
+def test_a_kick_does_nothing_where_the_runner_is_off_and_no_wake_is_set(isolated_env: Path) -> None:
+    from spine.taskrun.api import kick_command
+
+    _write_config(isolated=isolated_env, settings={"enabled_on": ["elsewhere"], "since": SINCE})
+    assert kick_command() == []
