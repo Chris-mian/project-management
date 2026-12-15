@@ -9,6 +9,10 @@ Two phases. `card` may only read. `work` may also write inside the task's own fo
 push the task's branch and open a draft pull request. Neither may merge, deploy, post to other
 people, or call a tool that writes to another system.
 
+Under full trust (`"trust": "full"` in the settings) none of that list applies: the guard
+refuses only the hard stops in `hardstops.py`, and logs each one so the runner can turn it into
+a question for the owner.
+
 It is a guardrail for an honest worker, not a sandbox: an allowed test command runs the
 repository's own code.
 """
@@ -26,11 +30,30 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .hardstops import (
+    PROTECTED_BRANCHES,
+    TRUST_FULL,
+    TRUST_LOCKED,
+    HardStops,
+    HardStopsError,
+    RepoOf,
+    RepoRule,
+    hard_stop_problem,
+    parse_hard_stops,
+    parse_repo_rules,
+    repo_of,
+)
+
 PHASE_CARD = "card"
 PHASE_WORK = "work"
 PHASES = (PHASE_CARD, PHASE_WORK)
 POLICY_ENV_VAR = "SPINE_RUNNER_POLICY"
 GUARD_LOG_ENV_VAR = "SPINE_RUNNER_GUARD_LOG"
+TRUST_LEVELS = (TRUST_LOCKED, TRUST_FULL)
+# A guard log line that starts with this is a hard stop: `stop<TAB>tool<TAB>what`.
+HARD_STOP_LOG_MARK = "stop"
+# An agent started with this isolation works where the guard cannot see it.
+REMOTE_ISOLATION = "remote"
 
 BASH_TOOL = "Bash"
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
@@ -59,7 +82,6 @@ AGENT_TOOLS = frozenset({"Agent", "Task"})
 AGENT_ISOLATION_KEY = "isolation"
 WEB_TOOLS = frozenset({"WebSearch"})
 
-PROTECTED_BRANCHES = frozenset({"main", "master", "develop", "production", "staging", "release"})
 HARMLESS_REDIRECT_TARGETS = frozenset({"/dev/null", "/dev/stderr", "/dev/stdout"})
 # A redirect target the guard can check by reading it: no quotes, escapes or patterns.
 PLAIN_PATH_WORD = re.compile(r"^[A-Za-z0-9_./~+@%,:=-]+$")
@@ -426,6 +448,16 @@ class RunPolicy:
     bash_allow: tuple[tuple[str, ...], ...] = ()
     mcp_read: tuple[str, ...] = ()
     allow_web_search: bool = False
+    trust: str = TRUST_LOCKED
+    # Under full trust: the repositories the runner knows, which of them are the owner's own,
+    # the hard stops from the settings, and files the run may not change.
+    repos: tuple[RepoRule, ...] = ()
+    hard_stops: HardStops = field(default_factory=HardStops)
+    protected: tuple[str, ...] = ()
+
+    @property
+    def is_full_trust(self) -> bool:
+        return self.trust == TRUST_FULL
 
     def as_json(self) -> str:
         return json.dumps(
@@ -438,6 +470,10 @@ class RunPolicy:
                 "bash_allow": [" ".join(prefix) for prefix in self.bash_allow],
                 "mcp_read": list(self.mcp_read),
                 "allow_web_search": self.allow_web_search,
+                "trust": self.trust,
+                "repos": [repo.as_dict() for repo in self.repos],
+                "hard_stops": self.hard_stops.as_dict(),
+                "protected": list(self.protected),
             },
             indent=2,
         )
@@ -466,6 +502,13 @@ def parse_policy(*, text: str) -> RunPolicy:
     cwd = raw.get("cwd")
     if phase not in PHASES or not isinstance(task_id, str) or not isinstance(cwd, str):
         raise PolicyError("the run policy needs task_id, cwd and a phase of card or work")
+    trust = raw.get("trust", TRUST_LOCKED)
+    if trust not in TRUST_LEVELS:
+        raise PolicyError(f"the run policy has an unknown trust level {trust!r}")
+    try:
+        hard_stops = parse_hard_stops(raw=raw.get("hard_stops"))
+    except HardStopsError as cause:
+        raise PolicyError(str(cause)) from cause
     return RunPolicy(
         task_id=task_id,
         phase=phase,
@@ -475,6 +518,10 @@ def parse_policy(*, text: str) -> RunPolicy:
         bash_allow=tuple(tuple(prefix.split()) for prefix in _strings(value=raw.get("bash_allow"))),
         mcp_read=_strings(value=raw.get("mcp_read")),
         allow_web_search=raw.get("allow_web_search") is True,
+        trust=trust,
+        repos=parse_repo_rules(raw=raw.get("repos")),
+        hard_stops=hard_stops,
+        protected=_strings(value=raw.get("protected")),
     )
 
 
@@ -482,9 +529,26 @@ def parse_policy(*, text: str) -> RunPolicy:
 class Verdict:
     allowed: bool
     reason: str = ""
+    # What a fully trusted run was stopped from doing; the runner asks the owner about it.
+    stopped: str = ""
+
+    @property
+    def is_hard_stop(self) -> bool:
+        return bool(self.stopped)
 
 
 ALLOW = Verdict(allowed=True)
+
+
+HARD_STOP_REASON = (
+    "Hard stop: the background run may not {what}. The runner records this as a question for "
+    + "the owner, and the task waits for the answer. Do not try another way around it; finish "
+    + "what does not depend on it."
+)
+
+
+def _hard_stop(*, what: str) -> Verdict:
+    return Verdict(allowed=False, reason=HARD_STOP_REASON.format(what=what), stopped=what)
 
 
 def _refuse(*, policy: RunPolicy, what: str) -> Verdict:
@@ -1417,6 +1481,36 @@ def _read_tool_problem(*, tool_name: str, tool_input: dict[str, object], cwd: Pa
     return ""
 
 
+def _decide_full_trust(
+    *,
+    tool_name: str,
+    tool_input: dict[str, object],
+    policy: RunPolicy,
+    cwd: Path,
+    branch_of: CurrentBranch,
+    find_repo: RepoOf,
+) -> Verdict:
+    """Under full trust every call is allowed except a hard stop."""
+    try:
+        problem = hard_stop_problem(
+            tool_name=tool_name,
+            tool_input=tool_input,
+            cwd=cwd.expanduser(),
+            hard_stops=policy.hard_stops,
+            repos=policy.repos,
+            protected=policy.protected,
+            branch_of=branch_of,
+            find_repo=find_repo,
+        )
+    except (OSError, RuntimeError, ValueError, re.error):
+        problem = "run a call the guard could not read"
+    if problem:
+        return _hard_stop(what=problem)
+    if tool_name in AGENT_TOOLS and tool_input.get(AGENT_ISOLATION_KEY) == REMOTE_ISOLATION:
+        return _hard_stop(what="start an agent on another machine, where the guard cannot see it")
+    return ALLOW
+
+
 def decide(
     *,
     tool_name: str,
@@ -1424,9 +1518,19 @@ def decide(
     policy: RunPolicy,
     cwd: Path | None = None,
     branch_of: CurrentBranch = current_branch,
+    find_repo: RepoOf = repo_of,
 ) -> Verdict:
     """Whether this background run may make this tool call."""
     here = cwd or policy.cwd
+    if policy.is_full_trust:
+        return _decide_full_trust(
+            tool_name=tool_name,
+            tool_input=tool_input,
+            policy=policy,
+            cwd=here,
+            branch_of=branch_of,
+            find_repo=find_repo,
+        )
     if tool_name == BASH_TOOL:
         command = _text(tool_input=tool_input, key="command")
         if not command.strip():
@@ -1490,8 +1594,30 @@ def decide_from_hook(*, payload_text: str, environ: dict[str, str] | None = None
     if log_path:
         try:
             with Path(log_path).open("a", encoding="utf-8") as log:
-                mark = "allow" if verdict.allowed else "refuse"
-                log.write(f"{mark}\t{payload.get('tool_name')}\n")
+                log.write(_log_line(tool_name=str(payload.get("tool_name")), verdict=verdict))
         except OSError:
             pass
     return verdict
+
+
+def _log_line(*, tool_name: str, verdict: Verdict) -> str:
+    """One guard log line. A hard stop also says what was stopped, on the same line."""
+    if verdict.is_hard_stop:
+        what = " ".join(verdict.stopped.split())
+        return f"{HARD_STOP_LOG_MARK}\t{tool_name}\t{what}\n"
+    mark = "allow" if verdict.allowed else "refuse"
+    return f"{mark}\t{tool_name}\n"
+
+
+def hard_stops_logged(*, log_path: Path) -> list[str]:
+    """What the hard stops a run hit said, in order, each once."""
+    try:
+        lines = log_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    found = [
+        line.split("\t", 2)[2]
+        for line in lines
+        if line.startswith(f"{HARD_STOP_LOG_MARK}\t") and line.count("\t") >= 2
+    ]
+    return list(dict.fromkeys(found))

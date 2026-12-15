@@ -178,6 +178,32 @@ commands, what their tests need beyond the worktree (`sandbox_write` for a packa
 tools, and the time and spend limit per run (a spend limit of 0 means none). It stays out of
 this repository.
 
+`"trust": "full"` replaces the two walls with one. A run gets every tool and outside tool, no
+command list, no sandbox, and the permission mode that never asks (`bypassPermissions`). The
+guard hook stays on and refuses only hard stops: merging a pull request (including auto-merge)
+or pushing to the base branch in a repository not marked `"own": true`; deploying or
+publishing; posting to other people (chat, email, comments or reviews on someone else's pull
+request); changing a feature gate, experiment or dynamic config; writing to production data,
+and any production database query without a
+`statement_timeout` of at most five minutes; and changing the run's policy, the runner's
+settings or Claude's settings. Writing to the issue tracker is allowed. In an own repository a
+run may push any branch and merge; in any other it may push its feature branch and open a
+pull request. Each hard stop becomes a question on the task, which then waits under needs you.
+`hold_push` does nothing under full trust. Patterns that name no real tool live in the code;
+the rest go in the settings as `hard_stops`: `tools` (glob patterns of tool names, for posting,
+deploy and feature-gate tools), `bash` (regular expressions searched in a shell command),
+`prod_db_hosts` (text that marks a command as reaching a production database) and
+`prod_db_tools` (glob patterns of tools that query one). Before the first fully trusted run,
+the selftest checks every hard stop and its allowed look-alikes in-process, then starts one run
+in that mode that must push a feature branch to a scratch remote and be stopped from pushing
+`main`. The guard reads command text, so it stops an honest run's mistake, not a run set on
+getting around it.
+
+A shared settings file can differ per machine: `"machines": {"<host name>": {...}}` lays any
+top-level keys over the rest for the machine of that name (objects such as `work` are merged
+one level deep), and its `"repos"` merges per repository, so a machine can change one repo's
+`path` or `setup` and keep the rest.
+
 ### Always on
 
 `spine serve` under launchd, plus a menu-bar app that shows the count of overdue-and-due-today and

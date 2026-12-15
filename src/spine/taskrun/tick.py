@@ -30,15 +30,17 @@ from ..constants import (
     TASK_STEP_SUGGESTED,
     TASK_STEP_WORKING,
 )
-from ..guard.worker import PHASE_CARD, PHASE_WORK, RunPolicy
+from ..guard.hardstops import TRUST_FULL, RepoRule
+from ..guard.worker import PHASE_CARD, PHASE_WORK, RunPolicy, hard_stops_logged
 from ..paths import claude_config_dir, task_cards_dir, tasks_dir, visible_files
+from ..task import _apply_ask
 from ..task.messages import AUTHOR_YOU, MESSAGES_READ_FIELD, messages, unread
 from ..task.model import Task, now_stamp
 from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_name
 from ..task.sync import sync
 from ..taskboard.board import parse_stamp
 from ..tasksweep.constants import DEFAULT_CLAUDE_PROJECTS_DIR
-from .config import RunnerConfig
+from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     AUTO_CARD_SOURCES,
     CODE_KIND,
@@ -62,7 +64,7 @@ from .constants import (
     TICK_AGAIN_FILE_NAME,
     TICK_LOCK_DIR_NAME,
 )
-from .launch import Launcher, LaunchError, LaunchSpec, Sandbox
+from .launch import GUARD_LOG_FILE_NAME, Launcher, LaunchError, LaunchSpec, Sandbox
 from .prompts import CARD_SCHEMA, WORK_SCHEMA, card_prompt, resume_prompt, work_prompt
 from .publish import Published, Publisher, PublishRequest, branch_tip
 from .results import RunOutput, read_output, settle_card, settle_failure, settle_work
@@ -95,6 +97,11 @@ NOTHING_HELD = "no commit was on record as held for this task."
 SHORT_HASH_CHARS = 12
 NOTHING_TO_PUSH = "Nothing was pushed: the branch has no new commits."
 PUBLISH_FAILED = "The branch was not pushed: {reason}"
+REMOTE_PREFIX = "origin/"
+HARD_STOP_QUESTION = (
+    "A hard stop kept the background run from doing this: {what}. If it should happen, do it "
+    + "yourself, then reply on this task."
+)
 
 
 def read_roots(*, config: RunnerConfig) -> tuple[str, ...]:
@@ -344,6 +351,11 @@ class Runner:
         except Exception as problem:  # noqa: BLE001
             return Published(note=PUBLISH_FAILED.format(reason=problem))
 
+    def _holds_push(self, *, repo: RepoConfig | None) -> bool:
+        """Whether this repository's commits wait for a reply of `push`. Under full trust a run
+        pushes its own branch itself, so nothing is held."""
+        return repo is not None and repo.hold_push and not self.config.is_full_trust
+
     def _held_path(self, *, task_id: str) -> Path:
         return self.runs.work_dir(task_id=task_id) / HELD_FILE_NAME
 
@@ -365,7 +377,7 @@ class Runner:
         if request is None:
             return output
         repo = self.config.repo(key=task.field(key=FIELD_REPO))
-        if repo is not None and repo.hold_push:
+        if self._holds_push(repo=repo):
             # The commit is written down now, so a later `push` sends this and nothing newer.
             tip = branch_tip(request)
             held = {"title": request.title, "body": request.body, HELD_TIP_KEY: tip}
@@ -398,7 +410,7 @@ class Runner:
         if request is None:
             return False
         repo = self.config.repo(key=task.field(key=FIELD_REPO))
-        if repo is not None and repo.hold_push and not request.tip:
+        if self._holds_push(repo=repo) and not request.tip:
             published = Published(note=PUBLISH_FAILED.format(reason=NOTHING_HELD))
         else:
             published = self._published(request=request)
@@ -422,8 +434,25 @@ class Runner:
         except TaskNotFoundError:
             report.note(text=f"{run.task_id}: its task file is gone; result dropped")
             return
+        task = self._ask_about_hard_stops(task=task)
         self._sync_results(task_id=run.task_id)
         report.note(text=f"{run.task_id}: {run.phase} run filed, now {task.step}")
+
+    def _ask_about_hard_stops(self, *, task: Task) -> Task:
+        """Each hard stop the run hit becomes a question for the owner, so the task waits
+        whatever the run itself reported. The guard log is cleared for the next run."""
+        log_path = self.runs.work_dir(task_id=task.task_id) / GUARD_LOG_FILE_NAME
+        stopped = hard_stops_logged(log_path=log_path)
+        log_path.unlink(missing_ok=True)
+        if not stopped or task.step in TASK_CLOSED_STEPS:
+            return task
+
+        def change(current: Task) -> Task:
+            for what in stopped:
+                current = _apply_ask(task=current, question=HARD_STOP_QUESTION.format(what=what))
+            return current.with_log_entry(event=f"background run hit {len(stopped)} hard stop(s)")
+
+        return self.store.edit(task_id=task.task_id, message="hard stop", change=change)
 
     def _fail(self, *, task_id: str, is_card: bool, detail: str) -> None:
         try:
@@ -520,6 +549,24 @@ class Runner:
         neutral.mkdir(exist_ok=True)
         return neutral
 
+    def _trusted(self, *, policy: RunPolicy) -> RunPolicy:
+        """`policy` with the settings' trust level; under full trust, also the repositories,
+        the hard stops and the files that decide what the guard allows."""
+        if not self.config.is_full_trust:
+            return policy
+        repos = tuple(
+            RepoRule(path=repo.path, base=repo.base.removeprefix(REMOTE_PREFIX), own=repo.own)
+            for repo in self.config.repos
+        )
+        protected = (str(self.runs.work_dir(task_id=policy.task_id)), str(config_path()))
+        return dataclasses.replace(
+            policy,
+            trust=TRUST_FULL,
+            repos=repos,
+            hard_stops=self.config.hard_stops,
+            protected=protected,
+        )
+
     def _card_spec(self, *, plan: Plan) -> LaunchSpec:
         task = plan.task
         cwd = self._card_cwd(task=task)
@@ -535,12 +582,14 @@ class Runner:
             ),
             schema=CARD_SCHEMA,
             limits=limits,
-            policy=RunPolicy(
-                task_id=task.task_id,
-                phase=PHASE_CARD,
-                cwd=cwd,
-                mcp_read=limits.mcp_read,
-                allow_web_search=limits.allow_web_search,
+            policy=self._trusted(
+                policy=RunPolicy(
+                    task_id=task.task_id,
+                    phase=PHASE_CARD,
+                    cwd=cwd,
+                    mcp_read=limits.mcp_read,
+                    allow_web_search=limits.allow_web_search,
+                )
             ),
             session_id=str(uuid.uuid4()),
             # A card run writes nothing, not even where it starts.
@@ -603,6 +652,7 @@ class Runner:
                 test_commands=bash_allow,
                 reading_root=reading_root,
                 domains=sandbox.domains,
+                is_full_trust=self.config.is_full_trust,
             )
         )
         limits = self.config.work
@@ -612,15 +662,17 @@ class Runner:
             prompt=prompt,
             schema=WORK_SCHEMA,
             limits=limits,
-            policy=RunPolicy(
-                task_id=task.task_id,
-                phase=PHASE_WORK,
-                cwd=cwd,
-                roots=roots,
-                branch=branch,
-                bash_allow=tuple(tuple(command.split()) for command in bash_allow),
-                mcp_read=limits.mcp_read,
-                allow_web_search=limits.allow_web_search,
+            policy=self._trusted(
+                policy=RunPolicy(
+                    task_id=task.task_id,
+                    phase=PHASE_WORK,
+                    cwd=cwd,
+                    roots=roots,
+                    branch=branch,
+                    bash_allow=tuple(tuple(command.split()) for command in bash_allow),
+                    mcp_read=limits.mcp_read,
+                    allow_web_search=limits.allow_web_search,
+                )
             ),
             session_id=previous if is_resume else str(uuid.uuid4()),
             is_resume=is_resume,

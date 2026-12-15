@@ -7,9 +7,16 @@ they name real repositories and tools.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..guard.hardstops import (
+    TRUST_FULL,
+    TRUST_LOCKED,
+    HardStops,
+    HardStopsError,
+    parse_hard_stops,
+)
 from ..paths import claude_config_dir
 from ..task.store import machine_name
 from .constants import (
@@ -25,6 +32,9 @@ from .constants import (
     DEFAULT_WORK_MINUTES,
     DEFAULT_WORK_MODEL,
 )
+
+REPOS_KEY = "repos"
+MACHINES_KEY = "machines"
 
 
 class RunnerConfigError(ValueError):
@@ -58,8 +68,11 @@ class RepoConfig:
     sandbox_local_network: bool = False
     # Where to push, when not the address in the repository's own settings.
     remote: str = ""
-    # A public repository: commits stay local until a reply of `push` on the task.
+    # A public repository: commits stay local until a reply of `push` on the task. Ignored
+    # under full trust, where a run pushes its own branch itself.
     hold_push: bool = False
+    # The owner's own repository: under full trust a run may push any branch and merge here.
+    own: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +88,13 @@ class RunnerConfig:
     default_cwd: Path | None = None
     # Folders under the home folder every run's shell may read, beyond the built-in list.
     sandbox_read: tuple[str, ...] = ()
+    # `locked` (the default): allow lists and a sandbox. `full`: everything but the hard stops.
+    trust: str = TRUST_LOCKED
+    hard_stops: HardStops = field(default_factory=HardStops)
+
+    @property
+    def is_full_trust(self) -> bool:
+        return self.trust == TRUST_FULL
 
     def repo(self, *, key: str) -> RepoConfig | None:
         return next((repo for repo in self.repos if repo.key == key), None)
@@ -133,19 +153,68 @@ def _repos(*, raw: object) -> tuple[RepoConfig, ...]:
                 sandbox_local_network=values.get("sandbox_local_network") is True,
                 remote=values.get("remote") if isinstance(values.get("remote"), str) else "",
                 hold_push=values.get("hold_push") is True,
+                own=values.get("own") is True,
             )
         )
     return tuple(repos)
 
 
-def parse_config(*, text: str) -> RunnerConfig:
-    """Read task-runner.json. Raises RunnerConfigError when it is not usable."""
+def _merged(*, base: dict[str, object], override: dict[str, object]) -> dict[str, object]:
+    """`override` laid over `base`, one level deep for objects; repos are merged per repo, so
+    a machine can change one repo's `path` or `setup` and keep the rest."""
+    merged = dict(base)
+    for key, value in override.items():
+        current = merged.get(key)
+        if key == REPOS_KEY and isinstance(current, dict) and isinstance(value, dict):
+            repos = dict(current)
+            for repo_key, fields in value.items():
+                known = repos.get(repo_key)
+                if isinstance(known, dict) and isinstance(fields, dict):
+                    repos[repo_key] = {**known, **fields}
+                else:
+                    repos[repo_key] = fields
+            merged[key] = repos
+        elif isinstance(current, dict) and isinstance(value, dict):
+            merged[key] = {**current, **value}
+        else:
+            merged[key] = value
+    return merged
+
+
+def for_machine(*, raw: dict[str, object], machine: str) -> dict[str, object]:
+    """The settings as `machine` sees them: its entry under `machines` laid over the rest."""
+    machines = raw.get(MACHINES_KEY)
+    base = {key: value for key, value in raw.items() if key != MACHINES_KEY}
+    override = machines.get(machine) if isinstance(machines, dict) else None
+    if override is None:
+        return base
+    if not isinstance(override, dict):
+        raise RunnerConfigError(f"machines.{machine} is not an object")
+    return _merged(base=base, override=override)
+
+
+def _trust(*, value: object) -> str:
+    if value is None:
+        return TRUST_LOCKED
+    if value not in (TRUST_LOCKED, TRUST_FULL):
+        raise RunnerConfigError(f"trust must be {TRUST_LOCKED!r} or {TRUST_FULL!r}, not {value!r}")
+    return str(value)
+
+
+def parse_config(*, text: str, machine: str | None = None) -> RunnerConfig:
+    """Read task-runner.json as `machine` (this one by default) sees it. Raises
+    RunnerConfigError when it is not usable."""
     try:
-        raw = json.loads(text)
+        loaded = json.loads(text)
     except json.JSONDecodeError as cause:
         raise RunnerConfigError(f"{CONFIG_FILE_NAME} is not JSON: {cause}") from cause
-    if not isinstance(raw, dict):
+    if not isinstance(loaded, dict):
         raise RunnerConfigError(f"{CONFIG_FILE_NAME} is not an object")
+    raw = for_machine(raw=loaded, machine=machine or machine_name())
+    try:
+        hard_stops = parse_hard_stops(raw=raw.get("hard_stops"))
+    except HardStopsError as cause:
+        raise RunnerConfigError(str(cause)) from cause
     parallel = raw.get("max_parallel")
     prefix = raw.get("branch_prefix")
     binary = raw.get("claude_binary")
@@ -165,7 +234,7 @@ def parse_config(*, text: str) -> RunnerConfig:
             minutes=DEFAULT_WORK_MINUTES,
             budget=DEFAULT_WORK_BUDGET_USD,
         ),
-        repos=_repos(raw=raw.get("repos")),
+        repos=_repos(raw=raw.get(REPOS_KEY)),
         max_parallel=parallel
         if isinstance(parallel, int) and parallel > 0
         else DEFAULT_MAX_PARALLEL,
@@ -173,6 +242,8 @@ def parse_config(*, text: str) -> RunnerConfig:
         claude_binary=binary if isinstance(binary, str) and binary else DEFAULT_CLAUDE_BINARY,
         default_cwd=Path(default_cwd).expanduser() if isinstance(default_cwd, str) else None,
         sandbox_read=_strings(value=raw.get("sandbox_read")),
+        trust=_trust(value=raw.get("trust")),
+        hard_stops=hard_stops,
     )
 
 

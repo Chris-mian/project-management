@@ -57,7 +57,10 @@ def _handle_tick(args: argparse.Namespace) -> int:
         runs=RunStore(),
         launcher=ProcessLauncher(),
         guard_check=lambda: guard_problem(
-            claude_binary=config.claude_binary, read=read_roots(config=config)
+            claude_binary=config.claude_binary,
+            read=read_roots(config=config),
+            is_full_trust=config.is_full_trust,
+            hard_stops=config.hard_stops,
         ),
         publisher=publish,
     ).tick()
