@@ -30,6 +30,7 @@ from ..constants import (
     TASK_STEP_WORKING,
     TASK_UNSET,
 )
+from ..model import Project
 from ..paths import tasks_dir, visible_files
 from ..task.messages import messages, unread
 from ..task.model import Task
@@ -132,6 +133,12 @@ class BoardRow:
     result_files: tuple[tuple[str, str, str], ...] = ()
     # The commit a finished background run left unpushed until Chris says `push`, or empty.
     held_commit: str = ""
+    priority: str = ""
+    due: str = ""
+    # The task's own area, else its project's; "" when neither says.
+    area: str = ""
+    # The next move is Chris's: see `waits_on_you`.
+    waiting_on_you: bool = False
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -166,6 +173,10 @@ class BoardRow:
                 {"name": name, "path": path, "text": text} for name, path, text in self.result_files
             ],
             "held_commit": self.held_commit,
+            "priority": self.priority,
+            "due": self.due,
+            "area": self.area,
+            "waiting_on_you": self.waiting_on_you,
         }
 
 
@@ -207,6 +218,34 @@ class KindFeedback:
 
 
 @dataclass(frozen=True, slots=True)
+class ProjectSummary:
+    """A registered project as the dashboard files it, with its task counts."""
+
+    slug: str
+    name: str
+    area: str
+    priority: str
+    target: str
+    linear_project: str
+    open_count: int
+    done_count: int
+    waiting_count: int
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "slug": self.slug,
+            "name": self.name,
+            "area": self.area,
+            "priority": self.priority,
+            "target": self.target,
+            "linear_project": self.linear_project,
+            "open": self.open_count,
+            "done": self.done_count,
+            "waiting_on_you": self.waiting_count,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class Board:
     groups: tuple[BoardGroup, ...]
     feedback_by_kind: tuple[KindFeedback, ...]
@@ -214,6 +253,7 @@ class Board:
     waived_count: int
     total_count: int
     problems: tuple[str, ...] = field(default=())
+    projects: tuple[ProjectSummary, ...] = field(default=())
 
     def group(self, *, key: str) -> BoardGroup:
         for group in self.groups:
@@ -225,10 +265,17 @@ class Board:
     def needs_you_count(self) -> int:
         return len(self.group(key=GROUP_NEEDS_YOU).rows)
 
+    @property
+    def waiting_on_you_count(self) -> int:
+        """Rows whose next move is Chris's; the one number every badge shows."""
+        return sum(1 for group in self.groups for row in group.rows if row.waiting_on_you)
+
     def as_dict(self) -> dict[str, object]:
         return {
             "groups": [group.as_dict() for group in self.groups],
             "needs_you_count": self.needs_you_count,
+            "waiting_on_you_count": self.waiting_on_you_count,
+            "projects": [project.as_dict() for project in self.projects],
             "feedback_by_kind": [entry.as_dict() for entry in self.feedback_by_kind],
             "tiny_count": self.tiny_count,
             "waived_count": self.waived_count,
@@ -447,7 +494,15 @@ def _result_files(*, task_id: str) -> tuple[tuple[str, str, str], ...]:
     return tuple(found)
 
 
-def build_row(*, task: Task, now: datetime) -> BoardRow:
+def waits_on_you(*, task: Task, now: datetime) -> bool:
+    """True when the next move is Chris's: the task is in Needs you or has a result ready to
+    accept, and Chris has not replied since. A reply he sent puts the ball back with the agent."""
+    if unread(task=task):
+        return False
+    return group_key(task=task, now=now) == GROUP_NEEDS_YOU or task.step == TASK_STEP_IN_REVIEW
+
+
+def build_row(*, task: Task, now: datetime, project_area: str = "") -> BoardRow:
     """The board's view of one task."""
     updated = parse_stamp(text=task.updated_at)
     stale = (
@@ -487,6 +542,10 @@ def build_row(*, task: Task, now: datetime) -> BoardRow:
         unread_count=len(unread(task=task)),
         result_files=_result_files(task_id=task.task_id),
         held_commit=held,
+        priority=task.priority,
+        due=task.due,
+        area=task.area or project_area,
+        waiting_on_you=waits_on_you(task=task, now=now),
     )
 
 
@@ -511,13 +570,37 @@ def _done_sort_key(row: BoardRow) -> str:
     return row.updated_at
 
 
-def build_board(*, tasks: Sequence[Task], now: datetime, problems: Sequence[str] = ()) -> Board:
+def summarize_project(*, project: Project, tasks: Sequence[Task], now: datetime) -> ProjectSummary:
+    """One project's dashboard line: its own fields, then counts over the tasks filed under it."""
+    own = [task for task in tasks if task.goal == project.slug and task.step != TASK_STEP_DROPPED]
+    done = [task for task in own if task.step == TASK_STEP_DONE]
+    return ProjectSummary(
+        slug=project.slug,
+        name=project.name,
+        area=project.area or "",
+        priority=project.priority or "",
+        target=project.target or "",
+        linear_project=project.linear_project or "",
+        open_count=len(own) - len(done),
+        done_count=len(done),
+        waiting_count=sum(1 for task in own if waits_on_you(task=task, now=now)),
+    )
+
+
+def build_board(
+    *,
+    tasks: Sequence[Task],
+    now: datetime,
+    problems: Sequence[str] = (),
+    projects: Sequence[Project] = (),
+) -> Board:
     """Sort tasks into the six groups and count the card metrics. Pure."""
+    areas = {project.slug: project.area or "" for project in projects}
     rows: dict[str, list[BoardRow]] = {key: [] for key, _ in GROUP_LABELS}
     for task in tasks:
         key = group_key(task=task, now=now)
         if key is not None:
-            rows[key].append(build_row(task=task, now=now))
+            rows[key].append(build_row(task=task, now=now, project_area=areas.get(task.goal, "")))
     rows[GROUP_DONE_THIS_WEEK].sort(key=_done_sort_key, reverse=True)
     return Board(
         groups=tuple(
@@ -528,7 +611,20 @@ def build_board(*, tasks: Sequence[Task], now: datetime, problems: Sequence[str]
         waived_count=sum(1 for task in tasks if task.is_waived),
         total_count=len(tasks),
         problems=tuple(problems),
+        projects=tuple(
+            summarize_project(project=project, tasks=tasks, now=now) for project in projects
+        ),
     )
+
+
+def _registered_projects() -> tuple[tuple[Project, ...], tuple[str, ...]]:
+    """The registry's projects, or none plus the reason when it cannot be read."""
+    from ..registry.store import RegistryError, TomlProjectRegistry
+
+    try:
+        return TomlProjectRegistry().all_projects(), ()
+    except (RegistryError, OSError) as error:
+        return (), (str(error),)
 
 
 def load_board(*, now: datetime | None = None) -> Board:
@@ -536,10 +632,12 @@ def load_board(*, now: datetime | None = None) -> Board:
     from ..task.store import TaskStore
 
     store = TaskStore()
+    projects, registry_problems = _registered_projects()
     return build_board(
         tasks=store.all(),
         now=now or datetime.now().astimezone(),
-        problems=tuple(str(problem) for problem in store.problems()),
+        problems=(*(str(problem) for problem in store.problems()), *registry_problems),
+        projects=projects,
     )
 
 
@@ -549,6 +647,7 @@ __all__ = [
     "BoardGroup",
     "BoardRow",
     "KindFeedback",
+    "ProjectSummary",
     "age_text",
     "build_board",
     "build_row",
@@ -559,4 +658,6 @@ __all__ = [
     "load_board",
     "parse_stamp",
     "status_clause",
+    "summarize_project",
+    "waits_on_you",
 ]
