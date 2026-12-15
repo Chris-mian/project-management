@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ..constants import (
     REGISTRY_BARE_KEY_EXTRA_CHARS,
+    REGISTRY_KEY_AREA,
     REGISTRY_KEY_AUTHORS,
     REGISTRY_KEY_BRANCH_PREFIXES,
     REGISTRY_KEY_CODE_PATH_GLOBS,
@@ -17,7 +18,9 @@ from ..constants import (
     REGISTRY_KEY_MUST_READ,
     REGISTRY_KEY_NAME,
     REGISTRY_KEY_PATH_GLOBS,
+    REGISTRY_KEY_PRIORITY,
     REGISTRY_KEY_REPOS,
+    REGISTRY_KEY_TARGET,
     REGISTRY_KEY_TICKET_PREFIXES,
     REGISTRY_KEY_TITLE_TERMS,
     REGISTRY_PROJECTS_TABLE,
@@ -109,6 +112,9 @@ def _project_from_table(*, slug: str, table: object) -> Project:
         authors=_string_tuple(slug=slug, table=table, key=REGISTRY_KEY_AUTHORS),
         linear_project=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_LINEAR_PROJECT),
         must_read=_lenient_string_tuple(slug=slug, table=table, key=REGISTRY_KEY_MUST_READ),
+        area=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_AREA),
+        priority=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_PRIORITY),
+        target=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_TARGET),
     )
 
 
@@ -172,6 +178,13 @@ def _render_project(*, project: Project) -> str:
         )
     if project.must_read:
         lines.append(f"{REGISTRY_KEY_MUST_READ} = {_render_array(values=project.must_read)}")
+    for key, value in (
+        (REGISTRY_KEY_AREA, project.area),
+        (REGISTRY_KEY_PRIORITY, project.priority),
+        (REGISTRY_KEY_TARGET, project.target),
+    ):
+        if value is not None:
+            lines.append(f"{key} = {_render_string(value=value)}")
     return "\n".join(lines) + "\n\n"
 
 

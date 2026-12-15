@@ -12,11 +12,16 @@ from pathlib import Path
 
 from ..cli import EXIT_OK
 from ..constants import (
+    TASK_AREAS,
     TASK_DEFAULT_CLI_SOURCE,
     TASK_FEEDBACK_GENERAL_LINE,
+    TASK_FIELD_AREA,
+    TASK_FIELD_DUE,
+    TASK_FIELD_PRIORITY,
     TASK_GO_BY_VALUES,
     TASK_KINDS,
     TASK_PRE_GO_STEPS,
+    TASK_PRIORITIES,
     TASK_PUSH_PENDING_MESSAGE,
     TASK_PUSHED_MESSAGE,
     TASK_SECTION_CARD,
@@ -40,6 +45,7 @@ from ..constants import (
     TASK_UNSET,
     TASK_WAIVED_MARK,
 )
+from ..todo.dates import UnparseableDueDateError, parse_due
 from .messages import AUTHOR_YOU, Message, add_message, mark_read, unread
 from .model import (
     InvalidTaskValueError,
@@ -131,7 +137,13 @@ def _guarded(handler: Handler) -> Handler:
 
 def _field_updates(*, args: argparse.Namespace, names: tuple[str, ...]) -> dict[str, str]:
     """The optional flags among `names` that were given on the command line."""
-    return {name: getattr(args, name) for name in names if getattr(args, name, None) is not None}
+    updates = {name: getattr(args, name) for name in names if getattr(args, name, None) is not None}
+    if updates.get(TASK_FIELD_DUE):
+        try:
+            updates[TASK_FIELD_DUE] = parse_due(text=updates[TASK_FIELD_DUE]) or ""
+        except UnparseableDueDateError as unreadable:
+            raise InvalidTaskValueError(str(unreadable)) from unreadable
+    return updates
 
 
 def _print_task_line(*, task: Task) -> None:
@@ -211,7 +223,7 @@ def _handle_start(args: argparse.Namespace) -> int:
             title=title, request=title, source=TASK_SESSION_SOURCE, kind=args.kind or TASK_UNSET
         ).task_id
     )
-    updates = _field_updates(args=args, names=("kind", "size", "goal"))
+    updates = _field_updates(args=args, names=("kind", "size", "goal", *PLANNING_FIELDS))
     updates["owner"] = f"{machine_name()}:{args.session}"
     store.edit(
         task_id=task_id,
@@ -240,7 +252,7 @@ def _apply_card(*, task: Task, card: str, updates: dict[str, str]) -> Task:
 @_guarded
 def _handle_card(args: argparse.Namespace) -> int:
     card = _read_card_text(args=args)
-    updates = _field_updates(args=args, names=("kind", "size", "goal", "ticket"))
+    updates = _field_updates(args=args, names=("kind", "size", "goal", "ticket", *PLANNING_FIELDS))
     task = TaskStore().edit(
         task_id=args.id,
         message="card",
@@ -273,7 +285,9 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
         task = task.with_section(name=TASK_SECTION_RESULT, text=args.result)
     if args.missing is not None:
         task = task.with_section(name=TASK_SECTION_MISSING, text=args.missing)
-    updates = _field_updates(args=args, names=("step", "pr", "branch", "worktree", "ticket"))
+    updates = _field_updates(
+        args=args, names=("step", "pr", "branch", "worktree", "ticket", *PLANNING_FIELDS)
+    )
     task = task.with_fields(fields=updates)
     return task.with_log_entry(event=f"step {task.step}")
 
@@ -543,8 +557,16 @@ def _handle_waive(args: argparse.Namespace) -> int:
 # ---- parser --------------------------------------------------------------------------------
 
 
+PLANNING_FIELDS = (TASK_FIELD_PRIORITY, TASK_FIELD_DUE, TASK_FIELD_AREA)
+
+
 def _add_field_flags(parser: argparse.ArgumentParser, *, names: tuple[str, ...]) -> None:
-    choices = {"kind": TASK_KINDS, "size": TASK_SIZES}
+    choices = {
+        "kind": TASK_KINDS,
+        "size": TASK_SIZES,
+        TASK_FIELD_PRIORITY: TASK_PRIORITIES,
+        TASK_FIELD_AREA: TASK_AREAS,
+    }
     for name in names:
         parser.add_argument(f"--{name}", default=None, choices=choices.get(name))
 
@@ -572,7 +594,7 @@ def _register_capture(verbs: argparse._SubParsersAction) -> None:
     starter.add_argument("title", nargs="*", help="Title of a new task, when --id is not given.")
     starter.add_argument("--session", required=True)
     starter.add_argument("--id", default=None)
-    _add_field_flags(starter, names=("kind", "size", "goal"))
+    _add_field_flags(starter, names=("kind", "size", "goal", *PLANNING_FIELDS))
     starter.set_defaults(handler=_handle_start)
 
     carder = verbs.add_parser("card", help="Put the card on file; a big task becomes card_ready.")
@@ -580,7 +602,7 @@ def _register_capture(verbs: argparse._SubParsersAction) -> None:
     source = carder.add_mutually_exclusive_group(required=True)
     source.add_argument("--file", default=None)
     source.add_argument("--stdin", action="store_true")
-    _add_field_flags(carder, names=("kind", "size", "goal", "ticket"))
+    _add_field_flags(carder, names=("kind", "size", "goal", "ticket", *PLANNING_FIELDS))
     carder.set_defaults(handler=_handle_card)
 
 
@@ -597,6 +619,7 @@ def _register_progress(verbs: argparse._SubParsersAction) -> None:
     stepper.add_argument("--missing", default=None)
     for name in ("pr", "branch", "worktree", "ticket"):
         stepper.add_argument(f"--{name}", default=None)
+    _add_field_flags(stepper, names=PLANNING_FIELDS)
     stepper.set_defaults(handler=_handle_step)
 
     asker = verbs.add_parser("ask", help="Add a question for Chris; the step becomes needs_you.")
