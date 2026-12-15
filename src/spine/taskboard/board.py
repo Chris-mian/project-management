@@ -591,6 +591,17 @@ def summarize_project(*, project: Project, tasks: Sequence[Task], now: datetime)
     )
 
 
+def _filed_under_registered_slug(*, task: Task, projects: Sequence[Project]) -> Task:
+    """The task, with a goal that names a registered project by its name swapped for its slug."""
+    if not task.goal or any(project.slug == task.goal for project in projects):
+        return task
+    wanted = task.goal.casefold()
+    for project in projects:
+        if project.name.casefold() == wanted:
+            return task.with_fields(fields={"goal": project.slug})
+    return task
+
+
 def build_board(
     *,
     tasks: Sequence[Task],
@@ -599,6 +610,7 @@ def build_board(
     projects: Sequence[Project] = (),
 ) -> Board:
     """Sort tasks into the six groups and count the card metrics. Pure."""
+    tasks = [_filed_under_registered_slug(task=task, projects=projects) for task in tasks]
     areas = {project.slug: project.area or "" for project in projects}
     rows: dict[str, list[BoardRow]] = {key: [] for key, _ in GROUP_LABELS}
     for task in tasks:

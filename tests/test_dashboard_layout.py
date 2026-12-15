@@ -144,6 +144,17 @@ def test_a_project_summary_counts_its_tasks(tmp_path: Path) -> None:
     assert summary["linear_project"] == "Relay Ops"
 
 
+def test_a_goal_that_names_a_project_by_its_name_is_filed_under_its_slug(tmp_path: Path) -> None:
+    project = Project(slug="project-relay", name="Relay", docs_dir=tmp_path, area="platform")
+    by_name = _task(goal="relay")
+    unknown = new_task(task_id="T2", title="b", request="b", source="t", step="saved", goal="other")
+    board = build_board(tasks=[by_name, unknown], now=NOW, projects=[project]).as_dict()
+    rows = {row["id"]: row for group in board["groups"] for row in group["tasks"]}
+    assert (rows["T1"]["goal"], rows["T1"]["area"]) == ("project-relay", "platform")
+    assert rows["T2"]["goal"] == "other"
+    assert board["projects"][0]["open"] == 1
+
+
 # ---- one waiting-on-you rule ----------------------------------------------------------------
 
 
