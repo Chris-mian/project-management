@@ -59,6 +59,7 @@ from .constants import (
     STATE_PREPARING,
     STATE_WORKING,
     SWEEP_SOURCE,
+    TICK_AGAIN_FILE_NAME,
     TICK_LOCK_DIR_NAME,
 )
 from .launch import Launcher, LaunchError, LaunchSpec, Sandbox
@@ -78,6 +79,8 @@ LOCK_PID_FILE_NAME = "pid"
 TRANSCRIPT_SUFFIX = ".jsonl"
 RUN_GONE_DETAIL = "the run is no longer on this machine (it may have restarted)."
 OVERDUE_DETAIL = "it ran past its {minutes}-minute limit and was stopped."
+# Rounds one pass may go through when other passes keep asking it to go again.
+MAX_ROUNDS_PER_PASS = 5
 STEPS_BEFORE_GO = (TASK_STEP_SAVED, TASK_STEP_CARD_READY)
 STEPS_AFTER_GO = (TASK_STEP_WORKING, TASK_STEP_NEEDS_YOU, TASK_STEP_IN_REVIEW)
 PR_BODY_FILE_NAME = "pull-request-body.md"
@@ -258,15 +261,35 @@ class Runner:
         return self._read_roots
 
     def tick(self) -> TickReport:
+        """Settle finished runs and start waiting ones.
+
+        A pass that finds another one going leaves a note asking it to go round once more, so a
+        message or a finished run is never left for the next minute's pass. While nothing is
+        waiting the guard check is brought up to date, so a new command line version is tested
+        before a message arrives rather than after.
+        """
         report = TickReport()
+        again = self.runs.directory / TICK_AGAIN_FILE_NAME
+        self.runs.directory.mkdir(parents=True, exist_ok=True)
+        again.touch()
         with tick_lock(directory=self.runs.directory) as is_held:
             if not is_held:
                 report.note(text="another pass is running")
                 return report
-            self._settle_finished(report=report)
-            self._recover_lost(report=report)
-            self._start_waiting(report=report)
+            for _round in range(MAX_ROUNDS_PER_PASS):
+                again.unlink(missing_ok=True)
+                self._settle_finished(report=report)
+                self._recover_lost(report=report)
+                self._start_waiting(report=report)
+                self._warm_guard()
+                if not again.exists():
+                    break
         return report
+
+    def _warm_guard(self) -> None:
+        """Run the guard check now, once per pass, so a run never waits on it later."""
+        if self.guard_check is not None and self._guard_problem is None:
+            self._guard_problem = self.guard_check()
 
     # --- settle ------------------------------------------------------------------------
 

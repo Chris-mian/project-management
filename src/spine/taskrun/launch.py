@@ -38,6 +38,24 @@ from .state import Run, RunStore
 RUNNER_TASK_ENV_VAR = "SPINE_RUNNER_TASK"
 # With a rejected key set, the command line would try it before the login.
 DROPPED_ENV_VARS = ("ANTHROPIC_API_KEY", "SPINE_TASK_ID")
+# The run is started by a small shell that, once the run ends, starts a runner pass that
+# waits for the shell to exit and then files the result: no wait for the next minute.
+# The pass drops the variables that mark a process as part of a run.
+SETTLE_SHELL = "/bin/sh"
+RUN_MARKER_ENV_VARS = (
+    POLICY_ENV_VAR,
+    GUARD_LOG_ENV_VAR,
+    RUNNER_TASK_ENV_VAR,
+    KICK_DISABLED_ENV_VAR,
+)
+SETTLE_SCRIPT = (
+    'spine="$1"; shift; "$@"; status=$?; '
+    + "env "
+    + " ".join(f"-u {name}" for name in RUN_MARKER_ENV_VARS)
+    + ' "$spine" taskrun tick --after-pid "$$" </dev/null >/dev/null 2>&1 & '
+    + 'exit "$status"'
+)
+SETTLE_SCRIPT_NAME = "spine-run"
 SPINE_BINARY_NAME = "spine"
 PROMPT_FILE_NAME = "prompt.txt"
 POLICY_FILE_NAME = "policy.json"
@@ -280,6 +298,11 @@ def build_command(
     ]
 
 
+def settle_when_done(*, command: list[str], spine: str) -> list[str]:
+    """`command` run by a shell that starts a runner pass once the command has ended."""
+    return [SETTLE_SHELL, "-c", SETTLE_SCRIPT, SETTLE_SCRIPT_NAME, spine, *command]
+
+
 def child_environment(
     *, task_id: str, policy_path: Path, guard_log: Path, search_path: str
 ) -> dict[str, str]:
@@ -311,8 +334,9 @@ class ProcessLauncher:
         error_path = folder / ERROR_FILE_NAME
         prompt_path.write_text(spec.prompt, encoding="utf-8")
         policy_path.write_text(spec.policy.as_json() + "\n", encoding="utf-8")
-        command = build_command(
-            spec=spec, claude_binary=binary, spine=spine_binary(search_path=search_path)
+        spine = spine_binary(search_path=search_path)
+        command = settle_when_done(
+            command=build_command(spec=spec, claude_binary=binary, spine=spine), spine=spine
         )
         environment = child_environment(
             task_id=spec.task_id,

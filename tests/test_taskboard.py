@@ -597,6 +597,7 @@ def test_the_page_has_the_thread_the_reply_box_and_prepare_card() -> None:
         ({"runner_state": "queued"}, "saved", "waiting for a free background slot"),
         ({"runner_state": "working"}, "working", "working in the background"),
         ({"run": "background"}, "go", "go given, starting in the background"),
+        ({"run": "background"}, "needs_you", "needs you"),
         ({}, "go", "go given, waiting for a session to pick it up"),
         ({}, "in_review", "result ready: Done to accept, or reply to send it back"),
         ({"runner_state": "working"}, "done", "done"),
@@ -609,6 +610,18 @@ def test_status_says_what_the_background_runner_is_doing(
         task_id="T1", title="Widgets", request="Widgets", source="t", step=step
     ).with_fields(fields=fields)
     assert status_clause(task=task) == expected
+
+
+def test_a_reply_to_a_background_task_shows_it_was_received() -> None:
+    from spine.task.messages import AUTHOR_YOU, add_message
+
+    task = new_task(
+        task_id="T1", title="Widgets", request="Widgets", source="t", step="needs_you"
+    ).with_fields(fields={"run": "background"})
+    task = add_message(task=task, author=AUTHOR_YOU, text="Approved V2")
+    assert status_clause(task=task) == "message received, starting in the background"
+    started = task.with_fields(fields={"runner_state": "working", "messages_read": "1"})
+    assert status_clause(task=started) == "working in the background"
 
 
 def test_a_row_carries_the_files_a_background_run_left(tmp_path: Path) -> None:

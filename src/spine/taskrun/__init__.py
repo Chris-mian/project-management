@@ -3,14 +3,35 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import time
 
 EXIT_OK = 0
 EXIT_PROBLEM = 1
 
 
+AFTER_PID_WAIT_SECONDS = 30.0
+AFTER_PID_POLL_SECONDS = 0.1
+
+
+def _wait_for_exit(*, pid: int) -> None:
+    """Return once `pid` has exited, or after a short limit; the minute pass covers the rest."""
+    deadline = time.monotonic() + AFTER_PID_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass
+        time.sleep(AFTER_PID_POLL_SECONDS)
+
+
 def _handle_tick(args: argparse.Namespace) -> int:
     """One pass. Prints what it did; says why when the runner is off."""
+    if getattr(args, "after_pid", 0):
+        _wait_for_exit(pid=args.after_pid)
     from ..task.store import TaskStore
     from .config import RunnerConfigError, config_path, load_config
     from .launch import ProcessLauncher
@@ -67,6 +88,12 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     )
     verbs = parser.add_subparsers(dest="taskrun_verb", required=True)
     tick = verbs.add_parser("tick", help="File finished runs, then start what is waiting.")
+    tick.add_argument(
+        "--after-pid",
+        type=int,
+        default=0,
+        help="Wait for this process to exit first (a run's shell, so its result is filed).",
+    )
     tick.set_defaults(handler=_handle_tick)
     status = verbs.add_parser("status", help="List the runs going on this machine.")
     status.set_defaults(handler=_handle_status)

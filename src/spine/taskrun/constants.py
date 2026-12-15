@@ -9,6 +9,8 @@ HELD_TIP_KEY = "tip"
 STATE_DIR_NAME = "taskrun"
 RESULTS_DIR_NAME = "results"
 TICK_LOCK_DIR_NAME = ".tick.lock"
+# Left by a pass that found the lock taken, so the pass holding it goes round once more.
+TICK_AGAIN_FILE_NAME = ".tick.again"
 
 # Front matter the runner keeps on a task.
 FIELD_RUN = "run"
