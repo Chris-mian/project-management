@@ -148,8 +148,35 @@ Your final reply is the JSON object and nothing else.
 """
 
 
+FULL_TRUST_RULES = (
+    "Your shell is not sandboxed and no command list applies: use any tool and command the "
+    + "work needs. A guard still stops a few things outright: merging a pull request or "
+    + "pushing to the base branch of a repository that is not the owner's own, deploying or "
+    + "publishing, posting to other people (chat, email, comments or reviews on someone "
+    + "else's pull request), changing a feature gate, experiment or dynamic config, writing to "
+    + "production data, and a production database query without a statement timeout of at "
+    + "most five minutes. Writing to the issue tracker is allowed. When the guard stops "
+    + "something it records a question for the owner; do not try another way around it."
+)
+LOCKED_PUSH = (
+    "Do not push and do not open a pull request: your shell has no "
+    + "login for that. Once you finish, the runner pushes the branch and opens the "
+    + "draft pull request"
+)
+FULL_TRUST_PUSH = (
+    "You may push this branch yourself and open a draft pull request. Either way, once you "
+    + "finish, the runner pushes the branch and opens the draft pull request, if there is none,"
+)
+
+
 def _place_and_finish(
-    *, cwd: Path, results_dir: Path, branch: str, base: str, reading_root: Path
+    *,
+    cwd: Path,
+    results_dir: Path,
+    branch: str,
+    base: str,
+    reading_root: Path,
+    is_full_trust: bool = False,
 ) -> tuple[str, str]:
     """Where the run is and how it ends: a code task ends in commits the runner then pushes
     as a draft pull request, any other kind in files under the results folder."""
@@ -158,12 +185,11 @@ def _place_and_finish(
             f"You are in {cwd}, a fresh git worktree on branch `{branch}`, cut from `{base}`. "
             "Stay on this branch."
         )
+        push = FULL_TRUST_PUSH if is_full_trust else LOCKED_PUSH
         finish = (
             "Finish a code change this way: tests and lint pass for what you changed, as "
             "far as this shell can run them, then commit everything on "
-            "this branch. Do not push and do not open a pull request: your shell has no "
-            "login for that. Once you finish, the runner pushes the branch and opens the "
-            "draft pull request from `pr_title` and `pr_body` in your final reply; "
+            f"this branch. {push} from `pr_title` and `pr_body` in your final reply; "
             "`pr_body` has Summary, Risk and Test plan."
         )
         return place, finish
@@ -190,22 +216,26 @@ def work_prompt(
     test_commands: Sequence[str],
     reading_root: Path,
     domains: Sequence[str] = (),
+    is_full_trust: bool = False,
 ) -> str:
     """Tell a run to do `task` as its approved card says."""
     writable = ", ".join(str(root) for root in roots)
     place, finish = _place_and_finish(
-        cwd=cwd, results_dir=results_dir, branch=branch, base=base, reading_root=reading_root
+        cwd=cwd,
+        results_dir=results_dir,
+        branch=branch,
+        base=base,
+        reading_root=reading_root,
+        is_full_trust=is_full_trust,
     )
     tests = ", ".join(f"`{command}`" for command in test_commands) or "none listed"
     network = f"only {', '.join(domains)}" if domains else "nothing"
     task_id = task.task_id
-    return f"""You are doing task {task_id} for Chris in the background. He approved the card below. {NOBODY_HOME}
-
-<task>
-{render_task(task=task)}
-</task>
-
-{place} You may create or change files only inside: {writable}.
+    if is_full_trust:
+        rules = f"{place} Keep your changes inside: {writable}.\n\n{FULL_TRUST_RULES}"
+        limits = ""
+    else:
+        rules = f"""{place} You may create or change files only inside: {writable}.
 
 Your shell is sandboxed: it can write only inside those folders, cannot read where logins are
 kept, and reaches {network} on the network. Inside that, the guard allows commands that read;
@@ -214,7 +244,15 @@ kept, and reaches {network} on the network. Inside that, the guard allows comman
 commit message as `git commit -m "title" -m "body"`.
 
 Never merge, deploy, post or comment anywhere, change a feature gate, touch production data,
-or write to a ticket tracker.
+or write to a ticket tracker."""
+        limits = f"\n{SHELL_LIMITS}\n"
+    return f"""You are doing task {task_id} for Chris in the background. He approved the card below. {NOBODY_HOME}
+
+<task>
+{render_task(task=task)}
+</task>
+
+{rules}
 
 The approved card is the plan. Skip any "wait for human approval" step your standing
 instructions describe, and do not start a multi-agent workflow.
@@ -225,9 +263,7 @@ you work.
 
 When only Chris can unblock something, carry on with everything that does not depend on the
 answer, and put the question in `questions` in your final reply. {REAL_QUESTIONS}
-
-{SHELL_LIMITS}
-
+{limits}
 {finish}
 
 Final reply, the JSON object and nothing else: `outcome` is `done` when the work on the card

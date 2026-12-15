@@ -27,8 +27,9 @@ MODEL_CLI_OFF = "off"
 ANTHROPIC_API_KEY_ENV_VAR = "ANTHROPIC_API_KEY"
 CLI_CALL_TIMEOUT_SECONDS = 240
 CLI_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
-# Exception class names the Anthropic SDK raises for a key that is wrong or not allowed.
-AUTH_FAILURE_NAMES = ("AuthenticationError", "PermissionDeniedError")
+# Exception class names the Anthropic SDK raises for a key that is wrong or not allowed, or for
+# a credentials profile whose credentials file is missing.
+AUTH_FAILURE_NAMES = ("AuthenticationError", "PermissionDeniedError", "CredentialsError")
 STRUCTURED_OUTPUT_FIELD = "structured_output"
 RESULT_FIELD = "result"
 IS_ERROR_FIELD = "is_error"

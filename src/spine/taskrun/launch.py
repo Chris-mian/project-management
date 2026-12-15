@@ -3,6 +3,9 @@
 The guard checks every tool call before it runs. The sandbox, which the operating system
 enforces, limits what the run's shell can write, read and reach whatever the guard thought of
 the command. Neither trusts the other.
+
+Under full trust there is one wall: no sandbox, no allow list, a permission mode that never
+asks, and the guard hook, which refuses only the hard stops.
 """
 
 from __future__ import annotations
@@ -69,6 +72,10 @@ PATH_ENV_VAR = "PATH"
 SHELL_PATH_TIMEOUT_SECONDS = 20
 SHELL_PATH_MARKER = "SPINE_PATH="
 HOOK_MATCH_ALL = "*"
+# Never asks and allows every tool; PreToolUse hooks still run, and a hook that exits 2 still
+# blocks the call. The selftest proves both before any fully trusted run starts.
+FULL_TRUST_PERMISSION_MODE = "bypassPermissions"
+LOCKED_PERMISSION_MODE = "dontAsk"
 # The shell a run's commands go through. The guard reads commands as this shell would.
 RUN_SHELL_ENV_VAR = "CLAUDE_CODE_SHELL"
 RUN_SHELL = "/bin/bash"
@@ -254,10 +261,21 @@ def guard_hooks(*, spine: str) -> dict[str, object]:
     return {"PreToolUse": [{"matcher": HOOK_MATCH_ALL, "hooks": [hook]}]}
 
 
-def run_settings(*, spine: str, sandbox: Sandbox, cwd: Path, with_guard: bool = True) -> str:
+def run_settings(
+    *,
+    spine: str,
+    sandbox: Sandbox,
+    cwd: Path,
+    with_guard: bool = True,
+    is_full_trust: bool = False,
+) -> str:
     """Settings for one run. `with_guard` is off only for the test that the sandbox holds
-    when the guard is not there."""
-    settings: dict[str, object] = {"sandbox": sandbox_settings(sandbox=sandbox, cwd=cwd)}
+    when the guard is not there. Under full trust the sandbox is switched off outright, so a
+    sandbox in the user's own settings does not apply either."""
+    sandbox_part = (
+        {"enabled": False} if is_full_trust else sandbox_settings(sandbox=sandbox, cwd=cwd)
+    )
+    settings: dict[str, object] = {"sandbox": sandbox_part}
     if with_guard:
         settings["hooks"] = guard_hooks(spine=spine)
     return json.dumps(settings)
@@ -267,15 +285,26 @@ def build_command(
     *, spec: LaunchSpec, claude_binary: str, spine: str, with_guard: bool = True
 ) -> list[str]:
     """The `claude -p` command line. The prompt goes in on standard input."""
+    is_full_trust = spec.policy.is_full_trust
     allowed = [*READ_TOOLS, *spec.policy.mcp_read]
     denied = list(ALWAYS_DENIED)
     if spec.policy.phase == PHASE_CARD:
         denied += EDIT_TOOLS
     else:
         allowed += EDIT_TOOLS
+    # Under full trust every tool is allowed: the guard alone refuses, and only hard stops.
+    tool_rules = [] if is_full_trust else ["--allowedTools", *allowed, "--disallowedTools", *denied]
+    mode = FULL_TRUST_PERMISSION_MODE if is_full_trust else LOCKED_PERMISSION_MODE
     session = ["--resume", spec.session_id] if spec.is_resume else ["--session-id", spec.session_id]
     budget = spec.limits.max_budget_usd
     spend_limit = ["--max-budget-usd", f"{budget:g}"] if budget > 0 else []
+    settings = run_settings(
+        spine=spine,
+        sandbox=spec.sandbox,
+        cwd=spec.cwd,
+        with_guard=with_guard,
+        is_full_trust=is_full_trust,
+    )
     return [
         claude_binary,
         "-p",
@@ -286,15 +315,12 @@ def build_command(
         "--model",
         spec.limits.model,
         "--permission-mode",
-        "dontAsk",
+        mode,
         *spend_limit,
         "--settings",
-        run_settings(spine=spine, sandbox=spec.sandbox, cwd=spec.cwd, with_guard=with_guard),
+        settings,
         *session,
-        "--allowedTools",
-        *allowed,
-        "--disallowedTools",
-        *denied,
+        *tool_rules,
     ]
 
 
@@ -334,6 +360,9 @@ class ProcessLauncher:
         error_path = folder / ERROR_FILE_NAME
         prompt_path.write_text(spec.prompt, encoding="utf-8")
         policy_path.write_text(spec.policy.as_json() + "\n", encoding="utf-8")
+        if spec.policy.is_full_trust:
+            # Hard stops logged by an earlier run of this task were filed, or are void.
+            (folder / GUARD_LOG_FILE_NAME).unlink(missing_ok=True)
         spine = spine_binary(search_path=search_path)
         command = settle_when_done(
             command=build_command(spec=spec, claude_binary=binary, spine=spine), spine=spine
