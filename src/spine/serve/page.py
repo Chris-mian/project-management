@@ -1238,6 +1238,7 @@ loadSessions();
 loadProposals();
 loadDecisions();
 loadCollisions();
+fetch('/api/reviews').then(r=>r.json()).then(j=>setCount('n-prreviews',j.ready_count||0,true)).catch(()=>{});
 """
 
 
@@ -1293,6 +1294,7 @@ def _rail() -> str:
             _nav(label="Todos", show="todos", counter="n-todos"),
             _nav(label="Done this week", show="tasks", filter_key="done", counter="n-done"),
             _nav(label="Decisions", show="review", counter="n-review"),
+            '<a class="nav" href="/reviews">PR reviews<span class="n" id="n-prreviews"></span></a>',
             _nav(label="Sessions", show="sessions", counter="n-sessions"),
             _nav(label="Selection preview", show="preview"),
             "</nav>",

@@ -1,0 +1,355 @@
+"""The pull request review queue: polling, the agent run, the store, and posting."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+from spine.reviews.agent import AgentError, anchor_comments, parse_agent_output
+from spine.reviews.checkout import commentable_lines
+from spine.reviews.config import ReviewConfigError, parse_config
+from spine.reviews.constants import (
+    DECISION_APPROVED,
+    DECISION_DISMISSED,
+    EVENT_COMMENT,
+    OUT_OF_DIFF_HEADING,
+    OUTDATED_NEW_COMMIT,
+    OUTDATED_REQUEST_CLEARED,
+    STATE_DISMISSED,
+    STATE_ERROR,
+    STATE_POSTED,
+    STATE_QUEUED,
+    STATE_READY,
+)
+from spine.reviews.model import PullRequest
+from spine.reviews.post import PostRefused, post, review_payload
+from spine.reviews.shell import CommandError
+from spine.reviews.store import ReviewStore
+from spine.reviews.tick import read_last_pass, run_pass, sync_requests
+
+REPO = "acme/widgets"
+HEAD = "a" * 40
+NEWER_HEAD = "b" * 40
+BASE = "c" * 40
+MERGE_BASE = "d" * 40
+DIFF = (
+    "diff --git a/src/app.py b/src/app.py\n"
+    + "--- a/src/app.py\n"
+    + "+++ b/src/app.py\n"
+    + "@@ -10,3 +10,4 @@ def handler():\n"
+    + " a\n+b\n c\n d\n"
+    + "@@ -40 +41 @@\n"
+    + "-x\n+y\n"
+)
+FINDINGS = {
+    "description_summary": "adds a cache",
+    "risks": [
+        {"id": "R1", "severity": "high", "intent_label": "unstated", "title": "stale read"},
+        {"id": "R2", "severity": "low", "intent_label": "matches-intent", "title": "by design"},
+        {"id": "R3", "severity": "med", "intent_label": "contradicts-intent", "title": "far"},
+    ],
+    "comments": [
+        {"id": "C1", "risk_id": "R1", "path": "src/app.py", "line": 11, "body": "is this stale?"},
+        {"id": "C2", "risk_id": "R2", "path": "src/app.py", "line": 12, "body": "settled"},
+        {"id": "C3", "risk_id": "R3", "path": "src/other.py", "line": 5, "body": "outside"},
+    ],
+    "summary_comment": {"body": "one real risk."},
+}
+RUN_COST = 1.25
+
+
+def _agent_output(*, findings: dict[str, object] = FINDINGS, subtype: str = "success") -> str:
+    answer = "Findings below.\n```json\n" + json.dumps(findings) + "\n```"
+    return json.dumps(
+        {"type": "result", "subtype": subtype, "is_error": False, "result": answer}
+        | {"total_cost_usd": RUN_COST}
+    )
+
+
+def _config(*, tmp_path: Path, **overrides: object):
+    raw = {"login": "reviewer", "repos": {REPO: str(tmp_path / "repo")}, "enabled_on": []}
+    return parse_config(text=json.dumps(raw | overrides))
+
+
+def _pull(*, head_sha: str = HEAD, number: int = 7) -> PullRequest:
+    return PullRequest(
+        repo=REPO, number=number, head_sha=head_sha, title="Add cache", author="dev", url="u"
+    )
+
+
+class FakeGitHub:
+    """Answers the git, gh and agent commands a pass runs; records what was asked."""
+
+    def __init__(self, *, pulls: list[PullRequest], agent_output: str = "") -> None:
+        self.pulls = pulls
+        self.agent_output = agent_output or _agent_output()
+        self.is_agent_failing = False
+        self.posted: list[dict[str, object]] = []
+        self.calls: list[list[str]] = []
+
+    def __call__(
+        self,
+        arguments: Sequence[str],
+        *,
+        timeout_seconds: int,
+        cwd: Path | None = None,
+        stdin_text: str | None = None,
+    ) -> str:
+        words = list(arguments)
+        self.calls.append(words)
+        if words[0] == "gh":
+            return self._gh(words=words, stdin_text=stdin_text)
+        if words[0] == "git":
+            return self._git(words=words)
+        if self.is_agent_failing:
+            raise CommandError("agent exited 1: budget")
+        return self.agent_output
+
+    def _gh(self, *, words: list[str], stdin_text: str | None) -> str:
+        if "search/issues" in words:
+            items = [
+                {
+                    "number": pull.number,
+                    "title": pull.title,
+                    "html_url": pull.url,
+                    "user": {"login": pull.author},
+                    "repository_url": f"https://api.github.com/repos/{pull.repo}",
+                }
+                for pull in self.pulls
+            ]
+            return json.dumps({"items": items})
+        if words[2] == "-X" and words[3] == "POST":
+            self.posted.append(json.loads(stdin_text or "{}"))
+            return json.dumps({"html_url": "https://github.com/review/1"})
+        number = int(words[2].rsplit("/", 1)[1])
+        pull = next(pull for pull in self.pulls if pull.number == number)
+        return json.dumps(
+            {"head": {"sha": pull.head_sha}, "base": {"sha": BASE}, "body": "why", "title": "t"}
+        )
+
+    def _git(self, *, words: list[str]) -> str:
+        if "merge-base" in words:
+            return MERGE_BASE + "\n"
+        if "diff" in words:
+            return DIFF
+        if "worktree" in words and "add" in words:
+            Path(words[-2]).mkdir(parents=True, exist_ok=True)
+        return ""
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> ReviewStore:
+    return ReviewStore(db_path=tmp_path / "reviews.sqlite3")
+
+
+def test_commentable_lines_cover_each_hunk_on_the_new_side() -> None:
+    assert commentable_lines(diff=DIFF) == {"src/app.py": {10, 11, 12, 13, 41}}
+
+
+def test_agent_output_drops_comments_on_settled_risks() -> None:
+    result = parse_agent_output(output=_agent_output())
+    assert [comment.risk_id for comment in result.comments] == ["R1", "R3"]
+    assert result.summary_body == "one real risk."
+    assert result.cost_usd == RUN_COST
+
+
+def test_agent_output_without_a_json_block_is_an_error_that_keeps_the_cost() -> None:
+    output = json.dumps(
+        {"subtype": "success", "is_error": False, "result": "no block", "total_cost_usd": 2.0}
+    )
+    with pytest.raises(AgentError) as raised:
+        parse_agent_output(output=output)
+    assert raised.value.cost_usd == 2.0
+
+
+def test_agent_stopping_early_is_an_error() -> None:
+    with pytest.raises(AgentError, match="error_max_budget_usd"):
+        parse_agent_output(output=_agent_output(subtype="error_max_budget_usd"))
+
+
+def test_comments_off_the_diff_are_not_anchored() -> None:
+    result = anchor_comments(
+        result=parse_agent_output(output=_agent_output()), commentable=commentable_lines(diff=DIFF)
+    )
+    assert [comment.is_in_diff for comment in result.comments] == [True, False]
+
+
+def test_config_needs_a_login() -> None:
+    with pytest.raises(ReviewConfigError):
+        parse_config(text=json.dumps({"repos": {}}))
+
+
+def test_a_commit_is_queued_once(store: ReviewStore) -> None:
+    sync_requests(store=store, pulls=[_pull()])
+    sync_requests(store=store, pulls=[_pull()])
+    assert [review.state for review in store.recent(limit=10)] == [STATE_QUEUED]
+
+
+def test_a_new_commit_queues_a_run_and_drops_the_queued_old_one(store: ReviewStore) -> None:
+    sync_requests(store=store, pulls=[_pull()])
+    sync_requests(store=store, pulls=[_pull(head_sha=NEWER_HEAD)])
+    by_sha = {review.head_sha: review for review in store.recent(limit=10)}
+    assert by_sha[NEWER_HEAD].state == STATE_QUEUED
+    assert by_sha[HEAD].state == STATE_DISMISSED
+    assert by_sha[HEAD].outdated_reason == OUTDATED_NEW_COMMIT
+
+
+def test_a_cleared_then_renewed_request_runs_again_on_the_same_commit(store: ReviewStore) -> None:
+    sync_requests(store=store, pulls=[_pull()])
+    first = store.claim_next()
+    assert first is not None
+    store.finish_error(review_id=first.review_id, error="boom")
+    sync_requests(store=store, pulls=[])
+    assert store.get(review_id=first.review_id).outdated_reason == OUTDATED_REQUEST_CLEARED
+    sync_requests(store=store, pulls=[_pull()])
+    attempts = sorted(review.attempt for review in store.recent(limit=10))
+    assert attempts == [1, 2]
+
+
+def test_a_pass_stores_drafts_and_removes_its_checkout(store: ReviewStore, tmp_path: Path) -> None:
+    github = FakeGitHub(pulls=[_pull()])
+    lines = run_pass(config=_config(tmp_path=tmp_path), store=store, run=github, home=tmp_path)
+    review = store.recent(limit=1)[0]
+    assert review.state == STATE_READY, lines
+    assert review.base_sha == MERGE_BASE
+    assert [(comment.path, comment.is_in_diff) for comment in review.comments] == [
+        ("src/app.py", True),
+        ("src/other.py", False),
+    ]
+    removed = [call for call in github.calls if "worktree" in call and "remove" in call]
+    assert len(removed) == 1
+    assert read_last_pass().is_ok
+
+
+def test_a_failed_run_is_an_error_row_that_counts_against_the_cap(
+    store: ReviewStore, tmp_path: Path
+) -> None:
+    github = FakeGitHub(pulls=[_pull()])
+    github.is_agent_failing = True
+    config = _config(tmp_path=tmp_path, run_budget_usd=4.0)
+    run_pass(config=config, store=store, run=github, home=tmp_path)
+    run_pass(config=config, store=store, run=github, home=tmp_path)
+    reviews = store.recent(limit=10)
+    assert [review.state for review in reviews] == [STATE_ERROR]
+    assert reviews[0].cost_usd == 4.0
+    assert "budget" in reviews[0].error
+
+
+def test_the_daily_cap_leaves_runs_queued(store: ReviewStore, tmp_path: Path) -> None:
+    github = FakeGitHub(pulls=[_pull(number=1), _pull(number=2)])
+    config = _config(tmp_path=tmp_path, run_budget_usd=2.0, daily_cap_usd=3.0)
+    lines = run_pass(config=config, store=store, run=github, home=tmp_path)
+    states = sorted(review.state for review in store.recent(limit=10))
+    assert states == [STATE_QUEUED, STATE_READY]
+    assert any("daily cap" in line for line in lines)
+
+
+def test_a_failed_search_is_recorded_and_raised(store: ReviewStore, tmp_path: Path) -> None:
+    def refuse(arguments: Sequence[str], **_keywords: object) -> str:
+        raise CommandError("gh: not logged in")
+
+    with pytest.raises(CommandError):
+        run_pass(config=_config(tmp_path=tmp_path), store=store, run=refuse, home=tmp_path)
+    assert not read_last_pass().is_ok
+
+
+def _ready_review(*, store: ReviewStore, tmp_path: Path) -> int:
+    run_pass(
+        config=_config(tmp_path=tmp_path),
+        store=store,
+        run=FakeGitHub(pulls=[_pull()]),
+        home=tmp_path,
+    )
+    return store.recent(limit=1)[0].review_id
+
+
+def test_the_payload_posts_approved_comments_and_folds_the_ones_off_the_diff(
+    store: ReviewStore, tmp_path: Path
+) -> None:
+    review_id = _ready_review(store=store, tmp_path=tmp_path)
+    for comment in store.get(review_id=review_id).comments:
+        store.set_comment(comment_id=comment.comment_id, decision=DECISION_APPROVED, body=None)
+    payload = review_payload(review=store.get(review_id=review_id), event=EVENT_COMMENT)
+    assert payload["commit_id"] == HEAD
+    assert payload["event"] == EVENT_COMMENT
+    assert payload["comments"] == [
+        {"path": "src/app.py", "line": 11, "side": "RIGHT", "body": "is this stale?"}
+    ]
+    assert OUT_OF_DIFF_HEADING in payload["body"]
+    assert "`src/other.py:5`: outside" in payload["body"]
+
+
+def test_dismissed_comments_are_left_out_and_an_empty_review_is_refused(
+    store: ReviewStore, tmp_path: Path
+) -> None:
+    review_id = _ready_review(store=store, tmp_path=tmp_path)
+    store.set_summary(review_id=review_id, body="")
+    for comment in store.get(review_id=review_id).comments:
+        store.set_comment(comment_id=comment.comment_id, decision=DECISION_DISMISSED, body=None)
+    with pytest.raises(PostRefused):
+        review_payload(review=store.get(review_id=review_id), event=EVENT_COMMENT)
+
+
+def test_a_review_posts_once(store: ReviewStore, tmp_path: Path) -> None:
+    review_id = _ready_review(store=store, tmp_path=tmp_path)
+    github = FakeGitHub(pulls=[_pull()])
+    config = _config(tmp_path=tmp_path)
+    posted = post(review_id=review_id, event=EVENT_COMMENT, store=store, config=config, run=github)
+    assert posted.url == "https://github.com/review/1"
+    with pytest.raises(PostRefused):
+        post(review_id=review_id, event=EVENT_COMMENT, store=store, config=config, run=github)
+    assert len(github.posted) == 1
+    assert store.get(review_id=review_id).state == STATE_POSTED
+
+
+def test_a_failed_post_goes_back_to_ready_with_the_error(
+    store: ReviewStore, tmp_path: Path
+) -> None:
+    review_id = _ready_review(store=store, tmp_path=tmp_path)
+
+    def refuse(arguments: Sequence[str], **_keywords: object) -> str:
+        raise CommandError("HTTP 422: line not in diff")
+
+    with pytest.raises(CommandError):
+        post(
+            review_id=review_id,
+            event=EVENT_COMMENT,
+            store=store,
+            config=_config(tmp_path=tmp_path),
+            run=refuse,
+        )
+    review = store.get(review_id=review_id)
+    assert review.state == STATE_READY
+    assert "422" in review.error
+
+
+def test_edits_stop_once_a_review_is_posted(store: ReviewStore, tmp_path: Path) -> None:
+    review_id = _ready_review(store=store, tmp_path=tmp_path)
+    post(
+        review_id=review_id,
+        event=EVENT_COMMENT,
+        store=store,
+        config=_config(tmp_path=tmp_path),
+        run=FakeGitHub(pulls=[_pull()]),
+    )
+    comment = store.get(review_id=review_id).comments[0]
+    assert not store.set_comment(comment_id=comment.comment_id, decision=None, body="late")
+    assert not store.set_summary(review_id=review_id, body="late")
+
+
+def test_an_unknown_event_is_refused_before_anything_changes(
+    store: ReviewStore, tmp_path: Path
+) -> None:
+    review_id = _ready_review(store=store, tmp_path=tmp_path)
+    with pytest.raises(PostRefused):
+        post(
+            review_id=review_id,
+            event="MERGE",
+            store=store,
+            config=_config(tmp_path=tmp_path),
+            run=FakeGitHub(pulls=[_pull()]),
+        )
+    assert store.get(review_id=review_id).state == STATE_READY

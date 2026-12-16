@@ -329,6 +329,55 @@ spine critique check --file doc.md    # mechanical style notes, no model call
 spine critique revise --file doc.md --write
 ```
 
+### Drafting pull request reviews
+
+`spine reviews` drafts a review for every open pull request that asks you by name (team
+requests are skipped), and posts nothing until you press Post. Each pass, every 10 minutes from
+`systemd/spine-reviews.timer`:
+
+1. Lists open pull requests with `user-review-requested:<login>` through `gh`.
+2. Queues a run for each head commit it has not run on, and again when a request is cleared and
+   renewed. Older rows for the same pull request are labeled outdated.
+3. Checks the head commit out in its own worktree, runs the review agent headless on it
+   (`claude -p --agent <agent>`, read-only tools, its own spend limit), and stores the risks,
+   draft comments and summary it returns. A failed run is stored as an error with its message.
+4. Stops for the day once the day's spend (UTC) would pass `daily_cap_usd`.
+
+Open `/reviews` on the dashboard to approve, edit or dismiss each draft comment and edit the
+summary. Post sends one review on the commit the agent read, as the `gh` login on that machine,
+with event Comment unless you pick another. Approved comments on lines outside the diff go in
+the summary as a list.
+
+Settings live in `pr-reviews.json` in the settings folder (`$SPINE_CLAUDE_CONFIG_DIR`):
+
+```json
+{
+  "login": "<github login>",
+  "enabled_on": ["<machine name>"],
+  "repos": {"<owner>/<name>": "~/path/to/checkout"},
+  "agent": "impl-pressure-tester",
+  "run_budget_usd": 3,
+  "daily_cap_usd": 25
+}
+```
+
+- **The agent** is the Claude Code agent file named by `agent`, found where `claude` finds
+  agents (`~/.claude/agents/`). Edit that file to change what the review looks for.
+- **Pause:** `spine reviews pause` (or the Pause button), `spine reviews resume`. Or set
+  `"paused": true`.
+- **Run one now:** `spine reviews queue --repo <owner>/<name> --number <n>`, then
+  `spine reviews tick`. `spine reviews list` shows the rows; `spine reviews post --id <id>`
+  posts from a shell.
+- **Change who posts:** run `gh auth login` (or `gh auth refresh`) as the user the timer runs
+  as. The queue holds no token of its own.
+
+To reach the page from a phone, run `systemd/spine-serve.service` and put it behind
+`tailscale serve` on its own port, for example
+`tailscale serve --bg --https=8443 http://127.0.0.1:8791`. Set `SPINE_DASHBOARD_LOGIN` (or
+`spine serve --require-login`) to your tailnet login: every request without that
+`Tailscale-User-Login` header is refused, and every POST whose Origin names another site is
+refused.
+
 ## Modules
 
 Each is independently replaceable. Depend on `ports.py`, never on a sibling's concrete class.
@@ -352,6 +401,7 @@ Each is independently replaceable. Depend on `ports.py`, never on a sibling's co
 | — | `spine.refresh` | one sweep: observe, index, propose, for every project |
 | — | `spine.plan` | milestones, work items, and open questions read from plan prose |
 | — | `spine.todo` | dated todos, bucketed into the day groups the dashboard renders |
+| — | `spine.reviews` | draft pull request reviews in the background; post one on approval |
 
 Shared contracts: `model.py` (types), `ports.py` (interfaces), `constants.py` (every limit and
 well-known name), `paths.py` (state locations).

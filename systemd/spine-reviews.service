@@ -1,0 +1,12 @@
+# The review queue on Linux: one pass, started every 10 minutes by spine-reviews.timer.
+# Install: copy both files to ~/.config/systemd/user/, then
+#   systemctl --user daemon-reload && systemctl --user enable --now spine-reviews.timer
+# It does nothing unless pr-reviews.json exists and lists this machine.
+[Unit]
+Description=spine pull request review queue (one pass)
+
+[Service]
+Type=oneshot
+Environment=SHELL=/usr/bin/zsh
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/spine reviews tick

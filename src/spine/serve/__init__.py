@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from ..cli import EXIT_OK
@@ -25,11 +26,12 @@ __all__ = [
 
 
 EXIT_PORT_IN_USE = 1
+REQUIRED_LOGIN_ENV_VAR = "SPINE_DASHBOARD_LOGIN"
 
 
 def _handle_serve(args: argparse.Namespace) -> int:
     try:
-        serve_forever(host=args.host, port=args.port)
+        serve_forever(host=args.host, port=args.port, required_login=getattr(args, "require_login", ""))
     except PortInUseError as busy:
         if busy.is_ours:
             print(f"dashboard already running on http://{busy.host}:{busy.port}")
@@ -47,4 +49,10 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser("serve", help="Run the local project dashboard.")
     parser.add_argument("--host", default=DASHBOARD_HOST, help="Interface to bind.")
     parser.add_argument("--port", type=int, default=DASHBOARD_PORT, help="Port to bind.")
+    parser.add_argument(
+        "--require-login",
+        default=os.environ.get(REQUIRED_LOGIN_ENV_VAR, ""),
+        help="Refuse requests whose Tailscale-User-Login header is not this login "
+        + f"(default: ${REQUIRED_LOGIN_ENV_VAR}). Use when `tailscale serve` proxies the page.",
+    )
     parser.set_defaults(handler=_handle_serve)
