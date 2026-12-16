@@ -358,8 +358,10 @@ The same steps work from a shell, which is how a Claude Remote Control session o
 can drive them from a phone: `spine reviews show --id <n>`, `spine reviews comment --id <c>
 --decision approved|dismissed|pending` or `--body "<text>"`, `spine reviews summary --id <n>
 --body "<text>"`, `spine reviews dismiss`, `retry`, `check`. Set `notify_command` in the settings
-to run a command (for example a `tmux send-keys` into that session) after a pass leaves new
-drafts.
+to run a command after a pass finishes new drafts or errors. It gets one line per finished run
+on standard input (`ready <repo>#<n> at <sha>: ...` or `error on <repo>#<n> at <sha>`, plus a
+daily-cap line when the cap was hit). Error lines are cut to the label, so the command never
+sees text the pull request or the agent wrote. A pass with nothing new runs nothing.
 
 Settings live in `pr-reviews.json` in the settings folder (`$SPINE_CLAUDE_CONFIG_DIR`):
 

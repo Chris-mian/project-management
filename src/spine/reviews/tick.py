@@ -16,8 +16,8 @@ from .agent import AgentError, anchor_comments, build_prompt, run_agent
 from .checkout import commentable_lines, diff_text, review_checkout, write_agent_inputs
 from .config import ReviewConfig
 from .constants import (
-    GH_TIMEOUT_SECONDS,
     LOCK_FILE_NAME,
+    NOTIFY_TIMEOUT_SECONDS,
     OUTDATED_NEW_COMMIT,
     OUTDATED_REQUEST_CLEARED,
     SHORT_SHA_CHARS,
@@ -198,12 +198,32 @@ def run_queued(
     return lines
 
 
-def _notify(*, config: ReviewConfig, run: CommandRunner, ready_lines: list[str]) -> list[str]:
-    """Run the configured notify command once when this pass left new drafts waiting."""
-    if not config.notify_command or not ready_lines:
+def notify_lines(*, ran: list[str]) -> list[str]:
+    """What the notify command is told: drafts ready, runs failed, cap reached.
+
+    An error line is cut to its label, because the error text can carry what the agent or the
+    pull request wrote.
+    """
+    lines = []
+    for line in ran:
+        if line.startswith(("ready ", "daily cap")):
+            lines.append(line)
+        elif line.startswith("error on "):
+            lines.append(line.split(":", 1)[0])
+    return lines
+
+
+def _notify(*, config: ReviewConfig, run: CommandRunner, ran: list[str]) -> list[str]:
+    """Run the configured notify command once, with this pass's news on standard input."""
+    lines = notify_lines(ran=ran)
+    if not config.notify_command or not any(not line.startswith("daily cap") for line in lines):
         return []
     try:
-        run(list(config.notify_command), timeout_seconds=GH_TIMEOUT_SECONDS)
+        run(
+            list(config.notify_command),
+            timeout_seconds=NOTIFY_TIMEOUT_SECONDS,
+            stdin_text="\n".join(lines) + "\n",
+        )
     except CommandError as failure:
         return [f"notify failed: {failure}"]
     return ["notified"]
@@ -230,9 +250,7 @@ def run_pass(
         pulls = _list_requests(config=config, run=run)
         lines += sync_requests(store=store, pulls=pulls)
         ran = run_queued(config=config, store=store, run=run, home=home)
-        lines += ran + _notify(
-            config=config, run=run, ready_lines=[line for line in ran if line.startswith("ready")]
-        )
+        lines += ran + _notify(config=config, run=run, ran=ran)
         capped = [line for line in ran if line.startswith("daily cap")]
         _write_last_pass(
             is_ok=True, message="; ".join([f"{len(pulls)} direct review request(s)", *capped])

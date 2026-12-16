@@ -21,6 +21,7 @@ from spine.reviews.constants import (
     OUT_OF_DIFF_HEADING,
     OUTDATED_NEW_COMMIT,
     OUTDATED_REQUEST_CLEARED,
+    SHORT_SHA_CHARS,
     STATE_DISMISSED,
     STATE_ERROR,
     STATE_POST_UNKNOWN,
@@ -112,6 +113,7 @@ class FakeGitHub:
         self.github_reviews: list[dict[str, object]] = []
         self.search_extra: dict[str, object] = {}
         self.calls: list[list[str]] = []
+        self.notified: list[str | None] = []
 
     def __call__(
         self,
@@ -127,6 +129,9 @@ class FakeGitHub:
             return self._gh(words=words, stdin_text=stdin_text)
         if words[0] == "git":
             return self._git(words=words)
+        if words[0] == "notify":
+            self.notified.append(stdin_text)
+            return ""
         if self.agent_crash is not None:
             raise self.agent_crash
         if self.is_agent_failing:
@@ -287,6 +292,31 @@ def test_the_daily_cap_leaves_runs_queued(store: ReviewStore, tmp_path: Path) ->
     states = sorted(review.state for review in store.recent(limit=10))
     assert states == [STATE_QUEUED, STATE_READY]
     assert any("daily cap" in line for line in lines)
+
+
+def test_notify_gets_ready_and_failed_reviews_without_error_text(
+    store: ReviewStore, tmp_path: Path
+) -> None:
+    github = FakeGitHub(pulls=[_pull(number=1)])
+    config = _config(tmp_path=tmp_path, notify_command=["notify"])
+    run_pass(config=config, store=store, run=github, home=tmp_path)
+    github.pulls = [_pull(number=2)]
+    github.is_agent_failing = True
+    run_pass(config=config, store=store, run=github, home=tmp_path)
+    assert len(github.notified) == 2
+    assert github.notified[0].startswith(f"ready {REPO}#1 at ")
+    assert github.notified[1] == f"error on {REPO}#2 at {HEAD[:SHORT_SHA_CHARS]}\n"
+
+
+def test_notify_stays_quiet_when_nothing_new_finished(store: ReviewStore, tmp_path: Path) -> None:
+    github = FakeGitHub(pulls=[])
+    run_pass(
+        config=_config(tmp_path=tmp_path, notify_command=["notify"]),
+        store=store,
+        run=github,
+        home=tmp_path,
+    )
+    assert github.notified == []
 
 
 def test_a_failed_search_is_recorded_and_raised(store: ReviewStore, tmp_path: Path) -> None:

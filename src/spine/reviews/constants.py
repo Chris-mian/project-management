@@ -19,6 +19,7 @@ DEFAULT_MAX_RUNS_PER_TICK = 3
 SECONDS_PER_MINUTE = 60
 GIT_TIMEOUT_SECONDS = 900
 GH_TIMEOUT_SECONDS = 60
+NOTIFY_TIMEOUT_SECONDS = 240
 
 # The agent runs in restricted mode on code the author controls: file tools only, confined to
 # the checkout, no settings files, no shell, no network. Its definition is passed inline under
