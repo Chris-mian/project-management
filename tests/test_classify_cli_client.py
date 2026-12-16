@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from spine.classify.cli_client import (
+    CLI_CALL_TIMEOUT_SECONDS,
     ClaudeCliClient,
     cli_client_or_none,
     is_auth_failure,
@@ -106,6 +107,20 @@ def test_a_timeout_is_model_unavailable(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr("spine.classify.cli_client.subprocess.run", time_out)
     with pytest.raises(ModelUnavailableError):
         ClaudeCliClient(binary="claude").messages.create(**REQUEST)
+
+
+def test_the_call_timeout_defaults_to_the_long_limit_and_can_be_shortened(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    structured = json.dumps({"is_error": False, "structured_output": {"match": 1}})
+    recorded = _patch_run(monkeypatch, stdout=structured)
+    ClaudeCliClient(binary="claude").messages.create(**REQUEST)
+    monkeypatch.setenv("SPINE_MODEL_CLI", "on")
+    monkeypatch.setattr("spine.classify.cli_client.shutil.which", lambda name: "/bin/claude")
+    short = cli_client_or_none(timeout_seconds=8)
+    assert short is not None
+    short.messages.create(**REQUEST)
+    assert [call["timeout"] for call in recorded.calls] == [CLI_CALL_TIMEOUT_SECONDS, 8]
 
 
 def test_the_client_is_none_when_switched_off_or_not_installed(

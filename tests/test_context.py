@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from spine.constants import MAX_AUTO_ATTACH_PROJECTS, SPINE_HOME_ENV_VAR
-from spine.context.attach import _best_matches
 from spine.context import task_context_for
+from spine.context.attach import _best_matches
 from spine.context.render import (
     always_read,
     render_ambiguity,
@@ -162,8 +162,8 @@ def test_a_session_without_an_id_selects_nothing() -> None:
 
 
 def test_a_session_that_already_picked_does_not_pick_again(tmp_path: Path) -> None:
-    from spine.picker.record import SqlitePickRecorder, has_pick_for_session
     from spine.model import Selection
+    from spine.picker.record import SqlitePickRecorder, has_pick_for_session
 
     db_path = tmp_path / "picks.sqlite3"
     assert has_pick_for_session(session_id="s-1", db_path=db_path) is False
@@ -268,55 +268,103 @@ def test_a_resolved_session_records_the_project_it_attached_to(
     assert rows == [(PROJECT_SLUG, 1.0, PICK_REASON_ATTACHED)]
 
 
-def test_a_tied_session_still_gets_task_documents(
+class _PickAll:
+    """A relevance judge that chooses every document it is shown."""
+
+    def relevant_docs(self, *, task, catalog) -> tuple[str, ...]:
+        return tuple(entry.key for entry in catalog)
+
+    def projects_for_change(self, *, title, body, paths, projects) -> tuple[str, ...]:
+        return ()
+
+
+def test_a_model_pick_is_recorded_per_project_at_full_confidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Widgets ties across five corpora; picking nothing there starves the busiest repo."""
-    import spine.context as context_module
-    from spine.context.attach import Attachment
+    """The folder no longer decides the corpus, so a session in no project still gets documents."""
+    import sqlite3
+
+    import spine.relevance as relevance_module
+    from spine.constants import PICK_REASON_MODEL_PICK
+    from spine.picker.record import SqlitePickRecorder
+    from spine.registry import TomlProjectRegistry
 
     docs_dir = tmp_path / "alpha-docs"
     docs_dir.mkdir()
-    (docs_dir / "gate.md").write_text("# Gate\n\nHow the access gate decides.\n")
-    project = Project(slug=PROJECT_SLUG, name="Alpha", docs_dir=docs_dir)
-    monkeypatch.setattr(
-        context_module,
-        "attach",
-        lambda **_: Attachment(projects=(), source="inferred", ambiguous=(project,)),
+    (docs_dir / "gate.md").write_text("# Gate\n\nHow the gate decides.\n")
+    TomlProjectRegistry().add_project(
+        project=Project(slug=PROJECT_SLUG, name="Alpha", docs_dir=docs_dir)
+    )
+    monkeypatch.setattr(relevance_module, "default_judge", lambda: _PickAll())
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    payload = task_context_for(
+        cwd=elsewhere, session_id="task-1", task="how does the gate decide?", budget=200
     )
 
-    context_module.task_context_for(
-        cwd=tmp_path, session_id="tied-task-1", task="how does the access gate decide?", budget=200
-    )
-
-    import sqlite3
-
-    from spine.picker.record import SqlitePickRecorder
-
+    assert "How the gate decides." in payload
     rows = (
         sqlite3.connect(SqlitePickRecorder().db_path)
-        .execute("SELECT project_slug, confidence FROM picks WHERE session_id = 'tied-task-1'")
+        .execute("SELECT project_slug, confidence, reason FROM picks WHERE session_id = 'task-1'")
         .fetchall()
     )
-    assert rows == [(PROJECT_SLUG, 0.0)]
+    assert rows == [(PROJECT_SLUG, 1.0, PICK_REASON_MODEL_PICK)]
 
 
-def test_candidates_prefer_a_resolved_project_over_the_tied_set(tmp_path: Path) -> None:
-    from spine.context import get_candidate_projects
-    from spine.context.attach import Attachment
+def test_model_picks_do_not_count_as_missing_an_in_area_document(tmp_path: Path) -> None:
+    """The model chooses by relevance, so an absent in-area document is not a picker miss."""
+    from spine.constants import PICK_REASON_MODEL_NONE, PICK_REASON_MODEL_PICK
+    from spine.model import Selection
+    from spine.picker.record import SqlitePickRecorder, summarize_picks
 
-    resolved_dir = tmp_path / "resolved"
-    tied_dir = tmp_path / "tied"
-    resolved_dir.mkdir()
-    tied_dir.mkdir()
-    attachment = Attachment(
-        projects=(Project(slug="resolved", name="R", docs_dir=resolved_dir),),
-        source="inferred",
-        ambiguous=(Project(slug="tied", name="T", docs_dir=tied_dir),),
+    db_path = tmp_path / "picks.sqlite3"
+    recorder = SqlitePickRecorder(db_path=db_path)
+    for reason in (PICK_REASON_MODEL_PICK, PICK_REASON_MODEL_NONE):
+        recorder.record(
+            session_id="s-1",
+            project_slug=PROJECT_SLUG,
+            selection=Selection(chosen=(_doc(stem="hub"),), reason=reason),
+            confidence=1.0,
+        )
+    summary = summarize_picks(db_path=db_path)
+    assert summary.total_picks == 2
+    assert summary.no_in_area_match_picks == 0
+
+
+def test_an_unavailable_model_row_does_not_count_as_a_task_pick(tmp_path: Path) -> None:
+    """A transient model failure must leave the next prompt free to ask again."""
+    from spine.constants import PICK_REASON_MODEL_UNAVAILABLE
+    from spine.model import Selection
+    from spine.picker.record import SqlitePickRecorder, has_pick_for_session
+
+    db_path = tmp_path / "picks.sqlite3"
+    SqlitePickRecorder(db_path=db_path).record(
+        session_id="s-1",
+        project_slug="",
+        selection=Selection(chosen=(), reason=PICK_REASON_MODEL_UNAVAILABLE),
+        confidence=1.0,
     )
-    assert [project.slug for project in get_candidate_projects(attachment=attachment)] == [
-        "resolved"
-    ]
+    assert has_pick_for_session(session_id="s-1", db_path=db_path) is False
+
+
+def test_the_unavailable_index_lists_paths_within_the_budget() -> None:
+    from spine.context.render import UNAVAILABLE_INDEX_HEADER, render_unavailable_index
+
+    docs = tuple(_doc(stem=f"doc{number}", body="line\n" * 50) for number in range(5))
+    rendered = render_unavailable_index(
+        corpora=((_project(slug=PROJECT_SLUG), docs),), budget=3
+    )
+    assert rendered.startswith(UNAVAILABLE_INDEX_HEADER)
+    assert "line\nline" not in rendered
+    assert sum("`doc" in line for line in rendered.splitlines()) == 3
+    assert "2 more documents" in rendered
+
+
+def test_the_unavailable_index_is_empty_without_documents() -> None:
+    from spine.context.render import render_unavailable_index
+
+    assert render_unavailable_index(corpora=((_project(slug=PROJECT_SLUG), ()),), budget=10) == ""
 
 
 def test_the_task_budget_is_a_fraction_of_a_whole_session() -> None:

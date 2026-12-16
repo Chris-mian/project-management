@@ -41,6 +41,16 @@ MUST_READ_BODY = "Open each of these before writing the card; the card gate chec
 MUST_READ_LINE_TEMPLATE = "- `{path}`"
 BRIEF_INDEX_UNBRIEFED_TEMPLATE = "- `{path}`"
 
+UNAVAILABLE_INDEX_HEADER = "# Documents available (picker unavailable)"
+UNAVAILABLE_INDEX_BODY = (
+    "The document picker is unavailable, so no document body was loaded. Below is one line "
+    + "per document across every registered project. Read what the task needs; they are paths, "
+    + "not summaries to answer from."
+)
+UNAVAILABLE_INDEX_OMITTED_TEMPLATE = "_({count} more documents not listed: line budget)_"
+OVERFLOW_HEADER = "## Also chosen for this task (too long to include)"
+OVERFLOW_BODY = "Open these if the task needs them."
+
 
 def always_read(*, docs: tuple[Doc, ...]) -> tuple[Doc, ...]:
     """The documents that load on every task, largest last so small ones survive."""
@@ -97,6 +107,51 @@ def render_task_context(*, project: Project, docs: tuple[Doc, ...]) -> str:
         return NO_PROJECT_MESSAGE
     blocks = [f"## {project.name} (`{project.slug}`) — for this task"]
     blocks.extend(_render_doc(doc=doc) for doc in docs)
+    return DOC_SEPARATOR.join(blocks)
+
+
+def render_overflow(*, docs: tuple[Doc, ...]) -> str:
+    """Chosen documents that did not fit the budget, listed by path so none is lost."""
+    if not docs:
+        return NO_PROJECT_MESSAGE
+    lines = "\n".join(render_brief_line(path=str(doc.path), brief=doc.brief) for doc in docs)
+    return DOC_SEPARATOR.join((OVERFLOW_HEADER, OVERFLOW_BODY, lines))
+
+
+def render_unavailable_index(
+    *, corpora: tuple[tuple[Project, tuple[Doc, ...]], ...], budget: int
+) -> str:
+    """One line per document across every project, for when no model can choose among them.
+
+    Lines past the budget are counted, not listed, so the note says how much is missing.
+    """
+    sections: list[str] = []
+    spent = 0
+    omitted = 0
+    for project, docs in sorted(corpora, key=lambda pair: pair[0].slug):
+        listed = sorted(
+            (doc for doc in docs if not doc.is_entry), key=lambda doc: str(doc.path)
+        )
+        if not listed:
+            continue
+        lines: list[str] = []
+        for doc in listed:
+            if spent >= budget:
+                omitted += 1
+                continue
+            lines.append(render_brief_line(path=str(doc.path), brief=doc.brief))
+            spent += 1
+        if lines:
+            sections.append(
+                DOC_SEPARATOR.join(
+                    (f"{BRIEF_INDEX_PROJECT_PREFIX}{project.name}", "\n".join(lines))
+                )
+            )
+    if not sections:
+        return NO_PROJECT_MESSAGE
+    blocks = [UNAVAILABLE_INDEX_HEADER, UNAVAILABLE_INDEX_BODY, *sections]
+    if omitted:
+        blocks.append(UNAVAILABLE_INDEX_OMITTED_TEMPLATE.format(count=omitted))
     return DOC_SEPARATOR.join(blocks)
 
 
