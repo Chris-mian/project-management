@@ -28,7 +28,7 @@ a{color:var(--accent)}
 .pill{border-radius:9px;padding:0 8px;font-size:12px;font-weight:600;background:var(--sunk)}
 .pill.ready{background:var(--ok-soft);color:var(--ok)}
 .pill.error{background:var(--problem-soft);color:var(--problem)}
-.pill.queued,.pill.running,.pill.posting{background:var(--warn-soft);color:var(--warn)}
+.pill.queued,.pill.running,.pill.posting,.pill.post_unknown{background:var(--warn-soft);color:var(--warn)}
 .note{background:var(--warn-soft);color:var(--warn);border-radius:6px;padding:6px 8px;
   font-size:13px;margin:8px 0}
 .err{background:var(--problem-soft);color:var(--problem);border-radius:6px;padding:6px 8px;
@@ -89,7 +89,8 @@ function postBar(review){
     el('option',{value:'REQUEST_CHANGES'},'Request changes'));
   const go=async()=>{document.activeElement&&document.activeElement.blur();
     if((await Promise.all(review.saves)).includes(null))return;const n=review.comments.filter(c=>c.decision==='approved').length;
-    if(!confirm('Post as you on '+review.repo+'#'+review.number+': '+pick.selectedOptions[0].text+
+    if(!confirm((review.outdated_reason?'OUTDATED: '+review.outdated_reason+'. ':'')+
+      'Post as you on '+review.repo+'#'+review.number+': '+pick.selectedOptions[0].text+
       ' with '+n+' comment(s)?'))return;
     const j=await send('/api/review/post',{id:review.review_id,event:pick.value});
     if(j){load();if(j.url)window.open(j.url,'_blank')}};
@@ -115,7 +116,9 @@ function reviewNode(review){
     (ready||review.summary_body)?el('div',{},el('div',{class:'sub'},'Summary'),summary):null,
     ...review.comments.map(c=>commentNode(review,c)),
     ready?postBar(review):null,
-    ['error','dismissed'].includes(review.state)?el('div',{class:'row'},
+    review.state==='post_unknown'?el('div',{class:'row'},
+      el('button',{type:'button',onclick:async()=>{if(await send('/api/review/check',{}))load()}},'Check GitHub')):null,
+    ['error','dismissed'].includes(review.state)&&!review.outdated_reason?el('div',{class:'row'},
       el('button',{type:'button',onclick:async()=>{if(await send('/api/review/retry',{id:review.review_id}))load()}},'Run again')):null)}
 async function load(){
   const j=await fetch('/api/reviews').then(r=>r.json()).catch(()=>({error:'cannot reach the dashboard'}));

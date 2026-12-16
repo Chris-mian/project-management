@@ -9,11 +9,10 @@ from ..reviews import is_paused_here, set_paused
 from ..reviews.config import ReviewConfigError, load_config
 from ..reviews.constants import DECISIONS, STATE_READY
 from ..reviews.model import Review
-from ..reviews.post import PostRefused, post
+from ..reviews.post import PostRefused, post, reconcile_unknown_posts
 from ..reviews.shell import CommandError, run_command
 from ..reviews.store import ReviewStore
-from ..reviews.tick import read_last_pass
-from ..todo.dates import now_iso
+from ..reviews.tick import pass_lock, read_last_pass, start_of_today
 
 ERROR_FIELD = "error"
 OK_FIELD = "ok"
@@ -41,6 +40,10 @@ def reviews_payload() -> dict[str, object]:
     except ReviewConfigError as problem:
         return {REVIEWS_FIELD: [], ERROR_FIELD: str(problem)}
     store = ReviewStore()
+    if config is not None:
+        with pass_lock() as is_held:
+            if is_held:
+                store.fail_abandoned_runs(cost_usd=config.run_budget_usd)
     reviews = store.recent(limit=RECENT_REVIEW_LIMIT)
     last_pass = read_last_pass()
     return {
@@ -49,7 +52,7 @@ def reviews_payload() -> dict[str, object]:
         "last_pass": asdict(last_pass) if last_pass else None,
         "is_configured": config is not None,
         "is_paused": is_paused_here() or bool(config and config.is_paused),
-        "spent_today_usd": store.spent_since(since_iso=now_iso()[:10]),
+        "spent_today_usd": store.spent_since(since_iso=start_of_today()),
         "daily_cap_usd": config.daily_cap_usd if config else 0,
     }
 
@@ -113,11 +116,25 @@ def review_post_payload(*, review_id: str, event: str) -> dict[str, object]:
         posted = post(
             review_id=number, event=event, store=ReviewStore(), config=config, run=run_command
         )
-    except (PostRefused, CommandError) as failure:
-        return {ERROR_FIELD: f"not posted: {failure}"}
+    except PostRefused as refusal:
+        return {ERROR_FIELD: f"not posted: {refusal}"}
+    except CommandError as failure:
+        return {ERROR_FIELD: f"outcome unknown, checked GitHub; see the review row: {failure}"}
     return {OK_FIELD: True, "url": posted.url, "event": posted.event}
 
 
 def review_pause_payload(*, is_paused: bool) -> dict[str, object]:
     set_paused(is_paused=is_paused)
     return {OK_FIELD: True, "is_paused": is_paused_here()}
+
+
+def review_check_payload() -> dict[str, object]:
+    """Ask GitHub about every post whose outcome is unknown."""
+    try:
+        config = load_config()
+    except ReviewConfigError as problem:
+        return {ERROR_FIELD: str(problem)}
+    if config is None:
+        return {ERROR_FIELD: "the review queue has no settings on this machine"}
+    lines = reconcile_unknown_posts(store=ReviewStore(), config=config, run=run_command)
+    return {OK_FIELD: True, "checked": lines}

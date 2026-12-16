@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..paths import ensure_spine_home, spine_home
@@ -14,12 +15,16 @@ from .constants import (
     DB_FILE_NAME,
     DECISION_PENDING,
     DISMISSABLE_STATES,
+    NO_REVIEW_FOUND_MESSAGE,
     OUTDATABLE_STATES,
     POSTABLE_STATES,
+    POSTING_STALE_MINUTES,
     RETRYABLE_STATES,
+    SECONDS_PER_MINUTE,
     STALE_RUN_ERROR,
     STATE_DISMISSED,
     STATE_ERROR,
+    STATE_POST_UNKNOWN,
     STATE_POSTED,
     STATE_POSTING,
     STATE_QUEUED,
@@ -200,11 +205,18 @@ class ReviewStore:
             ).fetchone()
             if row is None:
                 return None
-            connection.execute(
+            claimed = connection.execute(
                 "UPDATE reviews SET state = ?, started_at = ? WHERE review_id = ? AND state = ?",
                 (STATE_RUNNING, now_iso(), row["review_id"], STATE_QUEUED),
-            )
-        return self.get(review_id=row["review_id"])
+            ).rowcount
+        return self.get(review_id=row["review_id"]) if claimed else None
+
+    def has_queued(self) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM reviews WHERE state = ? LIMIT 1", (STATE_QUEUED,)
+            ).fetchone()
+        return row is not None
 
     def finish_ready(self, *, review_id: int, base_sha: str, result: AgentResult) -> None:
         with self._connect() as connection:
@@ -248,11 +260,13 @@ class ReviewStore:
             parameters=(STATE_ERROR, error, cost_usd, now_iso(), review_id),
         )
 
-    def fail_abandoned_runs(self) -> int:
-        """Running rows left by a pass that died; call only while holding the pass lock."""
+    def fail_abandoned_runs(self, *, cost_usd: float) -> int:
+        """Running rows left by a pass that died, charged `cost_usd` since their spend is
+        unknown. Call only while holding the pass lock."""
         return self._change(
-            sql="UPDATE reviews SET state = ?, error = ?, finished_at = ? WHERE state = ?",
-            parameters=(STATE_ERROR, STALE_RUN_ERROR, now_iso(), STATE_RUNNING),
+            sql="UPDATE reviews SET state = ?, error = ?, finished_at = ?, cost_usd = ? "
+            + "WHERE state = ?",
+            parameters=(STATE_ERROR, STALE_RUN_ERROR, now_iso(), cost_usd, STATE_RUNNING),
         )
 
     def spent_since(self, *, since_iso: str) -> float:
@@ -366,7 +380,45 @@ class ReviewStore:
         return self._move(
             review_id=review_id,
             sources=POSTABLE_STATES,
-            assignments={"state": STATE_POSTING, "error": ""},
+            assignments={"state": STATE_POSTING, "error": "", "posted_at": now_iso()},
+        )
+
+    def mark_post_unknown(self, *, review_id: int, error: str) -> None:
+        self._move(
+            review_id=review_id,
+            sources=frozenset({STATE_POSTING}),
+            assignments={"state": STATE_POST_UNKNOWN, "error": error},
+        )
+
+    def unknown_posts(self) -> list[Review]:
+        """Posts whose outcome is unknown, counting posts interrupted long ago."""
+        cutoff = (
+            datetime.now(tz=UTC) - timedelta(seconds=POSTING_STALE_MINUTES * SECONDS_PER_MINUTE)
+        ).isoformat()
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE reviews SET state = ? WHERE state = ? AND posted_at < ?",
+                (STATE_POST_UNKNOWN, STATE_POSTING, cutoff),
+            )
+            ids = connection.execute(
+                "SELECT review_id FROM reviews WHERE state = ?", (STATE_POST_UNKNOWN,)
+            ).fetchall()
+        return [review for row in ids if (review := self.get(review_id=row["review_id"]))]
+
+    def settle_unknown_post(self, *, review_id: int, url: str | None) -> None:
+        """Record what GitHub shows: posted at `url`, or nothing posted (None)."""
+        unknown = frozenset({STATE_POST_UNKNOWN})
+        if url is None:
+            self._move(
+                review_id=review_id,
+                sources=unknown,
+                assignments={"state": STATE_READY, "error": NO_REVIEW_FOUND_MESSAGE},
+            )
+            return
+        self._move(
+            review_id=review_id,
+            sources=unknown,
+            assignments={"state": STATE_POSTED, "posted_url": url, "error": ""},
         )
 
     def finish_post(self, *, review_id: int, url: str, event: str) -> None:
@@ -410,4 +462,11 @@ class ReviewStore:
         )
 
 
-OPEN_ORDER = (STATE_QUEUED, STATE_RUNNING, STATE_READY, STATE_ERROR, STATE_POSTING)
+OPEN_ORDER = (
+    STATE_QUEUED,
+    STATE_RUNNING,
+    STATE_READY,
+    STATE_ERROR,
+    STATE_POSTING,
+    STATE_POST_UNKNOWN,
+)

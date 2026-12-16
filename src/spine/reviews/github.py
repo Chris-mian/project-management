@@ -69,7 +69,9 @@ def requested_pull_requests(*, run: CommandRunner, gh_binary: str, login: str) -
             "per_page=" + SEARCH_PAGE_SIZE,
         ],
     )
-    items = found.get("items", []) if isinstance(found, dict) else []
+    if not isinstance(found, dict) or found.get("incomplete_results"):
+        raise CommandError("GitHub returned an incomplete list of review requests")
+    items = found.get("items", [])
     pulls = []
     for item in items:
         repo = _repo_of(repository_url=str(item["repository_url"]))
@@ -100,3 +102,31 @@ def post_review(
         return str(json.loads(output).get("html_url") or "")
     except (json.JSONDecodeError, AttributeError):
         return ""
+
+
+def find_review_url(
+    *,
+    run: CommandRunner,
+    gh_binary: str,
+    repo: str,
+    number: int,
+    login: str,
+    commit_id: str,
+    body: str,
+) -> str | None:
+    """The URL of a review by `login` on `commit_id` with this body, or None when GitHub has
+    none. Raises CommandError when GitHub cannot be asked."""
+    found = _gh_json(
+        run=run,
+        gh_binary=gh_binary,
+        arguments=[f"repos/{repo}/pulls/{number}/reviews?per_page={SEARCH_PAGE_SIZE}"],
+    )
+    for review in found if isinstance(found, list) else []:
+        is_match = (
+            (review.get("user") or {}).get("login") == login
+            and review.get("commit_id") == commit_id
+            and (review.get("body") or "").strip() == body.strip()
+        )
+        if is_match:
+            return str(review.get("html_url") or "")
+    return None

@@ -103,3 +103,35 @@ def test_a_same_site_post_reaches_its_handler(gated_server) -> None:
     )
     assert status == 200
     assert "not waiting" in json.loads(body)["error"]
+
+
+@pytest.fixture
+def open_server():
+    server, thread = _serve(required_login="")
+    yield server
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
+
+
+def test_without_a_login_a_proxied_request_is_refused(open_server) -> None:
+    proxied = {"X-Forwarded-For": "100.64.0.9"}
+    assert _status(server=open_server, path="/api/reviews", headers=proxied)[0] == 403
+    assert _status(server=open_server, path="/api/reviews", headers={})[0] == 200
+
+
+def test_without_a_login_a_foreign_host_is_refused(open_server) -> None:
+    rebound = {"Host": "evil.example:8791"}
+    assert _status(server=open_server, path="/api/reviews", headers=rebound)[0] == 403
+
+
+def test_a_required_login_needs_a_loopback_host() -> None:
+    with pytest.raises(ValueError):
+        build_server(host="0.0.0.0", port=0, required_login=OWNER)
+
+
+def test_pages_refuse_to_be_framed(gated_server) -> None:
+    host, port = gated_server.server_address[:2]
+    request = Request(f"http://{host}:{port}/reviews", headers={LOGIN_HEADER: OWNER})
+    with urlopen(request) as response:
+        assert response.headers["X-Frame-Options"] == "DENY"

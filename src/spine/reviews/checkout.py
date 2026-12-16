@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -11,10 +12,15 @@ from pathlib import Path
 from ..paths import spine_home
 from .constants import (
     CHECKOUTS_DIR_NAME,
+    COMMITS_FILE_NAME,
     DIFF_CONTEXT_LINES,
+    DIFF_FILE_NAME,
     DIFF_HUNK_PATTERN,
     DIFF_NEW_FILE_PREFIX,
     GIT_TIMEOUT_SECONDS,
+    INPUTS_DIR_SUFFIX,
+    SAFE_DIFF_OPTIONS,
+    STAT_FILE_NAME,
     STATE_DIR_NAME,
 )
 from .shell import CommandError, CommandRunner
@@ -30,6 +36,7 @@ class Checkout:
     path: Path
     merge_base: str
     head_sha: str
+    inputs_path: Path
 
 
 def checkouts_root() -> Path:
@@ -58,40 +65,72 @@ def review_checkout(
     _fetch(run=run, repo_path=repo_path, number=number, base_sha=base_sha)
     merge_base = _git(run=run, repo_path=repo_path, arguments=["merge-base", base_sha, head_sha])
     target = checkouts_root() / name
+    inputs = checkouts_root() / (name + INPUTS_DIR_SUFFIX)
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         _remove(run=run, repo_path=repo_path, target=target)
+    shutil.rmtree(inputs, ignore_errors=True)
+    inputs.mkdir()
     _git(
         run=run,
         repo_path=repo_path,
         arguments=["worktree", "add", "--quiet", "--detach", str(target), head_sha],
     )
     try:
-        yield Checkout(path=target, merge_base=merge_base, head_sha=head_sha)
+        yield Checkout(path=target, merge_base=merge_base, head_sha=head_sha, inputs_path=inputs)
     finally:
         _remove(run=run, repo_path=repo_path, target=target)
+        shutil.rmtree(inputs, ignore_errors=True)
 
 
 def _remove(*, run: CommandRunner, repo_path: Path, target: Path) -> None:
-    try:
-        _git(run=run, repo_path=repo_path, arguments=["worktree", "remove", "--force", str(target)])
-    except CommandError:
-        _git(run=run, repo_path=repo_path, arguments=["worktree", "prune"])
+    """Remove the checkout; a failure here must not discard a finished review."""
+    for arguments in (["worktree", "remove", "--force", str(target)], ["worktree", "prune"]):
+        try:
+            _git(run=run, repo_path=repo_path, arguments=arguments)
+            return
+        except CommandError:
+            continue
+
+
+def _git_in(*, run: CommandRunner, checkout: Checkout, arguments: list[str]) -> str:
+    return run(
+        ["git", *NO_HOOKS, "-C", str(checkout.path), *arguments],
+        timeout_seconds=GIT_TIMEOUT_SECONDS,
+    )
 
 
 def diff_text(*, run: CommandRunner, checkout: Checkout) -> str:
-    return run(
-        [
-            "git",
-            "-C",
-            str(checkout.path),
+    """The diff as GitHub shows it, whatever the local git settings say."""
+    return _git_in(
+        run=run,
+        checkout=checkout,
+        arguments=[
             "diff",
+            *SAFE_DIFF_OPTIONS,
             f"-U{DIFF_CONTEXT_LINES}",
             checkout.merge_base,
             checkout.head_sha,
         ],
-        timeout_seconds=GIT_TIMEOUT_SECONDS,
     )
+
+
+def write_agent_inputs(*, run: CommandRunner, checkout: Checkout, diff: str) -> None:
+    """Write the diff, its stat and the commit list outside the checkout, where the agent reads
+    them."""
+    inputs = checkout.inputs_path
+    span = [checkout.merge_base, checkout.head_sha]
+    stat = _git_in(
+        run=run, checkout=checkout, arguments=["diff", *SAFE_DIFF_OPTIONS, "--stat", *span]
+    )
+    commits = _git_in(
+        run=run,
+        checkout=checkout,
+        arguments=["log", "--no-color", "--format=%h %an%n%B", f"{span[0]}..{span[1]}"],
+    )
+    (inputs / DIFF_FILE_NAME).write_text(diff, encoding="utf-8")
+    (inputs / STAT_FILE_NAME).write_text(stat, encoding="utf-8")
+    (inputs / COMMITS_FILE_NAME).write_text(commits, encoding="utf-8")
 
 
 def commentable_lines(*, diff: str) -> CommentableLines:

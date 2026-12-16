@@ -338,15 +338,28 @@ requests are skipped), and posts nothing until you press Post. Each pass, every 
 1. Lists open pull requests with `user-review-requested:<login>` through `gh`.
 2. Queues a run for each head commit it has not run on, and again when a request is cleared and
    renewed. Older rows for the same pull request are labeled outdated.
-3. Checks the head commit out in its own worktree, runs the review agent headless on it
-   (`claude -p --agent <agent>`, read-only tools, its own spend limit), and stores the risks,
-   draft comments and summary it returns. A failed run is stored as an error with its message.
+3. Checks the head commit out in its own worktree and runs the review agent headless on it.
+   The checkout is code the author controls, so the run is `--restricted`: file tools only,
+   confined to the checkout, with no shell, no network and no settings files from the
+   checkout. The agent file is passed inline under its own name, so an agent file in the
+   checkout cannot replace it. The diff, its stat and the commit list are written beside the
+   checkout for it to read. It stores the risks, draft comments and summary the agent returns;
+   a failed run is stored as an error with its message.
 4. Stops for the day once the day's spend (UTC) would pass `daily_cap_usd`.
 
 Open `/reviews` on the dashboard to approve, edit or dismiss each draft comment and edit the
 summary. Post sends one review on the commit the agent read, as the `gh` login on that machine,
 with event Comment unless you pick another. Approved comments on lines outside the diff go in
-the summary as a list.
+the summary as a list. When a post fails in a way that leaves its outcome unknown (a timeout, a
+server error), the row waits as `post_unknown` until GitHub is asked whether the review exists;
+only then can it be posted again.
+
+The same steps work from a shell, which is how a Claude Remote Control session on the machine
+can drive them from a phone: `spine reviews show --id <n>`, `spine reviews comment --id <c>
+--decision approved|dismissed|pending` or `--body "<text>"`, `spine reviews summary --id <n>
+--body "<text>"`, `spine reviews dismiss`, `retry`, `check`. Set `notify_command` in the settings
+to run a command (for example a `tmux send-keys` into that session) after a pass leaves new
+drafts.
 
 Settings live in `pr-reviews.json` in the settings folder (`$SPINE_CLAUDE_CONFIG_DIR`):
 

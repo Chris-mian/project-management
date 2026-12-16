@@ -10,13 +10,20 @@ from pathlib import Path
 from .checkout import CommentableLines
 from .config import ReviewConfig
 from .constants import (
-    AGENT_ALLOWED_TOOLS,
+    AGENT_FILE_SUFFIX,
+    AGENT_TOOLS,
+    AGENTS_DIR_PARTS,
+    COMMITS_FILE_NAME,
+    DIFF_FILE_NAME,
     ERROR_SNIPPET_CHARS,
+    FRONTMATTER_FENCE,
+    INLINE_AGENT_NAME,
     INTENT_MATCHES,
     JSON_FENCE_PATTERN,
     PROMPT_DESCRIPTION_MAX_CHARS,
     SECONDS_PER_MINUTE,
-    USER_CLAUDE_MD_EXCLUDES,
+    SHORT_SNIPPET_CHARS,
+    STAT_FILE_NAME,
 )
 from .model import AgentComment, AgentResult, PullRequest
 from .shell import CommandError, CommandRunner
@@ -56,9 +63,14 @@ PROMPT_TEMPLATE = """Attack this pull request.
 
 {repo}#{number} by {author}: {title}
 
-Your working directory is a checkout of its head commit {head_sha}. The change is
-`git diff {merge_base}...{head_sha}`. Run `git diff --stat {merge_base}...{head_sha}` first,
-then read the diff and the code around it.
+Your working directory is a checkout of its head commit {head_sha}. You have file tools
+only, no shell. The change from {merge_base} is already written out for you:
+
+- `{inputs}/{stat}`: files changed, with line counts. Read it first.
+- `{inputs}/{diff}`: the whole diff.
+- `{inputs}/{commits}`: the commits in this pull request.
+
+Read the diff, then the code around it in your working directory.
 
 The description, as the author wrote it:
 
@@ -67,14 +79,17 @@ The description, as the author wrote it:
 
 
 class AgentError(RuntimeError):
-    """The agent run failed or returned nothing usable; `cost_usd` is what it spent anyway."""
+    """The agent run failed or returned nothing usable. `cost_usd` is what it spent, or None
+    when that is unknown."""
 
-    def __init__(self, message: str, *, cost_usd: float = 0.0) -> None:
+    def __init__(self, message: str, *, cost_usd: float | None = None) -> None:
         super().__init__(message)
         self.cost_usd = cost_usd
 
 
-def build_prompt(*, pull_request: PullRequest, merge_base: str, description: str) -> str:
+def build_prompt(
+    *, pull_request: PullRequest, merge_base: str, description: str, inputs: Path
+) -> str:
     return PROMPT_TEMPLATE.format(
         repo=pull_request.repo,
         number=pull_request.number,
@@ -82,46 +97,81 @@ def build_prompt(*, pull_request: PullRequest, merge_base: str, description: str
         title=pull_request.title,
         head_sha=pull_request.head_sha,
         merge_base=merge_base,
+        inputs=str(inputs),
+        stat=STAT_FILE_NAME,
+        diff=DIFF_FILE_NAME,
+        commits=COMMITS_FILE_NAME,
         description=description.strip()[:PROMPT_DESCRIPTION_MAX_CHARS] or "(empty)",
         contract=OUTPUT_CONTRACT,
     )
 
 
-def agent_command(*, config: ReviewConfig, home: Path) -> list[str]:
+def _frontmatter_and_body(*, text: str) -> tuple[dict[str, str], str]:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != FRONTMATTER_FENCE:
+        return {}, text
+    closing = next(
+        (index for index, line in enumerate(lines[1:], 1) if line.strip() == FRONTMATTER_FENCE),
+        0,
+    )
+    fields = {}
+    for line in lines[1:closing]:
+        key, separator, value = line.partition(":")
+        if separator:
+            fields[key.strip()] = value.strip()
+    return fields, "\n".join(lines[closing + 1 :]).strip()
+
+
+def inline_agent(*, agent: str, home: Path) -> str:
+    """The user's agent file as an inline definition, keeping its prompt, description and model."""
+    source = home.joinpath(*AGENTS_DIR_PARTS, agent + AGENT_FILE_SUFFIX)
+    try:
+        fields, prompt = _frontmatter_and_body(text=source.read_text(encoding="utf-8"))
+    except OSError as cause:
+        raise AgentError(f"cannot read the agent file {source}: {cause}", cost_usd=0.0) from cause
+    definition = {"description": fields.get("description", agent), "prompt": prompt}
+    if fields.get("model"):
+        definition["model"] = fields["model"]
+    return json.dumps({INLINE_AGENT_NAME: definition})
+
+
+def agent_command(*, config: ReviewConfig, home: Path, inputs: Path) -> list[str]:
     """The headless command line; the prompt goes in on standard input."""
-    settings = {
-        "disableAllHooks": True,
-        "claudeMdExcludes": [str(home / excluded) for excluded in USER_CLAUDE_MD_EXCLUDES],
-    }
     return [
         config.claude_binary,
         "-p",
+        "--restricted",
+        "--tools",
+        AGENT_TOOLS,
+        "--add-dir",
+        str(inputs),
+        "--strict-mcp-config",
+        "--permission-mode",
+        "dontAsk",
+        "--agents",
+        inline_agent(agent=config.agent, home=home),
         "--agent",
-        config.agent,
+        INLINE_AGENT_NAME,
         "--output-format",
         "json",
         "--max-budget-usd",
         str(config.run_budget_usd),
-        "--strict-mcp-config",
-        "--settings",
-        json.dumps(settings),
-        "--allowedTools",
-        *AGENT_ALLOWED_TOOLS,
     ]
 
 
 def run_agent(
-    *, run: CommandRunner, config: ReviewConfig, prompt: str, cwd: Path, home: Path
+    *, run: CommandRunner, config: ReviewConfig, prompt: str, cwd: Path, home: Path, inputs: Path
 ) -> AgentResult:
+    command = agent_command(config=config, home=home, inputs=inputs)
     try:
         output = run(
-            agent_command(config=config, home=home),
+            command,
             timeout_seconds=config.run_minutes * SECONDS_PER_MINUTE,
             cwd=cwd,
             stdin_text=prompt,
         )
     except CommandError as failure:
-        raise AgentError(str(failure), cost_usd=config.run_budget_usd) from failure
+        raise AgentError(str(failure)) from failure
     return parse_agent_output(output=output)
 
 
@@ -129,7 +179,9 @@ def _envelope(*, output: str) -> dict[str, object]:
     try:
         envelope = json.loads(output)
     except json.JSONDecodeError as cause:
-        raise AgentError("the agent did not print its JSON result: " + output[-200:]) from cause
+        raise AgentError(
+            "the agent did not print its JSON result: " + output[-SHORT_SNIPPET_CHARS:]
+        ) from cause
     if not isinstance(envelope, dict):
         raise AgentError("the agent result is not an object")
     return envelope

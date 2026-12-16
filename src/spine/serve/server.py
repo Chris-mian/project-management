@@ -38,6 +38,7 @@ from .api import (
 )
 from .page import render_page
 from .reviews_api import (
+    review_check_payload,
     review_comment_body_payload,
     review_decision_payload,
     review_dismiss_payload,
@@ -79,6 +80,7 @@ REVIEW_POST_PATH = "/api/review/post"
 REVIEW_DISMISS_PATH = "/api/review/dismiss"
 REVIEW_RETRY_PATH = "/api/review/retry"
 REVIEW_PAUSE_PATH = "/api/review/pause"
+REVIEW_CHECK_PATH = "/api/review/check"
 REVIEW_MUTATING_PATHS = frozenset(
     {
         REVIEW_DECISION_PATH,
@@ -88,6 +90,7 @@ REVIEW_MUTATING_PATHS = frozenset(
         REVIEW_DISMISS_PATH,
         REVIEW_RETRY_PATH,
         REVIEW_PAUSE_PATH,
+        REVIEW_CHECK_PATH,
     }
 )
 MUTATING_PATHS = frozenset(
@@ -126,6 +129,8 @@ PAUSED_PARAM = "paused"
 # Set by `tailscale serve` to the tailnet user behind a proxied request.
 LOGIN_HEADER = "Tailscale-User-Login"
 ORIGIN_HEADER = "Origin"
+PROXY_HEADERS = ("X-Forwarded-For", LOGIN_HEADER)
+LOCAL_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "::1"})
 HOST_HEADER = "Host"
 
 HTTP_OK = 200
@@ -173,6 +178,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         encoded = body.encode(RESPONSE_ENCODING)
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
         self.wfile.write(encoded)
@@ -180,10 +187,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _send_json(self, *, status: int, payload: dict[str, object]) -> None:
         self._send(status=status, body=json.dumps(payload), content_type=JSON_CONTENT_TYPE)
 
-    def _is_refused(self) -> bool:
-        """When the server names a required login, refuse any request not made by it."""
+    def _is_allowed(self) -> bool:
+        """With a required login, only that tailnet login. Without one, only a direct local
+        request: no proxy headers, and a Host naming this machine (no DNS rebinding)."""
         required = getattr(self.server, "required_login", "")
-        if not required or self.headers.get(LOGIN_HEADER, "") == required:
+        if required:
+            return self.headers.get(LOGIN_HEADER, "") == required
+        is_proxied = any(self.headers.get(name) for name in PROXY_HEADERS)
+        hostname = urlparse("//" + self.headers.get(HOST_HEADER, "")).hostname or ""
+        return not is_proxied and hostname in LOCAL_HOSTNAMES
+
+    def _is_refused(self) -> bool:
+        if self._is_allowed():
             return False
         self._send_json(status=HTTP_FORBIDDEN, payload={ERROR_FIELD: "not allowed"})
         return True
@@ -292,6 +307,8 @@ def _mutate_review(*, path: str, params: dict[str, list[str]]) -> dict[str, obje
         return review_dismiss_payload(review_id=item_id)
     if path == REVIEW_RETRY_PATH:
         return review_retry_payload(review_id=item_id)
+    if path == REVIEW_CHECK_PATH:
+        return review_check_payload()
     if path == REVIEW_PAUSE_PATH:
         return review_pause_payload(
             is_paused=_first(params=params, name=PAUSED_PARAM) == ACCEPT_TRUE
@@ -364,7 +381,10 @@ def build_server(
     *, host: str = DASHBOARD_HOST, port: int = DASHBOARD_PORT, required_login: str = ""
 ) -> ThreadingHTTPServer:
     """A server bound and ready, so tests can drive it without blocking. A `required_login`
-    refuses every request whose tailnet login header is not that login."""
+    refuses every request whose tailnet login header is not that login; it is only safe on
+    loopback, behind `tailscale serve`, so any other host is refused."""
+    if required_login and host not in LOCAL_HOSTNAMES:
+        raise ValueError("--require-login needs a loopback --host, behind tailscale serve")
     try:
         server = ThreadingHTTPServer((host, port), DashboardHandler)
     except OSError as cause:

@@ -20,23 +20,27 @@ SECONDS_PER_MINUTE = 60
 GIT_TIMEOUT_SECONDS = 900
 GH_TIMEOUT_SECONDS = 60
 
-# The agent may read the checkout and the history; it may not change anything.
-AGENT_ALLOWED_TOOLS = (
-    "Read",
-    "Grep",
-    "Glob",
-    "Bash(git diff:*)",
-    "Bash(git log:*)",
-    "Bash(git show:*)",
-    "Bash(git blame:*)",
-    "Bash(git grep:*)",
-    "Bash(rg:*)",
-    "Bash(ls:*)",
-    "Bash(wc:*)",
+# The agent runs in restricted mode on code the author controls: file tools only, confined to
+# the checkout, no settings files, no shell, no network. Its definition is passed inline under
+# this name so an agent file in the checkout cannot replace it.
+AGENT_TOOLS = "Read,Grep,Glob"
+INLINE_AGENT_NAME = "spine-pull-request-review"
+AGENTS_DIR_PARTS = (".claude", "agents")
+AGENT_FILE_SUFFIX = ".md"
+FRONTMATTER_FENCE = "---"
+# Files the pass writes beside the checkout, never inside it, for the agent to read in place of
+# running git.
+INPUTS_DIR_SUFFIX = "-inputs"
+DIFF_FILE_NAME = "pr.diff"
+STAT_FILE_NAME = "stat.txt"
+COMMITS_FILE_NAME = "commits.txt"
+SAFE_DIFF_OPTIONS = (
+    "--no-ext-diff",
+    "--no-color",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
 )
-# The reviewer's own instructions and hooks shape interactive work, not this run. Relative
-# to the home folder.
-USER_CLAUDE_MD_EXCLUDES = (".claude/CLAUDE.md", ".claude/RTK.md", ".claude/rules/**")
 
 # A review row moves through these.
 STATE_QUEUED = "queued"
@@ -44,6 +48,8 @@ STATE_RUNNING = "running"
 STATE_READY = "ready"
 STATE_ERROR = "error"
 STATE_POSTING = "posting"
+# A post whose outcome is not known: GitHub may or may not have the review.
+STATE_POST_UNKNOWN = "post_unknown"
 STATE_POSTED = "posted"
 STATE_DISMISSED = "dismissed"
 STATES = frozenset(
@@ -53,6 +59,7 @@ STATES = frozenset(
         STATE_READY,
         STATE_ERROR,
         STATE_POSTING,
+        STATE_POST_UNKNOWN,
         STATE_POSTED,
         STATE_DISMISSED,
     }
@@ -65,7 +72,14 @@ RETRYABLE_STATES = frozenset({STATE_ERROR, STATE_DISMISSED})
 DISMISSABLE_STATES = frozenset({STATE_QUEUED, STATE_READY, STATE_ERROR})
 # Rows a pass still owes work or the reviewer still owes a decision; the dashboard lists them
 # first.
-OPEN_STATES = frozenset({STATE_QUEUED, STATE_RUNNING, STATE_READY, STATE_ERROR, STATE_POSTING})
+OPEN_STATES = frozenset(
+    {STATE_QUEUED, STATE_RUNNING, STATE_READY, STATE_ERROR, STATE_POSTING, STATE_POST_UNKNOWN}
+)
+# A post running longer than this was interrupted; its outcome is then checked on GitHub.
+POSTING_STALE_MINUTES = 10
+# `gh api` reports a refused request as "(HTTP 4xx)"; GitHub then created nothing.
+GH_CLIENT_ERROR_PATTERN = r"\(HTTP 4\d\d\)"
+NO_REVIEW_FOUND_MESSAGE = "GitHub shows no review from this post, so posting again is safe"
 
 # Why a row is no longer current. Shown next to it; Post still works.
 OUTDATED_NEW_COMMIT = "a newer commit was pushed"
@@ -81,6 +95,8 @@ EVENT_COMMENT = "COMMENT"
 EVENT_APPROVE = "APPROVE"
 EVENT_REQUEST_CHANGES = "REQUEST_CHANGES"
 REVIEW_EVENTS = frozenset({EVENT_COMMENT, EVENT_APPROVE, EVENT_REQUEST_CHANGES})
+# GitHub refuses these without a body.
+EVENTS_NEEDING_BODY = frozenset({EVENT_COMMENT, EVENT_REQUEST_CHANGES})
 REVIEW_SIDE = "RIGHT"
 OUT_OF_DIFF_HEADING = "On lines outside this diff:"
 
@@ -93,4 +109,7 @@ DIFF_HUNK_PATTERN = r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@"
 DIFF_NEW_FILE_PREFIX = "+++ b/"
 DIFF_CONTEXT_LINES = 3
 ERROR_SNIPPET_CHARS = 600
+SHORT_SNIPPET_CHARS = 200
+SHORT_SHA_CHARS = 8
+DEFAULT_LIST_LIMIT = 20
 PROMPT_DESCRIPTION_MAX_CHARS = 20000

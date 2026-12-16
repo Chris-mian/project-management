@@ -10,7 +10,7 @@ Description=spine dashboard
 [Service]
 Environment=SHELL=/usr/bin/zsh
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-EnvironmentFile=%h/.config/spine/serve.env
+EnvironmentFile=-%h/.config/spine/serve.env
 ExecStart=%h/.local/bin/spine serve
 Restart=on-failure
 RestartSec=5

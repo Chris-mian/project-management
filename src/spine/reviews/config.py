@@ -39,6 +39,7 @@ class ReviewConfig:
     daily_cap_usd: float = DEFAULT_DAILY_CAP_USD
     run_minutes: int = DEFAULT_RUN_MINUTES
     max_runs_per_tick: int = DEFAULT_MAX_RUNS_PER_TICK
+    notify_command: tuple[str, ...] = ()
 
     @property
     def is_enabled_here(self) -> bool:
@@ -83,6 +84,7 @@ def parse_config(*, text: str) -> ReviewConfig:
     if not isinstance(raw, dict) or not isinstance(raw.get("login"), str) or not raw["login"]:
         raise ReviewConfigError(f"{CONFIG_FILE_NAME} needs a login")
     enabled_on = raw.get("enabled_on")
+    notify = raw.get("notify_command")
     return ReviewConfig(
         login=raw["login"],
         repos=_repos(raw=raw.get("repos", {})),
@@ -102,6 +104,9 @@ def parse_config(*, text: str) -> ReviewConfig:
         run_minutes=int(
             _positive_number(value=raw.get("run_minutes"), default=DEFAULT_RUN_MINUTES)
         ),
+        notify_command=tuple(word for word in notify if isinstance(word, str))
+        if isinstance(notify, list)
+        else (),
         max_runs_per_tick=int(
             _positive_number(value=raw.get("max_runs_per_tick"), default=DEFAULT_MAX_RUNS_PER_TICK)
         ),

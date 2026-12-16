@@ -31,7 +31,12 @@ REQUIRED_LOGIN_ENV_VAR = "SPINE_DASHBOARD_LOGIN"
 
 def _handle_serve(args: argparse.Namespace) -> int:
     try:
-        serve_forever(host=args.host, port=args.port, required_login=getattr(args, "require_login", ""))
+        serve_forever(
+            host=args.host, port=args.port, required_login=getattr(args, "require_login", "")
+        )
+    except ValueError as refusal:
+        print(str(refusal), file=sys.stderr)
+        return EXIT_PORT_IN_USE
     except PortInUseError as busy:
         if busy.is_ours:
             print(f"dashboard already running on http://{busy.host}:{busy.port}")
