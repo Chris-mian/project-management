@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from spine.cli import main
-from spine.constants import TASK_GO_REQUEST_PROMPT_WINDOW, TASK_SESSION_PROMPTS_KEPT
+from spine.constants import TASK_SESSION_PROMPTS_KEPT
 from spine.guard.card import check_card
 from spine.paths import task_gate_since_path
 from spine.task.model import Task, render_task
@@ -63,7 +63,7 @@ def gate_on(tmp_path: Path) -> Path:
     return transcript
 
 
-def chris_types(prompt: str, *, session: str = SESSION, env: dict[str, str] = ATTENDED_ENV) -> str:
+def chris_types(*, prompt: str, session: str = SESSION, env: dict[str, str] = ATTENDED_ENV) -> str:
     """Run the prompt hook as if Chris typed `prompt` in `session`."""
     payload = {"session_id": session, "prompt": prompt, "hook_event_name": "UserPromptSubmit"}
     return handle(payload=payload, environ=env).render()
@@ -77,13 +77,13 @@ def big_task_with_card(*, kind: str = "code", session: str = SESSION) -> str:
     return task.task_id
 
 
-def go_by_request(task_id: str, *, quote: str = CHRIS_QUOTE, session: str = SESSION) -> int:
+def go_by_request(*, task_id: str, quote: str = CHRIS_QUOTE, session: str = SESSION) -> int:
     return main(
         ["task", "go", "--id", task_id, "--by", "request", f"--session={session}", f"--quote={quote}"]
     )
 
 
-def stored(task_id: str) -> Task:
+def stored(*, task_id: str) -> Task:
     found = TaskStore().get(task_id=task_id)
     assert found is not None
     return found
@@ -104,15 +104,15 @@ def agent_launch(*, transcript: Path) -> tuple[bool, str]:
 
 
 def test_a_direct_ask_becomes_the_go_and_the_gate_lets_agents_launch(gate_on: Path) -> None:
-    chris_types(CHRIS_PROMPT)
+    chris_types(prompt=CHRIS_PROMPT)
     task_id = big_task_with_card()
     is_allowed, message = agent_launch(transcript=gate_on)
     assert not is_allowed
     assert "--by request" in message, "the refusal points at the request path"
 
-    assert go_by_request(task_id) == 0
+    assert go_by_request(task_id=task_id) == 0
 
-    task = stored(task_id)
+    task = stored(task_id=task_id)
     assert task.go_by.startswith("request ")
     assert task.step == "go"
     assert f'go from request in session {SESSION}: "{CHRIS_QUOTE}"' in render_task(task=task)
@@ -120,9 +120,9 @@ def test_a_direct_ask_becomes_the_go_and_the_gate_lets_agents_launch(gate_on: Pa
 
 
 def test_the_quote_matches_across_case_and_spacing() -> None:
-    chris_types(CHRIS_PROMPT)
+    chris_types(prompt=CHRIS_PROMPT)
     task_id = big_task_with_card()
-    assert go_by_request(task_id, quote="ANY concerns   or fixes\nneeded") == 0
+    assert go_by_request(task_id=task_id, quote="ANY concerns   or fixes\nneeded") == 0
 
 
 # ---- what still stops -----------------------------------------------------------------------
@@ -131,85 +131,103 @@ def test_the_quote_matches_across_case_and_spacing() -> None:
 def test_words_chris_never_typed_are_refused(
     gate_on: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    chris_types(CHRIS_PROMPT)
+    chris_types(prompt=CHRIS_PROMPT)
     task_id = big_task_with_card()
-    assert go_by_request(task_id, quote="and also rework the whole approach") == EXIT_BAD_VALUE
-    assert "not in any of the last" in capsys.readouterr().err
-    assert stored(task_id).go_by == ""
+    assert go_by_request(task_id=task_id, quote="and also rework the whole approach") == EXIT_BAD_VALUE
+    assert "not in the latest prompt" in capsys.readouterr().err
+    assert stored(task_id=task_id).go_by == ""
     assert agent_launch(transcript=gate_on)[0] is False
 
 
 def test_a_task_that_sends_or_posts_still_needs_chris_go(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    chris_types("post the summary to the team channel when done")
+    chris_types(prompt="post the summary to the team channel when done")
     task_id = big_task_with_card(kind="message")
-    assert go_by_request(task_id, quote="post the summary to the team channel") == EXIT_BAD_VALUE
+    assert go_by_request(task_id=task_id, quote="post the summary to the team channel") == EXIT_BAD_VALUE
     assert "sends or posts" in capsys.readouterr().err
-    assert stored(task_id).go_by == ""
+    assert stored(task_id=task_id).go_by == ""
 
 
 def test_an_open_question_for_chris_still_stops(capsys: pytest.CaptureFixture[str]) -> None:
-    chris_types(CHRIS_PROMPT)
+    chris_types(prompt=CHRIS_PROMPT)
     task_id = big_task_with_card()
     assert main(["task", "ask", "--id", task_id, "--question", "Rework the approach (default)?"]) == 0
-    assert go_by_request(task_id) == EXIT_BAD_VALUE
+    assert go_by_request(task_id=task_id) == EXIT_BAD_VALUE
     assert "open question" in capsys.readouterr().err
 
 
 def test_a_headless_session_prompt_is_never_chris_words() -> None:
-    chris_types(CHRIS_PROMPT, env=HEADLESS_ENV)
+    chris_types(prompt=CHRIS_PROMPT, env=HEADLESS_ENV)
     assert recent_prompts(session_id=SESSION, limit=5) == []
     task_id = big_task_with_card()
-    assert go_by_request(task_id) == EXIT_BAD_VALUE
+    assert go_by_request(task_id=task_id) == EXIT_BAD_VALUE
 
 
 def test_another_session_prompt_cannot_clear_this_task() -> None:
-    chris_types(CHRIS_PROMPT, session=OTHER_SESSION)
+    chris_types(prompt=CHRIS_PROMPT, session=OTHER_SESSION)
     task_id = big_task_with_card()
-    assert go_by_request(task_id) == EXIT_BAD_VALUE
-    assert go_by_request(task_id, session=OTHER_SESSION) == EXIT_BAD_VALUE, "not its task"
+    assert go_by_request(task_id=task_id) == EXIT_BAD_VALUE
+    assert go_by_request(task_id=task_id, session=OTHER_SESSION) == EXIT_BAD_VALUE, "not its task"
 
 
-def test_an_old_prompt_outside_the_window_does_not_count() -> None:
-    chris_types(CHRIS_PROMPT)
-    for number in range(TASK_GO_REQUEST_PROMPT_WINDOW):
-        chris_types(f"unrelated follow-up number {number}")
+def test_a_newer_prompt_supersedes_the_request() -> None:
+    chris_types(prompt=CHRIS_PROMPT)
+    chris_types(prompt="actually hold off, I want to rethink the approach first")
     task_id = big_task_with_card()
-    assert go_by_request(task_id) == EXIT_BAD_VALUE
+    assert go_by_request(task_id=task_id) == EXIT_BAD_VALUE
+
+
+def test_a_task_the_background_runner_carries_is_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    chris_types(prompt=CHRIS_PROMPT)
+    task_id = big_task_with_card()
+    TaskStore().update(task_id=task_id, prepared_by="runner")
+    assert go_by_request(task_id=task_id) == EXIT_BAD_VALUE
+    assert "background runner" in capsys.readouterr().err
+    assert stored(task_id=task_id).go_by == ""
 
 
 def test_a_task_without_a_card_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
-    chris_types(CHRIS_PROMPT)
+    chris_types(prompt=CHRIS_PROMPT)
     task = TaskStore().add(title="No card yet", request="x", source="session")
     main(["task", "start", "--session", SESSION, "--id", task.task_id, "--size", "big"])
-    assert go_by_request(task.task_id) == EXIT_BAD_VALUE
+    assert go_by_request(task_id=task.task_id) == EXIT_BAD_VALUE
     assert "no card" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("quote", ["fix", "fix them"])
 def test_a_quote_of_one_or_two_words_is_too_thin(quote: str) -> None:
-    chris_types("fix them")
+    chris_types(prompt="fix them")
     task_id = big_task_with_card()
-    assert go_by_request(task_id, quote=quote) == EXIT_BAD_VALUE
+    assert go_by_request(task_id=task_id, quote=quote) == EXIT_BAD_VALUE
 
 
 def test_request_needs_session_and_quote_and_only_request_takes_them() -> None:
-    chris_types(CHRIS_PROMPT)
+    chris_types(prompt=CHRIS_PROMPT)
     task_id = big_task_with_card()
     assert main(["task", "go", "--id", task_id, "--by", "request"]) == EXIT_BAD_VALUE
     with_quote = ["task", "go", "--id", task_id, "--by", "cli", f"--quote={CHRIS_QUOTE}"]
     assert main(with_quote) == EXIT_BAD_VALUE
-    assert stored(task_id).go_by == ""
+    assert stored(task_id=task_id).go_by == ""
 
 
 # ---- what the prompt hook keeps -------------------------------------------------------------
 
 
 def test_text_claude_code_adds_and_captures_are_not_kept() -> None:
-    chris_types("<task-notification> agent finished: fix all the things </task-notification>")
-    chris_types("later: look at the flaky test")
+    chris_types(prompt="<task-notification> agent finished: fix all the things </task-notification>")
+    chris_types(prompt="later: look at the flaky test")
     assert recent_prompts(session_id=SESSION, limit=5) == []
+
+
+def test_a_prompt_with_a_unicode_line_separator_stays_one_prompt() -> None:
+    chris_types(prompt=CHRIS_PROMPT)
+    chris_types(prompt="fix the findings\u2028on every open PR please")
+    assert recent_prompts(session_id=SESSION, limit=5)[-1].startswith("fix the findings")
+    task_id = big_task_with_card()
+    assert go_by_request(task_id=task_id, quote="on every open PR") == 0
 
 
 def test_only_the_newest_prompts_are_kept() -> None:
@@ -224,5 +242,5 @@ def test_the_hook_go_still_works_alongside() -> None:
     task_id = big_task_with_card()
     TaskStore().update(task_id=task_id, step="card_ready")
     assert SessionTasks().current(session_id=SESSION) == task_id
-    chris_types("go")
-    assert stored(task_id).go_by.startswith("hook ")
+    chris_types(prompt="go")
+    assert stored(task_id=task_id).go_by.startswith("hook ")

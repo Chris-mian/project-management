@@ -390,7 +390,7 @@ def _request_go_hint(*, task_id: str, session_id: str | None) -> str:
     """How to record a go from Chris's own words, and when that is not enough."""
     session = session_id or "<session id>"
     return (
-        "If one of his last prompts already asks for exactly this work, inside a direction he "
+        "If his latest prompt already asks for exactly this work, inside a direction he "
         + "set (fix the findings on his PRs, build the fix he asked for), record go from his "
         + f'words instead: `spine task go --id {task_id} --by request --session {session} --quote "'
         + '<his words, exactly as typed>"`. Never for a change of approach, goals or scope, '

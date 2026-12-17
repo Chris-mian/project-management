@@ -39,7 +39,10 @@ def _read_entries(*, path: Path) -> list[dict[str, str]]:
     if not path.is_file():
         return []
     entries: list[dict[str, str]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # Split on "\n" only: `splitlines` would also split inside a prompt holding U+2028.
+    for line in path.read_text(encoding="utf-8").split("\n"):
+        if not line.strip():
+            continue
         try:
             entry = json.loads(line)
         except ValueError:

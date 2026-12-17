@@ -516,10 +516,11 @@ TASK_GO_BY_HOOK = "hook"
 TASK_GO_BY_REQUEST = "request"
 # `request`: Chris's own prompt already asked for this work; the go quotes his words.
 TASK_GO_BY_VALUES: tuple[str, ...] = (TASK_GO_BY_HOOK, "dashboard", "cli", TASK_GO_BY_REQUEST)
-# A go `--by request` quotes at least this many words from one of the session's last few
-# prompts, and never stands in for Chris's go on a task whose kind is sending a message.
+# A go `--by request` quotes at least this many words from the session's latest prompt (a
+# newer prompt always supersedes an older one), and never stands in for Chris's go on a task
+# whose kind is sending a message.
 TASK_GO_REQUEST_MIN_WORDS = 3
-TASK_GO_REQUEST_PROMPT_WINDOW = 3
+TASK_GO_REQUEST_PROMPT_WINDOW = 1
 TASK_GO_REQUEST_MAX_QUOTE_CHARS = 300
 TASK_GO_REQUEST_REFUSED_KINDS: tuple[str, ...] = ("message",)
 TASK_MAX_TITLE_CHARS = 200

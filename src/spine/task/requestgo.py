@@ -8,6 +8,7 @@ from ..constants import (
     TASK_GO_REQUEST_PROMPT_WINDOW,
     TASK_GO_REQUEST_REFUSED_KINDS,
 )
+from ..taskrun.constants import FIELD_PREPARED_BY, FIELD_RUN, PREPARED_BY_RUNNER, RUN_BACKGROUND
 from .model import InvalidTaskValueError, Task
 from .prompts import is_quoted_from
 from .store import SessionTasks
@@ -31,6 +32,11 @@ def request_go_refusal(*, task: Task, session_id: str, quote: str) -> str:
         )
     if SessionTasks().current(session_id=session_id) != task.task_id:
         return f"{label} is not this session's task; a go from a request stays in its session"
+    if (
+        task.field(key=FIELD_RUN) == RUN_BACKGROUND
+        or task.field(key=FIELD_PREPARED_BY) == PREPARED_BY_RUNNER
+    ):
+        return f"{label} is the background runner's; a go there starts a run, so {STILL_NEEDS_GO}"
     if task.kind in TASK_GO_REQUEST_REFUSED_KINDS:
         return f"{label} sends or posts something, so {STILL_NEEDS_GO}"
     if not task.has_card:
@@ -41,8 +47,7 @@ def request_go_refusal(*, task: Task, session_id: str, quote: str) -> str:
         quote=quote, session_id=session_id, window=TASK_GO_REQUEST_PROMPT_WINDOW
     ):
         return (
-            f"those words are not in any of the last {TASK_GO_REQUEST_PROMPT_WINDOW} prompts "
-            + "Chris typed in this session, so "
+            "those words are not in the latest prompt Chris typed in this session, so "
             + STILL_NEEDS_GO
         )
     return ""
