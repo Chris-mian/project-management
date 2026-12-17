@@ -432,6 +432,9 @@ DEFAULT_TASK_PREFIX = "T"
 TASK_SESSIONS_DB_FILE_NAME = "task_sessions.sqlite3"
 TASK_SESSIONS_DB_BUSY_TIMEOUT_SECONDS = 5.0
 TASK_GATE_SINCE_FILE_NAME = "TASK_GATE_SINCE"
+# What Chris typed in each attended session, as the prompt hook saw it; a go `--by request`
+# must quote one of these.
+TASK_SESSION_PROMPTS_DIR_NAME = "session_prompts"
 
 # Field values. "unset" is the explicit not-yet-decided value for kind and size.
 TASK_UNSET = "unset"
@@ -509,7 +512,17 @@ TASK_AREA_PERSONAL = "personal"
 TASK_AREAS: tuple[str, ...] = (TASK_AREA_PLATFORM, TASK_AREA_WORKFLOW, TASK_AREA_PERSONAL)
 TASK_DEFAULT_CLI_SOURCE = "t"
 TASK_SESSION_SOURCE = "session"
-TASK_GO_BY_VALUES: tuple[str, ...] = ("hook", "dashboard", "cli")
+TASK_GO_BY_HOOK = "hook"
+TASK_GO_BY_REQUEST = "request"
+# `request`: Chris's own prompt already asked for this work; the go quotes his words.
+TASK_GO_BY_VALUES: tuple[str, ...] = (TASK_GO_BY_HOOK, "dashboard", "cli", TASK_GO_BY_REQUEST)
+# A go `--by request` quotes at least this many words from the session's latest prompt (a
+# newer prompt always supersedes an older one), and never stands in for Chris's go on a task
+# whose kind is sending a message.
+TASK_GO_REQUEST_MIN_WORDS = 3
+TASK_GO_REQUEST_PROMPT_WINDOW = 1
+TASK_GO_REQUEST_MAX_QUOTE_CHARS = 300
+TASK_GO_REQUEST_REFUSED_KINDS: tuple[str, ...] = ("message",)
 TASK_MAX_TITLE_CHARS = 200
 
 # Front matter keys, in the order a new task file writes them.
@@ -606,6 +619,14 @@ TASK_PROMPT_CONFUSION_PHRASES: tuple[str, ...] = (
 )
 TASK_ASKED_ABOUT_EXCERPT_CHARS = 400
 TASK_CARD_RULE_MAX_LINES = 15
+# How many of a session's prompts are kept on disk; older ones are dropped.
+TASK_SESSION_PROMPTS_KEPT = 20
+# Text Claude Code itself adds as a user turn; never recorded as something Chris typed.
+TASK_PROMPT_INJECTED_PREFIXES: tuple[str, ...] = (
+    "<task-notification",
+    "<system-reminder",
+    "<local-command",
+)
 
 # Stop hook.
 TASK_STOP_MIN_TOOL_CALLS_WITH_TASK = 3

@@ -21,6 +21,7 @@ from .constants import (
     SPINE_TASKS_DIR_ENV_VAR,
     TASK_CARDS_DIR_NAME,
     TASK_GATE_SINCE_FILE_NAME,
+    TASK_SESSION_PROMPTS_DIR_NAME,
     TASK_SESSIONS_DB_FILE_NAME,
 )
 
@@ -70,6 +71,11 @@ def tasks_dir() -> Path:
 def session_tasks_db_path() -> Path:
     """The sqlite file that binds a session id to the task it is working."""
     return spine_home() / TASK_SESSIONS_DB_FILE_NAME
+
+
+def session_prompts_dir() -> Path:
+    """One file per attended session holding the prompts Chris typed there, newest last."""
+    return spine_home() / TASK_SESSION_PROMPTS_DIR_NAME
 
 
 def task_gate_since_path() -> Path:

@@ -381,7 +381,20 @@ def _start_instructions(*, session_id: str | None) -> str:
         + "--size tiny|small|big [--goal <project>]\n"
         + "  spine task card --id <id printed by start> --stdin   (the card text on stdin)\n"
         + "A lookup or one-line fix is --size tiny and needs no card. A big task also waits "
-        + 'for Chris\'s go. Chris can say "no card" to skip the card for this task.'
+        + "for Chris's go, unless his own prompt already asks for exactly this work (see "
+        + '`spine task go --help`). Chris can say "no card" to skip the card for this task.'
+    )
+
+
+def _request_go_hint(*, task_id: str, session_id: str | None) -> str:
+    """How to record a go from Chris's own words, and when that is not enough."""
+    session = session_id or "<session id>"
+    return (
+        "If his latest prompt already asks for exactly this work, inside a direction he "
+        + "set (fix the findings on his PRs, build the fix he asked for), record go from his "
+        + f'words instead: `spine task go --id {task_id} --by request --session {session} --quote "'
+        + '<his words, exactly as typed>"`. Never for a change of approach, goals or scope, '
+        + "anything sent or posted, a costly run, or a request that reads two ways."
     )
 
 
@@ -391,7 +404,7 @@ def _no_task_problem(*, session_id: str | None, detail: str) -> str:
     )
 
 
-def _task_problem(*, task: Task, transcript: str | None) -> str:
+def _task_problem(*, task: Task, transcript: str | None, session_id: str | None) -> str:
     """Why this task does not yet clear the gate, or "" when it does."""
     if task.size == TASK_SIZE_TINY:
         return ""
@@ -404,7 +417,8 @@ def _task_problem(*, task: Task, transcript: str | None) -> str:
             )
         return (
             f"{label} is big and Chris has not said go yet. Wait for his go on the card; "
-            + "read-only digging can continue meanwhile."
+            + "read-only digging can continue meanwhile. "
+            + _request_go_hint(task_id=task.task_id, session_id=session_id)
         )
     if task.size != TASK_SIZE_BIG and not task.has_card:
         return (
@@ -464,7 +478,9 @@ def _problem(
             + f"{task_id}` if this is still that task)"
         )
         return _Finding(problem=_no_task_problem(session_id=session_id, detail=detail))
-    return _Finding(problem=_task_problem(task=task, transcript=transcript))
+    return _Finding(
+        problem=_task_problem(task=task, transcript=transcript, session_id=session_id)
+    )
 
 
 def check_card(
