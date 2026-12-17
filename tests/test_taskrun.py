@@ -14,10 +14,11 @@ from spine.task import _apply_ask
 from spine.task.messages import add_message, unread
 from spine.task.model import Task
 from spine.task.store import SessionTasks, TaskStore, machine_name
+from spine.taskrun.api import request_card
 from spine.taskrun.config import RunnerConfigError, load_config, parse_config
 from spine.taskrun.launch import ALWAYS_DENIED, LaunchError, LaunchSpec, build_command
 from spine.taskrun.state import Run, RunStore
-from spine.taskrun.tick import Runner, plan_for, tick_lock
+from spine.taskrun.tick import Runner, TickReport, plan_for, tick_lock
 
 SINCE = "2026-12-01T00:00:00-08:00"
 NOW = datetime.fromisoformat("2026-12-10T12:00:00-08:00")
@@ -287,8 +288,8 @@ def test_a_failed_card_run_lands_under_needs_you_and_a_reply_retries(
     assert len(launcher.started) == 2 and launcher.started[1].policy.phase == PHASE_CARD
 
 
-def _answer_first_question(*, task_id: str) -> None:
-    assert main(["task", "answer", "--id", task_id, "--n", "1", "--text", "try it now"]) == 0
+def _answer_first_question(*, task_id: str, text: str = "try it now") -> None:
+    assert main(["task", "answer", "--id", task_id, "--n", "1", "--text", text]) == 0
 
 
 def test_answering_a_failed_card_run_sends_it_back_for_a_card(
@@ -301,10 +302,12 @@ def test_answering_a_failed_card_run_sends_it_back_for_a_card(
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert _stored(task_id=task.task_id).step == "needs_you"
 
-    _answer_first_question(task_id=task.task_id)
+    _answer_first_question(task_id=task.task_id, text="Use blueberry-lab")
     assert _stored(task_id=task.task_id).step == "saved"
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD, PHASE_CARD]
+    assert "Use blueberry-lab" not in launcher.started[0].prompt
+    assert "answer: Use blueberry-lab" in launcher.started[1].prompt
 
 
 def test_answering_a_carded_task_with_no_go_waits_for_the_go(
@@ -430,6 +433,107 @@ def test_answering_a_blocked_work_run_starts_the_work_again(
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert len(launcher.started) == started_before + 1
     assert launcher.started[-1].policy.phase == PHASE_WORK
+
+
+def _approved(*, launcher: FakeLauncher, tmp_path: Path) -> Task:
+    """A task the runner carded and Chris approved, with no work run started yet."""
+    task = _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task.task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().update(task_id=task.task_id, step="go", go_by="dashboard 2026-12-10T11:00:00-08:00")
+    return _stored(task_id=task.task_id)
+
+
+def test_answering_a_task_a_live_session_took_over_leaves_it_with_that_session(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _go_and_start(launcher=launcher, tmp_path=tmp_path)
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task.task_id,
+        structured={"outcome": "done", "result": "Moved it.", "pr_url": "", "questions": []},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    started_before = len(launcher.started)
+
+    assert main(["task", "start", "--id", task.task_id, "--session", "live-1"]) == 0
+    assert main(["task", "ask", "--id", task.task_id, "--question", "Which shelf?"]) == 0
+    _answer_first_question(task_id=task.task_id, text="the top one")
+    answered = _stored(task_id=task.task_id)
+    assert answered.is_runner_carried and answered.go_by
+    assert answered.step == "working"
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert len(launcher.started) == started_before
+
+
+def test_the_runner_leaves_an_approved_task_a_live_session_took_over(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _approved(launcher=launcher, tmp_path=tmp_path)
+    assert main(["task", "bind", "--id", task.task_id, "--session", "live-1"]) == 0
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="take over",
+        change=lambda current: current.with_fields(
+            fields={"step": "go", "owner": f"{machine_name()}:live-1"}
+        ),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD]
+
+
+def test_an_owner_on_another_machine_holds_the_task_too(isolated_env: Path, tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    task = _approved(launcher=launcher, tmp_path=tmp_path)
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="take over elsewhere",
+        change=lambda current: current.with_fields(fields={"owner": "another-machine:live-1"}),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD]
+
+
+def test_a_session_that_moved_to_another_task_no_longer_holds_this_one(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _approved(launcher=launcher, tmp_path=tmp_path)
+    other = _add(source="import", title="Something else")
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="take over",
+        change=lambda current: current.with_fields(fields={"owner": f"{machine_name()}:live-1"}),
+    )
+    assert main(["task", "bind", "--id", other.task_id, "--session", "live-1"]) == 0
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD, PHASE_WORK]
+
+
+def test_the_runner_rechecks_for_a_live_session_just_before_it_starts(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _approved(launcher=launcher, tmp_path=tmp_path)
+    plan = plan_for(task=task, config=_config(), has_session=False)
+    assert plan is not None and plan.phase == PHASE_WORK
+    assert main(["task", "start", "--id", task.task_id, "--session", "live-1"]) == 0
+
+    report = TickReport()
+    assert not _runner(launcher=launcher, tmp_path=tmp_path)._start(plan=plan, report=report)
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD]
+    assert report.lines == [f"{task.task_id}: not started, a live session has it"]
+
+
+def test_handing_a_task_to_the_runner_ends_a_live_sessions_claim(isolated_env: Path) -> None:
+    task = _add(source="session")
+    assert main(["task", "start", "--id", task.task_id, "--session", "live-1"]) == 0
+    assert _stored(task_id=task.task_id).owner
+    handed = request_card(task_id=task.task_id)
+    assert handed.owner == "" and handed.is_runner_carried
 
 
 def test_a_reply_after_the_run_ended_starts_it_again_with_the_message(

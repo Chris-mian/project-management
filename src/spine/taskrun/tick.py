@@ -166,9 +166,11 @@ def _is_auto_card(*, task: Task, config: RunnerConfig, has_session: bool) -> boo
     return False
 
 
-def plan_for(*, task: Task, config: RunnerConfig, has_session: bool) -> Plan | None:
-    """What to start for this task now, or None."""
-    if task.step in TASK_CLOSED_STEPS or task.step == TASK_STEP_SUGGESTED:
+def plan_for(
+    *, task: Task, config: RunnerConfig, has_session: bool, is_live: bool = False
+) -> Plan | None:
+    """What to start for this task now, or None; never for a task a live session took over."""
+    if task.step in TASK_CLOSED_STEPS or task.step == TASK_STEP_SUGGESTED or is_live:
         return None
     pending = tuple(message.text for message in unread(task=task))
     ours = _is_ours(task=task)
@@ -508,14 +510,27 @@ class Runner:
                 continue
             if self._push_on_request(task=task, report=report):
                 continue
-            has_session = bool(self.sessions.sessions_for(task_id=task.task_id))
-            plan = plan_for(task=task, config=self.config, has_session=has_session)
+            bound = self.sessions.sessions_for(task_id=task.task_id)
+            plan = plan_for(
+                task=task,
+                config=self.config,
+                has_session=bool(bound),
+                is_live=task.is_live_carried(bound_sessions=bound, machine=machine_name()),
+            )
             if plan is None:
                 continue
             if not self._guard_holds(report=report):
                 return
             if self._start(plan=plan, report=report):
                 room -= 1
+
+    def _is_live_now(self, *, task_id: str) -> bool:
+        """Whether a live session holds the task as stored now, not as this pass first read it."""
+        task = self.store.get(task_id=task_id)
+        bound = self.sessions.sessions_for(task_id=task_id)
+        return task is not None and task.is_live_carried(
+            bound_sessions=bound, machine=machine_name()
+        )
 
     def _guard_holds(self, *, report: TickReport) -> bool:
         """Whether runs may start: the guard has been shown to stop a run from writing."""
@@ -530,6 +545,9 @@ class Runner:
     def _start(self, *, plan: Plan, report: TickReport) -> bool:
         task_id = plan.task.task_id
         is_card = plan.phase == PHASE_CARD
+        if self._is_live_now(task_id=task_id):
+            report.note(text=f"{task_id}: not started, a live session has it")
+            return False
         try:
             spec = self._card_spec(plan=plan) if is_card else self._work_spec(plan=plan)
             run = self.launcher.start(
