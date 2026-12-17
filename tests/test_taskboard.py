@@ -30,7 +30,15 @@ from spine.task.messages import add_message, mark_read
 from spine.task.model import Task, new_task, parse_task, render_task
 from spine.task.store import TaskStore
 from spine.taskboard import build_board, render_board
-from spine.taskboard.board import about_line, group_key, status_clause
+from spine.taskboard.board import (
+    about_line,
+    build_row,
+    card_part,
+    card_questions,
+    group_key,
+    problem_text,
+    status_clause,
+)
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=timezone(timedelta(hours=-8)))
 LOOPBACK = "127.0.0.1"
@@ -249,7 +257,7 @@ def test_a_suggestion_shows_the_sentence_under_its_title_in_the_terminal() -> No
 
 def test_the_page_shows_what_was_typed_under_a_suggestion() -> None:
     page = render_page()
-    assert "taskSection(taskSaidLabel(t),t.request)" in page
+    assert "(t.card?taskFold:taskSection)(taskSaidLabel(t),t.request)" in page
     assert "startsOpen=t.step==='suggested'" in page
 
 
@@ -580,7 +588,7 @@ def test_routes_say_and_prepare(running_server: ThreadingHTTPServer) -> None:
 
 def test_the_page_has_the_thread_the_reply_box_and_prepare_card() -> None:
     page = render_page()
-    assert "taskSection('messages'" in page
+    assert "taskFold('messages ('" in page
     assert "send more to this task: a correction, an answer, extra context" in page
     assert "taskAct('/api/task/say',{id:t.id,text:text})" in page
     assert "if(TASK_CLOSED_STEPS.includes(t.step))return null;" in page
@@ -685,9 +693,44 @@ def test_about_line_is_the_card_goal_else_the_request(card: str, asked: str, exp
     assert about_line(task=task) == expected
 
 
-def test_panel_puts_the_question_what_it_is_and_where_it_stands_first() -> None:
+def test_panel_leads_with_problem_where_it_is_at_and_needs_you() -> None:
     page = render_page()
-    assert "taskSection('needs your answer',questions)" in page
-    assert "taskSection('what it is',t.about)" in page
-    assert "taskClipped('where it stands',t.result)" in page
+    first = page.index("[taskSection('problem',t.problem),")
+    assert first < page.index("taskWhere(t),", first) < page.index("taskNeeds(t),", first)
+    assert page.index("taskNeeds(t),", first) < page.index("taskFold('card',t.card)", first)
     assert "'no question asked'" in page
+
+
+D65_CARD = (
+    "D65 · Alert on download denials · code · download-policy\n\n"
+    + "Problem: Only one refusal has an alert.\nNothing alerts on the rest.\n\n"
+    + "Goal: Each refusal kind alerts at 2%.\n\n"
+    + "How: Add monitors.\n\n"
+    + "Success criteria:\n- [ ] Monitors exist.\n\n"
+    + "Open questions:\n- Does 2% apply to every monitor? I would use it for all.\n"
+    + "- Leave out not-the-owner refusals? I would.\n"
+)
+
+
+def test_board_row_carries_the_card_problem_and_open_questions() -> None:
+    task = new_task(task_id="T1", title="t", request="alert me", source="t").with_section(
+        name="Card", text=D65_CARD
+    )
+    row = build_row(task=task, now=NOW).as_dict()
+    assert row["problem"] == "Only one refusal has an alert.\nNothing alerts on the rest."
+    assert row["card_questions"] == [
+        "Does 2% apply to every monitor? I would use it for all.",
+        "Leave out not-the-owner refusals? I would.",
+    ]
+
+
+def test_problem_falls_back_to_the_summary_without_a_card() -> None:
+    task = new_task(task_id="T1", title="t", request="Fix the widget\nmore", source="t")
+    assert problem_text(task=task) == "Fix the widget"
+    assert card_questions(card="Problem: x\nGoal: y") == ()
+
+
+def test_card_part_reads_bold_and_heading_styles() -> None:
+    card = "**Problem:** bold one\n### Open questions\n- q1\n**Goal:** g"
+    assert card_part(card=card, name="problem") == "bold one"
+    assert card_part(card=card, name="open questions") == "- q1"

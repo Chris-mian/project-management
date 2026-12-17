@@ -147,6 +147,10 @@ class BoardRow:
     waiting_on_you: bool = False
     # One line on what the task is for: the card's Goal, else the request's first line.
     about: str = ""
+    # The card's Problem, else `about`: the first thing the panel shows.
+    problem: str = ""
+    # The card's Open questions, which wait on Chris's answer before go.
+    card_questions: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -186,6 +190,8 @@ class BoardRow:
             "due": self.due,
             "area": self.area,
             "waiting_on_you": self.waiting_on_you,
+            "problem": self.problem,
+            "card_questions": list(self.card_questions),
         }
 
 
@@ -345,6 +351,41 @@ def checklist(*, card: str) -> tuple[tuple[bool, str], ...]:
         if heading is not None:
             in_done_means = heading in CHECKLIST_HEADINGS
     return tuple(found)
+
+
+def card_part(*, card: str, name: str) -> str:
+    """The text under one card heading, up to the next heading, with any text on the heading
+    line itself after the colon."""
+    found: list[str] = []
+    inside = False
+    for line in card.splitlines():
+        heading = _heading_name(line=line)
+        if heading is not None:
+            if inside:
+                break
+            inside = heading == name
+            if inside:
+                _, _, rest = line.partition(":")
+                found.append(rest.strip(" *_"))
+            continue
+        if inside:
+            found.append(line)
+    return "\n".join(found).strip()
+
+
+def problem_text(*, task: Task) -> str:
+    """What problem the task solves: the card's Problem, else its one-line summary."""
+    return card_part(card=task.section(name=TASK_SECTION_CARD), name="problem") or about_line(
+        task=task
+    )
+
+
+def card_questions(*, card: str) -> tuple[str, ...]:
+    """The card's Open questions, one per bullet, or one per line when not bulleted."""
+    text = card_part(card=card, name="open questions")
+    return tuple(
+        line.strip().removeprefix("- ").strip() for line in text.splitlines() if line.strip()
+    )
 
 
 def _shorten(*, text: str, limit: int = TASKBOARD_CLAUSE_MAX_CHARS) -> str:
@@ -571,6 +612,8 @@ def build_row(*, task: Task, now: datetime, project_area: str = "") -> BoardRow:
         area=task.area or project_area,
         waiting_on_you=waits_on_you(task=task, now=now),
         about=about_line(task=task),
+        problem=problem_text(task=task),
+        card_questions=card_questions(card=task.section(name=TASK_SECTION_CARD)),
     )
 
 

@@ -466,6 +466,43 @@ function taskClipped(label,text){
   return box;
 }
 
+// Where a task stands, in words Chris reads at a glance. Steps that run use the status clause,
+// which names the run; the rest say plainly what has and has not happened.
+const TASK_STEP_PHRASES={suggested:'Suggested, not kept yet.',saved:'Saved, no plan yet.',
+  card_ready:'Plan written, not started.',needs_you:'Stopped, waiting on you.',
+  in_review:'Finished, waiting on your review.',done:'Done.',dropped:'Dropped.'};
+const TASK_RUNNING_STEPS=['go','working'];
+
+function taskWhere(t){
+  let head=TASK_STEP_PHRASES[t.step]||t.status;
+  if(t.step==='saved'&&t.card)head=TASK_STEP_PHRASES.card_ready;
+  if(TASK_RUNNING_STEPS.includes(t.step))head=t.status;
+  return taskClipped("where it's at",[head,t.result].filter(Boolean).join('\\n\\n'));
+}
+
+// What the next move needs from Chris: the action, then every question, numbered so he can
+// answer by number. Before go, the card's open questions count: Go takes their defaults.
+function taskNeeds(t){
+  const asks=(t.questions||[]).slice();
+  const beforeGo=TASK_GO_STEPS.includes(t.step);
+  const cardAsks=beforeGo?(t.card_questions||[]):[];
+  let action='';
+  if(t.step==='card_ready'||(t.step==='saved'&&t.card))
+    action=cardAsks.length?'Say Go to start. Go takes the default in each answer below; '+
+      'send a correction to change one.':'Say Go to start, or send a correction first.';
+  else if(t.step==='saved')action='Prepare a card, or drop it.';
+  else if(t.step==='suggested')action='Keep or discard.';
+  else if(t.held_commit&&TASK_RESTING_STEPS.includes(t.step))
+    action='Say Push to push commit '+t.held_commit+' and open the draft pull request.';
+  else if(t.step==='in_review')
+    action=t.pr?'Review the pull request, then Done.':'Read the result, then Done.';
+  else if(t.step==='needs_you'&&!asks.length)return taskAskless(t.missing);
+  else if(asks.length)action='Answer below.';
+  const all=[...asks,...cardAsks].map((q,i)=>(i+1)+'. '+q);
+  const text=[action,all.join('\\n\\n')].filter(Boolean).join('\\n\\n');
+  return taskSection('needs you',text||'Nothing right now.');
+}
+
 // "you said · Dec 7, 5:12 PM · in widgets": when and where the request was typed.
 function taskSaidLabel(t){
   const parts=['you said'];
@@ -485,7 +522,7 @@ function taskShortTime(stamp){
 
 function taskMessages(t){
   const lines=(t.messages||[]).map(m=>taskShortTime(m.at)+' · '+m.by+': '+m.text);
-  return taskSection('messages',lines.join('\\n'));
+  return taskFold('messages ('+lines.length+')',lines.join('\\n'));
 }
 
 // One line to send the task more: Enter or Send posts it, and the draft survives a reload.
@@ -693,23 +730,18 @@ function renderTaskPanel(){
   const main=taskMainActions(t);
   if(main)head.append(main);
   const body=el('div','kbody');
-  // What the task waits on comes first and stays open; the background folds away.
-  const isBeforeGo=TASK_GO_STEPS.includes(t.step)||t.step==='suggested';
-  const card=isBeforeGo?taskClipped('card',t.card):taskFold('card',t.card);
-  // Read top down in seconds: what you must answer, what the task is, where it stands.
-  const questions=(t.questions||[]).map(q=>'- '+q).join('\\n');
-  const askless=t.step==='needs_you'&&!questions;
-  [taskSection('needs your answer',questions),
-   askless?taskAskless(t.missing):null,
-   isBeforeGo?null:taskSection('what it is',t.about),
-   isBeforeGo?taskSection(taskSaidLabel(t),t.request):null,
-   isBeforeGo?card:null,
-   taskClipped('where it stands',t.result),
-   taskMessages(t),taskReply(t),
-   isBeforeGo?null:card,
-   isBeforeGo?null:taskFold(taskSaidLabel(t),t.request),
+  // Three things first, always open: the problem, where it is at, what it needs from Chris.
+  // The reply box sits under them, since that is where an answer goes. The rest folds away.
+  [taskSection('problem',t.problem),
+   taskWhere(t),
+   taskNeeds(t),
+   taskReply(t),
+   taskMessages(t),
+   taskFold('card',t.card),
+   // With no card yet, what was typed is the task, so it stays open.
+   (t.card?taskFold:taskSection)(taskSaidLabel(t),t.request),
    ...(t.result_files||[]).map(f=>taskFold('file · '+f.name,f.text||f.path)),
-   askless?null:taskFold('what is missing',t.missing)]
+   t.step==='needs_you'&&!(t.questions||[]).length?null:taskFold('what is missing',t.missing)]
     .filter(Boolean).forEach(n=>body.append(n));
   body.append(taskFacts(t),taskActions(t));
   swapIn(panel,[head,body]);
