@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -43,6 +44,11 @@ class RunStore:
     def _path(self, *, task_id: str) -> Path:
         return self.directory / f"{task_id}{RUN_FILE_SUFFIX}"
 
+    def record_path(self, *, task_id: str) -> Path:
+        """The run file. A run's shell waits for its own pid to appear here before it starts
+        work, so a run whose launcher died before saving it never starts."""
+        return self._path(task_id=task_id)
+
     def work_dir(self, *, task_id: str) -> Path:
         """Where a task's prompt, policy and output files go."""
         folder = self.directory / task_id
@@ -50,10 +56,13 @@ class RunStore:
         return folder
 
     def save(self, *, run: Run) -> None:
+        """Write the run file whole or not at all: a pass stopped halfway through must not
+        leave a file that reads as no run while the run goes on."""
         self.directory.mkdir(parents=True, exist_ok=True)
-        self._path(task_id=run.task_id).write_text(
-            json.dumps(asdict(run), indent=2) + "\n", encoding="utf-8"
-        )
+        path = self._path(task_id=run.task_id)
+        partial = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        partial.write_text(json.dumps(asdict(run), indent=2) + "\n", encoding="utf-8")
+        os.replace(partial, path)
 
     def get(self, *, task_id: str) -> Run | None:
         path = self._path(task_id=task_id)

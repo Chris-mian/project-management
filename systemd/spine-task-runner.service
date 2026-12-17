@@ -1,11 +1,26 @@
 # The background runner on Linux: one pass, started every minute by spine-task-runner.timer.
-# Install: copy both files to ~/.config/systemd/user/, then
-#   systemctl --user daemon-reload && systemctl --user enable --now spine-task-runner.timer
-# It does nothing unless task-runner.json exists and lists this machine.
+# Install with systemd/install.sh. It does nothing unless task-runner.json exists and lists
+# this machine.
+#
+# KillMode=process is what keeps a run alive. A pass starts each run in the background and
+# exits; with the default KillMode=control-group systemd would then kill every process the
+# pass left behind, so a run would die the moment the pass that started it ended. With
+# KillMode=process only the pass itself is stopped, and the next pass finds its runs still
+# going.
+#
+# The user manager passes the login shell in SHELL; the runner asks that shell for the PATH a
+# terminal would have. PATH below is the fallback when it cannot.
+#
+# Per-machine values go in ~/.config/spine/task-runner.env, which is optional, for example:
+#   SPINE_TASK_PREFIX=D
 [Unit]
 Description=spine background task runner (one pass)
 
 [Service]
 Type=oneshot
-Environment=SHELL=/usr/bin/zsh
+KillMode=process
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-%h/.config/spine/task-runner.env
 ExecStart=%h/.local/bin/spine taskrun tick
+StandardOutput=append:%h/.local/state/spine/task-runner.log
+StandardError=append:%h/.local/state/spine/task-runner.log

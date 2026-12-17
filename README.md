@@ -315,6 +315,52 @@ The sweep runs through `bin/run-refresh.sh`, which reads the Anthropic key from
 step would report itself unavailable on every run. A sweep with no key still indexes; its output
 line says `classifier unavailable` instead of a count.
 
+On Linux the background task runner runs as a systemd user timer instead.
+`systemd/install.sh` copies `spine-task-runner.service` and `.timer` to
+`${XDG_CONFIG_HOME:-~/.config}/systemd/user/`, reloads systemd and enables the timer. It
+installs other units only when named (`./systemd/install.sh spine-reviews`). Re-running it
+is safe: it replaces a unit file it wrote earlier and restarts only units whose file changed.
+A unit file edited in place, or put there by hand, is left alone with a warning so local
+flags survive; `--force` replaces it and keeps the old one as `<unit>.bak-<time>`.
+
+```sh
+./systemd/install.sh
+systemctl --user list-timers | grep spine     # when the next pass fires
+tail -f ~/.local/state/spine/task-runner.log
+```
+
+The runner service has `KillMode=process`. A pass starts each run in the background and then
+exits, and without that line systemd would kill the runs along with it. A run waits for the
+pass to save its run file before it does anything; if the service restarts between the two,
+the run gives up within 30 seconds and the next pass starts the task again, so one task never
+has two runs. Values that differ from one machine to the next, such as
+`SPINE_TASK_PREFIX=D`, go in `~/.config/spine/task-runner.env` (that path, whatever
+`XDG_CONFIG_HOME` says), which the service reads if it exists. As on macOS, the runner does
+nothing unless `task-runner.json` lists the machine.
+
+To remove it, turn dispatch off first: take this machine out of `enabled_on` in
+`task-runner.json` (in the settings folder, `$SPINE_CLAUDE_CONFIG_DIR`). A run that finishes
+starts `spine taskrun tick` itself, not through systemd, so while the machine is listed that
+pass would start the next waiting task even with the units gone. Then remove the units and the
+installer's copies of them:
+
+```sh
+systemctl --user disable --now spine-task-runner.timer
+rm "${XDG_CONFIG_HOME:-$HOME/.config}"/systemd/user/spine-task-runner.{service,timer}
+rm ~/.local/state/spine/installed-units/spine-task-runner.{service,timer}
+systemctl --user daemon-reload
+```
+
+Neither step stops work already going. `spine taskrun status` lists it; each run goes on to its
+end in its own process group. With the machine out of `enabled_on` nothing here files a
+result, so a run that ends leaves its output in `$SPINE_HOME/taskrun/<task>/` (by default
+`${XDG_STATE_HOME:-~/.local/state}/spine/taskrun/`) and its task stays in working. To keep
+that work, wait until the status reads `no background runs on this machine` before turning
+dispatch off, and check again just before, since a run that ends may start the next waiting
+task. To drop it, end each run after turning dispatch off with `kill -TERM -- -<pid>`, the pid
+being in `$SPINE_HOME/taskrun/<task>.run.json`; its task stays in working until the runner is
+on here again, which files it as ended without a result.
+
 To run it by hand, or to see what a sweep would report:
 
 ```sh

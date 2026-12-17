@@ -44,7 +44,14 @@ DROPPED_ENV_VARS = ("ANTHROPIC_API_KEY", "SPINE_TASK_ID")
 # The run is started by a small shell that, once the run ends, starts a runner pass that
 # waits for the shell to exit and then files the result: no wait for the next minute.
 # The pass drops the variables that mark a process as part of a run.
+#
+# First the shell waits for the run file to name its own pid, and exits without starting the
+# run if it never does: a pass stopped between starting the shell and saving the file leaves
+# no record, the next pass starts the task again, and only that second run goes ahead.
 SETTLE_SHELL = "/bin/sh"
+CONFIRM_WAIT_SECONDS = 30
+CONFIRM_POLL_SECONDS = "0.1"
+CONFIRM_POLLS_PER_SECOND = 10
 RUN_MARKER_ENV_VARS = (
     POLICY_ENV_VAR,
     GUARD_LOG_ENV_VAR,
@@ -52,7 +59,11 @@ RUN_MARKER_ENV_VARS = (
     KICK_DISABLED_ENV_VAR,
 )
 SETTLE_SCRIPT = (
-    'spine="$1"; shift; "$@"; status=$?; '
+    'spine="$1"; run_file="$2"; polls="$3"; shift 3; '
+    + 'until grep -Eq "\\"pid\\": $$([^0-9]|\\$)" "$run_file" 2>/dev/null; do '
+    + 'polls=$((polls - 1)); [ "$polls" -gt 0 ] || exit 0; '
+    + f"sleep {CONFIRM_POLL_SECONDS}; done; "
+    + '"$@"; status=$?; '
     + "env "
     + " ".join(f"-u {name}" for name in RUN_MARKER_ENV_VARS)
     + ' "$spine" taskrun tick --after-pid "$$" </dev/null >/dev/null 2>&1 & '
@@ -324,9 +335,23 @@ def build_command(
     ]
 
 
-def settle_when_done(*, command: list[str], spine: str) -> list[str]:
-    """`command` run by a shell that starts a runner pass once the command has ended."""
-    return [SETTLE_SHELL, "-c", SETTLE_SCRIPT, SETTLE_SCRIPT_NAME, spine, *command]
+def settle_when_done(
+    *, command: list[str], spine: str, run_file: Path, confirm_seconds: int = CONFIRM_WAIT_SECONDS
+) -> list[str]:
+    """`command` run by a shell that first waits up to `confirm_seconds` for `run_file` to
+    name the shell's pid (and exits without running anything if it never does), then starts
+    a runner pass once the command has ended."""
+    polls = max(1, confirm_seconds * CONFIRM_POLLS_PER_SECOND)
+    return [
+        SETTLE_SHELL,
+        "-c",
+        SETTLE_SCRIPT,
+        SETTLE_SCRIPT_NAME,
+        spine,
+        str(run_file),
+        str(polls),
+        *command,
+    ]
 
 
 def child_environment(
@@ -346,7 +371,13 @@ def child_environment(
 
 
 class ProcessLauncher:
-    """Runs `claude -p` as a detached process and finds it again by its session id."""
+    """Runs `claude -p` as a detached process and finds it again by its session id.
+
+    The process does nothing until the caller saves the returned run in `runs`; see
+    SETTLE_SCRIPT."""
+
+    def __init__(self, *, confirm_seconds: int = CONFIRM_WAIT_SECONDS) -> None:
+        self.confirm_seconds = confirm_seconds
 
     def start(self, *, spec: LaunchSpec, runs: RunStore, claude_binary: str) -> Run:
         search_path = shell_path()
@@ -365,7 +396,10 @@ class ProcessLauncher:
             (folder / GUARD_LOG_FILE_NAME).unlink(missing_ok=True)
         spine = spine_binary(search_path=search_path)
         command = settle_when_done(
-            command=build_command(spec=spec, claude_binary=binary, spine=spine), spine=spine
+            command=build_command(spec=spec, claude_binary=binary, spine=spine),
+            spine=spine,
+            run_file=runs.record_path(task_id=spec.task_id),
+            confirm_seconds=self.confirm_seconds,
         )
         environment = child_environment(
             task_id=spec.task_id,
