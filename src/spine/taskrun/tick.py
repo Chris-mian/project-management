@@ -572,6 +572,7 @@ class Runner:
                 )
             report.note(text=f"{task_id}: could not start: {problem}")
             return False
+        # The run does nothing until this file names its pid (see launch.SETTLE_SCRIPT).
         self.runs.save(run=run)
         self.store.edit(
             task_id=task_id,

@@ -621,9 +621,11 @@ def test_a_request_to_go_again_during_a_pass_starts_what_arrived(tmp_path: Path)
 def test_a_run_is_wrapped_so_its_end_starts_a_pass() -> None:
     from spine.taskrun.launch import RUN_MARKER_ENV_VARS, settle_when_done
 
-    wrapped = settle_when_done(command=["claude", "-p"], spine="/bin/spine")
+    wrapped = settle_when_done(
+        command=["claude", "-p"], spine="/bin/spine", run_file=Path("/state/T1.run.json")
+    )
     assert wrapped[:2] == ["/bin/sh", "-c"]
-    assert wrapped[-3:] == ["/bin/spine", "claude", "-p"]
+    assert wrapped[-5:] == ["/bin/spine", "/state/T1.run.json", "300", "claude", "-p"]
     script = wrapped[2]
     assert '"$spine" taskrun tick --after-pid "$$"' in script
     assert script.rstrip().endswith('exit "$status"'), "the run's own exit code is kept"
