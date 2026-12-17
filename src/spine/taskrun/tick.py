@@ -6,6 +6,7 @@ minute and again whenever a task or message arrives.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -34,7 +35,7 @@ from ..guard.hardstops import TRUST_FULL, RepoRule
 from ..guard.worker import PHASE_CARD, PHASE_WORK, RunPolicy, hard_stops_logged
 from ..paths import claude_config_dir, task_cards_dir, tasks_dir, visible_files
 from ..task import _apply_ask
-from ..task.messages import AUTHOR_YOU, MESSAGES_READ_FIELD, messages, unread
+from ..task.messages import AUTHOR_YOU, MESSAGES_READ_FIELD, mark_read, messages, unread
 from ..task.model import Task, now_stamp
 from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_name
 from ..task.sync import sync
@@ -542,6 +543,14 @@ class Runner:
             )
         except (LaunchError, WorktreeError) as problem:
             self._fail(task_id=task_id, is_card=is_card, detail=str(problem))
+            # The messages that asked for this try count as used: without this the next pass
+            # sees them unread, tries again, fails the same way, and loops until Chris replies.
+            with contextlib.suppress(TaskNotFoundError):
+                self.store.edit(
+                    task_id=task_id,
+                    message="start failed",
+                    change=lambda task: mark_read(task=task),
+                )
             report.note(text=f"{task_id}: could not start: {problem}")
             return False
         self.runs.save(run=run)

@@ -676,3 +676,39 @@ def test_a_kick_does_nothing_where_the_runner_is_off_and_no_wake_is_set(isolated
 
     _write_config(isolated=isolated_env, settings={"enabled_on": ["elsewhere"], "since": SINCE})
     assert kick_command() == []
+
+
+def test_a_reply_whose_run_cannot_start_is_not_retried_every_pass(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="card",
+        change=lambda current: current.with_section(name="Card", text=CARD_TEXT).with_fields(
+            fields={
+                "kind": "code",
+                "repo": "elsewhere",
+                "step": "needs_you",
+                "go_by": "dashboard 2026-12-10T11:00:00-08:00",
+                "run": "background",
+                "owner": f"{machine_name()}:runner",
+            }
+        ),
+    )
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="say",
+        change=lambda current: add_message(task=current, author="you", text="try again"),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    first = _stored(task_id=task.task_id)
+    assert first.step == "needs_you" and "elsewhere" in first.section(name="Needs you")
+    assert unread(task=first) == ()
+    log_lines = first.section(name="Log").count("background run failed")
+    for _ in range(3):
+        _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert _stored(task_id=task.task_id).section(name="Log").count("background run failed") == (
+        log_lines
+    )

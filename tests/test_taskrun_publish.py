@@ -786,3 +786,39 @@ def test_a_run_that_is_not_code_is_never_published(tmp_path: Path) -> None:
     )
     runner().tick()
     assert asked == [] and _stored(task_id=task.task_id).step == "in_review"
+
+
+def _widgets(*, repo: Path, setup: list[str]) -> object:
+    config = parse_config(
+        text=json.dumps({"repos": {"widgets": {"path": str(repo), "setup": setup}}})
+    )
+    return config.repo(key="widgets")
+
+
+def test_setup_lines_run_through_a_shell(repo: Path) -> None:
+    path, _ = ensure_worktree(
+        repo=_widgets(repo=repo, setup=["mkdir -p sub && cd sub && touch made"]),
+        task=_add(),
+        prefix="task",
+    )
+    assert (path / "sub" / "made").is_file()
+
+
+def test_a_worktree_left_by_a_failed_setup_is_taken_back(repo: Path) -> None:
+    task = _add()
+    with pytest.raises(WorktreeError, match="failed"):
+        ensure_worktree(repo=_widgets(repo=repo, setup=["false"]), task=task, prefix="task")
+    path, branch = ensure_worktree(
+        repo=_widgets(repo=repo, setup=["touch second-try"]), task=task, prefix="task"
+    )
+    assert (path / "second-try").is_file()
+    assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=path).strip() == branch
+
+
+def test_a_folder_that_is_not_the_task_worktree_is_refused(repo: Path, tmp_path: Path) -> None:
+    task = _add()
+    widgets = _widgets(repo=repo, setup=[])
+    path, _ = ensure_worktree(repo=widgets, task=task, prefix="task")
+    _git("checkout", "-b", "someone/else", cwd=path)
+    with pytest.raises(WorktreeError, match="not this task's worktree"):
+        ensure_worktree(repo=widgets, task=task, prefix="task")
