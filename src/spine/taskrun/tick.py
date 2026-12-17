@@ -35,7 +35,13 @@ from ..guard.hardstops import TRUST_FULL, RepoRule
 from ..guard.worker import PHASE_CARD, PHASE_WORK, RunPolicy, hard_stops_logged
 from ..paths import claude_config_dir, task_cards_dir, tasks_dir, visible_files
 from ..task import _apply_ask
-from ..task.messages import AUTHOR_YOU, MESSAGES_READ_FIELD, mark_read, messages, unread
+from ..task.messages import (
+    AUTHOR_YOU,
+    MESSAGES_READ_FIELD,
+    messages,
+    owner_message_count,
+    unread,
+)
 from ..task.model import Task, now_stamp
 from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_name
 from ..task.sync import sync
@@ -51,6 +57,7 @@ from .constants import (
     FIELD_REPO,
     FIELD_RUN,
     FIELD_SESSION,
+    FIELD_START_FAILED_AT,
     FIELD_STARTED,
     FIELD_STATE,
     HELD_FILE_NAME,
@@ -172,27 +179,36 @@ def _is_auto_card(*, task: Task, config: RunnerConfig, has_session: bool) -> boo
     return False
 
 
+def _failed_at(*, task: Task) -> int:
+    """`start_failed_at` as a number; 0 when missing or unreadable."""
+    try:
+        return max(0, int(task.field(key=FIELD_START_FAILED_AT)))
+    except ValueError:
+        return 0
+
+
 def plan_for(*, task: Task, config: RunnerConfig, has_session: bool) -> Plan | None:
     """What to start for this task now, or None."""
     if task.step in TASK_CLOSED_STEPS or task.step == TASK_STEP_SUGGESTED:
         return None
     pending = tuple(message.text for message in unread(task=task))
+    has_new_reply = bool(pending) and owner_message_count(task=task) > _failed_at(task=task)
     ours = _is_ours(task=task)
     if not task.has_card:
         wants_card = ours or _is_auto_card(task=task, config=config, has_session=has_session)
         if task.step == TASK_STEP_SAVED and wants_card:
             return Plan(task=task, phase=PHASE_CARD, messages=pending)
         # A reply on a task whose card failed asks for another try.
-        if task.step == TASK_STEP_NEEDS_YOU and ours and pending:
+        if task.step == TASK_STEP_NEEDS_YOU and ours and has_new_reply:
             return Plan(task=task, phase=PHASE_CARD, messages=pending)
         return None
     if not ours:
         return None
     if task.step in STEPS_BEFORE_GO:
-        return Plan(task=task, phase=PHASE_CARD, messages=pending) if pending else None
+        return Plan(task=task, phase=PHASE_CARD, messages=pending) if has_new_reply else None
     if task.step == TASK_STEP_GO:
         return Plan(task=task, phase=PHASE_WORK, messages=pending) if task.go_by else None
-    if task.step in STEPS_AFTER_GO and pending:
+    if task.step in STEPS_AFTER_GO and has_new_reply:
         return Plan(task=task, phase=PHASE_WORK, messages=pending, is_resume=True)
     return None
 
@@ -543,13 +559,16 @@ class Runner:
             )
         except (LaunchError, WorktreeError) as problem:
             self._fail(task_id=task_id, is_card=is_card, detail=str(problem))
-            # The messages that asked for this try count as used: without this the next pass
-            # sees them unread, tries again, fails the same way, and loops until Chris replies.
+            # Remember how many replies this try had: only a later reply asks for another try,
+            # and every unread reply still goes to the next run that starts.
+            asked_by = owner_message_count(task=plan.task)
             with contextlib.suppress(TaskNotFoundError):
                 self.store.edit(
                     task_id=task_id,
                     message="start failed",
-                    change=lambda task: mark_read(task=task),
+                    change=lambda task: task.with_fields(
+                        fields={FIELD_START_FAILED_AT: str(asked_by)}
+                    ),
                 )
             report.note(text=f"{task_id}: could not start: {problem}")
             return False
@@ -767,6 +786,7 @@ def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
         FIELD_MACHINE: machine_name(),
         FIELD_STARTED: run.started_at,
         MESSAGES_READ_FIELD: str(handed_over),
+        FIELD_START_FAILED_AT: "",
     }
     if not is_card:
         fields.update({"step": TASK_STEP_WORKING, FIELD_SESSION: run.session_id})

@@ -705,10 +705,22 @@ def test_a_reply_whose_run_cannot_start_is_not_retried_every_pass(
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     first = _stored(task_id=task.task_id)
     assert first.step == "needs_you" and "elsewhere" in first.section(name="Needs you")
-    assert unread(task=first) == ()
+    assert [message.text for message in unread(task=first)] == ["try again"], (
+        "a failed start must not use up the reply"
+    )
+    assert first.field(key="start_failed_at") == "1"
     log_lines = first.section(name="Log").count("background run failed")
     for _ in range(3):
         _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert _stored(task_id=task.task_id).section(name="Log").count("background run failed") == (
         log_lines
     )
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="say",
+        change=lambda current: add_message(task=current, author="you", text="retry now"),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert _stored(task_id=task.task_id).section(name="Log").count("background run failed") == (
+        log_lines + 1
+    ), "a later reply asks for another try"

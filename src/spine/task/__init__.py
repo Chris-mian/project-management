@@ -320,6 +320,9 @@ def _handle_step(args: argparse.Namespace) -> int:
 
 
 def _apply_ask(*, task: Task, question: str) -> Task:
+    question = " ".join(question.split())
+    if not question:
+        raise InvalidTaskValueError("a question cannot be empty")
     # A question already open is not asked twice: a run that keeps stopping on the same
     # error must not bury the list under copies of it.
     if (False, question) not in task.questions():

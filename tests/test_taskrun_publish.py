@@ -822,3 +822,31 @@ def test_a_folder_that_is_not_the_task_worktree_is_refused(repo: Path, tmp_path:
     _git("checkout", "-b", "someone/else", cwd=path)
     with pytest.raises(WorktreeError, match="not this task's worktree"):
         ensure_worktree(repo=widgets, task=task, prefix="task")
+
+
+def test_a_leftover_worktree_with_local_changes_is_not_taken(repo: Path) -> None:
+    task = _add()
+    with pytest.raises(WorktreeError, match="failed"):
+        ensure_worktree(repo=_widgets(repo=repo, setup=["false"]), task=task, prefix="task")
+    path = repo.parent / f"{repo.name}-{BRANCH.replace('/', '-')}"
+    (path / "notes.txt").write_text("someone's edit")
+    with pytest.raises(WorktreeError, match="not this task's worktree"):
+        ensure_worktree(repo=_widgets(repo=repo, setup=[]), task=task, prefix="task")
+
+
+def test_a_leftover_worktree_with_its_own_commit_is_not_taken(repo: Path) -> None:
+    task = _add()
+    with pytest.raises(WorktreeError, match="failed"):
+        ensure_worktree(repo=_widgets(repo=repo, setup=["false"]), task=task, prefix="task")
+    path = repo.parent / f"{repo.name}-{BRANCH.replace('/', '-')}"
+    _commit(cwd=path, file_name="work.txt")
+    with pytest.raises(WorktreeError, match="not this task's worktree"):
+        ensure_worktree(repo=_widgets(repo=repo, setup=[]), task=task, prefix="task")
+
+
+def test_an_unreadable_git_pointer_is_refused_not_raised(repo: Path, tmp_path: Path) -> None:
+    folder = tmp_path / "odd"
+    folder.mkdir()
+    (folder / ".git").write_bytes(b"\xff\xfe not text")
+    with pytest.raises(WorktreeError):
+        git_internals(worktree=folder, repo=repo)

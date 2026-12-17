@@ -253,3 +253,11 @@ def test_ask_does_not_repeat_an_open_question(capsys: pytest.CaptureFixture[str]
     run(capsys, "answer", "--id", "T1", "--n", "1", "--text", "prod")
     _, lines = run(capsys, "ask", "--id", "T1", "--question", "Which env?")
     assert lines == ["T1\t2"], "an answered question may be asked again"
+
+
+def test_ask_refuses_an_empty_question_and_matches_spacing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run(capsys, "add", "x")
+    assert main(["task", "ask", "--id", "T1", "--question", "   "]) == EXIT_BAD_VALUE
+    assert TaskStore().get(task_id="T1").step != "needs_you"

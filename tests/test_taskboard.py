@@ -687,7 +687,7 @@ def test_about_line_is_the_card_goal_else_the_request(card: str, asked: str, exp
 
 def test_panel_puts_the_question_what_it_is_and_where_it_stands_first() -> None:
     page = render_page()
-    assert "taskClipped('needs your answer',questions)" in page
+    assert "taskSection('needs your answer',questions)" in page
     assert "taskSection('what it is',t.about)" in page
     assert "taskClipped('where it stands',t.result)" in page
     assert "'no question asked'" in page

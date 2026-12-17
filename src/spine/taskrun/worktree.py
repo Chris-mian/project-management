@@ -76,7 +76,7 @@ def git_internals(*, worktree: Path, repo: Path) -> tuple[str, ...]:
     pointer = worktree / GIT_DIR_NAME
     try:
         text = pointer.read_text(encoding="utf-8").strip()
-    except OSError as cause:
+    except (OSError, UnicodeDecodeError) as cause:
         raise WorktreeError(f"{worktree} is not a git worktree: {cause}") from cause
     own = Path(text.removeprefix(GIT_POINTER_PREFIX).strip())
     shared = repo / GIT_DIR_NAME
@@ -149,20 +149,29 @@ def ensure_worktree(*, repo: RepoConfig, task: Task, prefix: str) -> tuple[Path,
 
 
 def _is_own_worktree(*, path: Path, repo: RepoConfig, branch: str) -> bool:
-    """Whether `path` is a worktree of `repo` with `branch` checked out."""
+    """Whether `path` is a worktree of `repo` on `branch` with nothing of anyone's in it yet:
+    no uncommitted change and no commit beyond the repo's base."""
     try:
         git_internals(worktree=path, repo=repo.path)
     except WorktreeError:
         return False
+    checked_out = _git_output(arguments=["rev-parse", "--abbrev-ref", "HEAD"], cwd=path)
+    changes = _git_output(arguments=["status", "--porcelain"], cwd=path)
+    ahead = _git_output(arguments=["rev-list", "--count", f"{repo.base}..HEAD"], cwd=path)
+    return checked_out == branch and changes == "" and ahead == "0"
+
+
+def _git_output(*, arguments: list[str], cwd: Path) -> str | None:
+    """A git command's trimmed output, or None when it could not run or failed."""
     try:
-        checked_out = subprocess.run(
-            [GIT, "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=path,
+        done = subprocess.run(
+            [GIT, *arguments],
+            cwd=cwd,
             capture_output=True,
             text=True,
             timeout=GIT_TIMEOUT_SECONDS,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return False
-    return checked_out.returncode == 0 and checked_out.stdout.strip() == branch
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None

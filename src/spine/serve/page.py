@@ -699,7 +699,7 @@ function renderTaskPanel(){
   // Read top down in seconds: what you must answer, what the task is, where it stands.
   const questions=(t.questions||[]).map(q=>'- '+q).join('\\n');
   const askless=t.step==='needs_you'&&!questions;
-  [taskClipped('needs your answer',questions),
+  [taskSection('needs your answer',questions),
    askless?taskAskless(t.missing):null,
    isBeforeGo?null:taskSection('what it is',t.about),
    isBeforeGo?taskSection(taskSaidLabel(t),t.request):null,

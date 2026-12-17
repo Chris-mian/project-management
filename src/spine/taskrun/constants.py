@@ -69,3 +69,6 @@ GIT_TIMEOUT_SECONDS = 180
 SETUP_TIMEOUT_SECONDS = 900
 PROCESS_CHECK_TIMEOUT_SECONDS = 10
 FAILURE_DETAIL_MAX_CHARS = 300
+
+# Owner messages on the task when a start last failed; only a later reply asks for another try.
+FIELD_START_FAILED_AT = "start_failed_at"
