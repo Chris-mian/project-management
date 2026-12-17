@@ -221,3 +221,35 @@ def test_step_hands_over_new_messages_once(capsys: pytest.CaptureFixture[str]) -
     ]
     assert run(capsys, "step", "--id", "T1")[1] == ["T1\tworking"]
     assert run(capsys, "inbox", "--id", "T1") == (0, [])
+
+
+def test_step_refuses_needs_you_without_a_question(capsys: pytest.CaptureFixture[str]) -> None:
+    run(capsys, "add", "x")
+    run(capsys, "step", "--id", "T1", "--step", "working")
+    code = main(["task", "step", "--id", "T1", "--step", "needs_you", "--missing", "a count"])
+    error = capsys.readouterr().err
+    assert code == EXIT_BAD_VALUE
+    assert "spine task ask --id T1" in error
+    task = TaskStore().get(task_id="T1")
+    assert task.step == "working", "a refused step must change nothing"
+    assert task.section(name="Missing") == ""
+
+
+def test_step_to_needs_you_is_fine_once_a_question_is_open(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run(capsys, "add", "x")
+    run(capsys, "ask", "--id", "T1", "--question", "Which env?")
+    run(capsys, "step", "--id", "T1", "--step", "working")
+    code, lines = run(capsys, "step", "--id", "T1", "--step", "needs_you")
+    assert (code, lines) == (0, ["T1\tneeds_you"])
+
+
+def test_ask_does_not_repeat_an_open_question(capsys: pytest.CaptureFixture[str]) -> None:
+    run(capsys, "add", "x")
+    run(capsys, "ask", "--id", "T1", "--question", "Which env?")
+    _, lines = run(capsys, "ask", "--id", "T1", "--question", "Which   env?")
+    assert lines == ["T1\t1"]
+    run(capsys, "answer", "--id", "T1", "--n", "1", "--text", "prod")
+    _, lines = run(capsys, "ask", "--id", "T1", "--question", "Which env?")
+    assert lines == ["T1\t2"], "an answered question may be asked again"

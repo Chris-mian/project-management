@@ -108,6 +108,11 @@ ANSWERED_QUESTION_TEMPLATE = "- [x] {question} — answer: {answer}"
 UNANSWERED_QUESTION_PREFIX = "- [ ] "
 QUESTION_LINE_PATTERN = re.compile(r"^- \[[ xX]\] ")
 NEW_MESSAGES_HEADING = "New messages for this task:"
+NEEDS_YOU_WITHOUT_QUESTION = (
+    "{task_id} cannot wait on Chris without a question he can answer. Run "
+    + '`spine task ask --id {task_id} --question "<one line Chris can answer>"` instead; '
+    + "it sets the step to needs_you."
+)
 
 Handler = Callable[[argparse.Namespace], int]
 
@@ -289,6 +294,8 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
         args=args, names=("step", "pr", "branch", "worktree", "ticket", *PLANNING_FIELDS)
     )
     task = task.with_fields(fields=updates)
+    if args.step == TASK_STEP_NEEDS_YOU and task.open_question_count == 0:
+        raise InvalidTaskValueError(NEEDS_YOU_WITHOUT_QUESTION.format(task_id=task.task_id))
     return task.with_log_entry(event=f"step {task.step}")
 
 
@@ -310,9 +317,12 @@ def _handle_step(args: argparse.Namespace) -> int:
 
 
 def _apply_ask(*, task: Task, question: str) -> Task:
-    task = task.with_line_appended(
-        name=TASK_SECTION_NEEDS_YOU, line=f"{UNANSWERED_QUESTION_PREFIX}{question}"
-    )
+    # A question already open is not asked twice: a run that keeps stopping on the same
+    # error must not bury the list under copies of it.
+    if (False, question) not in task.questions():
+        task = task.with_line_appended(
+            name=TASK_SECTION_NEEDS_YOU, line=f"{UNANSWERED_QUESTION_PREFIX}{question}"
+        )
     return task.with_fields(fields={"step": TASK_STEP_NEEDS_YOU}).with_log_entry(event="asked")
 
 

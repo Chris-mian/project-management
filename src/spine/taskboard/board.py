@@ -96,6 +96,9 @@ DONE_MEANS_HEADING = "done means"
 # The checklist heading of cards written since 2026-12-15; "done means" is kept for older ones.
 CHECKLIST_HEADINGS = frozenset({DONE_MEANS_HEADING, "success criteria"})
 URL_PREFIXES = ("http://", "https://")
+# The card line that says what a task is for, read into the panel's one-line summary.
+GOAL_LINE_PATTERN = re.compile(r"^\s*[*_]*goal[*_]*\s*:\s*[*_]*\s*(.*)$", re.IGNORECASE)
+NO_QUESTION_CLAUSE = "needs you, but no question asked"
 ELLIPSIS = "…"
 CLAUSE_SEPARATOR = " · "
 
@@ -142,6 +145,8 @@ class BoardRow:
     area: str = ""
     # The next move is Chris's: see `waits_on_you`.
     waiting_on_you: bool = False
+    # One line on what the task is for: the card's Goal, else the request's first line.
+    about: str = ""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -158,6 +163,7 @@ class BoardRow:
             "age": self.age,
             "stale": self.stale,
             "card": self.card,
+            "about": self.about,
             "result": self.result,
             "missing": self.missing,
             "questions": list(self.questions),
@@ -443,6 +449,15 @@ def _held_clause(*, task: Task, held_commit: str) -> str:
     return HELD_CLAUSE + asked
 
 
+def about_line(*, task: Task) -> str:
+    """What the task is for in one line: the card's Goal, else the request's first line."""
+    for line in task.section(name=TASK_SECTION_CARD).splitlines():
+        match = GOAL_LINE_PATTERN.match(line)
+        if match is not None and match.group(1).strip(" *_"):
+            return match.group(1).strip(" *_")
+    return _first_line(text=task.request)
+
+
 def status_clause(*, task: Task, held_commit: str = "") -> str:
     """One short clause saying where the task stands."""
     step = task.step
@@ -459,7 +474,8 @@ def status_clause(*, task: Task, held_commit: str = "") -> str:
     if step == TASK_STEP_CARD_READY:
         return "card ready, say go"
     if step == TASK_STEP_NEEDS_YOU:
-        return "needs you"
+        missing = _first_line(text=task.section(name=TASK_SECTION_MISSING))
+        return _shorten(text=CLAUSE_SEPARATOR.join(filter(None, (NO_QUESTION_CLAUSE, missing))))
     if step == TASK_STEP_GO:
         in_background = task.field(key=FIELD_RUN) == RUN_BACKGROUND
         return BACKGROUND_GO_CLAUSE if in_background else SESSION_GO_CLAUSE
@@ -554,6 +570,7 @@ def build_row(*, task: Task, now: datetime, project_area: str = "") -> BoardRow:
         due=task.due,
         area=task.area or project_area,
         waiting_on_you=waits_on_you(task=task, now=now),
+        about=about_line(task=task),
     )
 
 

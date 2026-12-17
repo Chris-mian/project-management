@@ -437,6 +437,15 @@ function taskSection(label,text){
   return box;
 }
 
+// Waiting on you with no question on file: say so, and show what the agent left as missing.
+function taskAskless(missing){
+  const box=el('div');
+  box.append(el('p','eyebrow',''),el('pre',null,missing||'Nothing recorded as missing either.'));
+  box.firstChild.append(el('span','sev problem','no question asked'),
+    document.createTextNode(' what the agent says is missing'));
+  return box;
+}
+
 // A section shut until asked for: background, not what the task is waiting on.
 function taskFold(label,text){
   if(!text)return null;
@@ -687,15 +696,20 @@ function renderTaskPanel(){
   // What the task waits on comes first and stays open; the background folds away.
   const isBeforeGo=TASK_GO_STEPS.includes(t.step)||t.step==='suggested';
   const card=isBeforeGo?taskClipped('card',t.card):taskFold('card',t.card);
-  [taskSection('needs your answer',(t.questions||[]).map(q=>'- '+q).join('\\n')),
+  // Read top down in seconds: what you must answer, what the task is, where it stands.
+  const questions=(t.questions||[]).map(q=>'- '+q).join('\\n');
+  const askless=t.step==='needs_you'&&!questions;
+  [taskClipped('needs your answer',questions),
+   askless?taskAskless(t.missing):null,
+   isBeforeGo?null:taskSection('what it is',t.about),
    isBeforeGo?taskSection(taskSaidLabel(t),t.request):null,
    isBeforeGo?card:null,
-   taskClipped('result',t.result),
+   taskClipped('where it stands',t.result),
    taskMessages(t),taskReply(t),
    isBeforeGo?null:card,
    isBeforeGo?null:taskFold(taskSaidLabel(t),t.request),
    ...(t.result_files||[]).map(f=>taskFold('file · '+f.name,f.text||f.path)),
-   taskFold('what is missing',t.missing)]
+   askless?null:taskFold('what is missing',t.missing)]
     .filter(Boolean).forEach(n=>body.append(n));
   body.append(taskFacts(t),taskActions(t));
   swapIn(panel,[head,body]);
