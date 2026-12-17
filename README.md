@@ -100,7 +100,13 @@ any time records a correction against the session's task. Corrections feed each 
 
 **The gate.** A session cannot edit files or launch agents until its task is on record. A tiny
 task passes straight away, a small one once its card is on file, and a big one only after you
-say `go`. Saying `no card` switches the gate off for that one task. Sessions that are not an
+say `go`. When your own message already asks for exactly that work, inside a direction you set
+("fix the findings on my PRs"), the session records the go from your words with
+`spine task go --by request --session <id> --quote "<your words>"`. The quote has to be in one of
+your last three messages in that session, as the prompt hook saw them, and it goes in the task's
+log. It is refused for a task that sends or posts something, a task with an open question for
+you, and a task with no card. A change of approach, goals or scope still waits for you.
+Saying `no card` switches the gate off for that one task. Sessions that are not an
 attended terminal are warned, not stopped. `SPINE_TASK_GATE=off` disables it.
 
 ```sh

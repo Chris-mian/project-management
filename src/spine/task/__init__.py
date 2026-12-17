@@ -19,6 +19,7 @@ from ..constants import (
     TASK_FIELD_AREA,
     TASK_FIELD_DUE,
     TASK_FIELD_PRIORITY,
+    TASK_GO_BY_REQUEST,
     TASK_GO_BY_VALUES,
     TASK_KINDS,
     TASK_PRE_GO_STEPS,
@@ -64,6 +65,7 @@ from .model import (
     split_task_id,
     task_to_dict,
 )
+from .requestgo import clean_quote, require_request_go
 from .store import (
     SessionTasks,
     TaskLockTimeoutError,
@@ -111,6 +113,11 @@ UNANSWERED_QUESTION_PREFIX = "- [ ] "
 QUESTION_LINE_PATTERN = re.compile(r"^- \[[ xX]\] ")
 NEW_MESSAGES_HEADING = "New messages for this task:"
 GIT_BINARY = "git"
+GO_REQUEST_NEEDS_QUOTE = (
+    "--by request needs --session (this session's id) and --quote (Chris's words asking for "
+    + "this work, exactly as he typed them)"
+)
+GO_QUOTE_ONLY_WITH_REQUEST = "--session and --quote go with --by request only"
 NEEDS_YOU_WITHOUT_QUESTION = (
     "{task_id} cannot wait on Chris without a question he can answer. Run "
     + '`spine task ask --id {task_id} --question "<one line Chris can answer>"` instead; '
@@ -270,19 +277,36 @@ def _handle_card(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _apply_go(*, task: Task, by: str) -> Task:
+def _apply_go(*, task: Task, by: str, detail: str = "") -> Task:
     task = task.with_fields(fields={"go_by": f"{by} {now_stamp()}"})
     if task.step in TASK_PRE_GO_STEPS:
         task = task.with_fields(fields={"step": TASK_STEP_GO})
-    return task.with_log_entry(event=f"go from {by}")
+    return task.with_log_entry(event=f"go from {by}{detail}")
+
+
+def _go_change(*, args: argparse.Namespace) -> Callable[[Task], Task]:
+    """The edit a go makes; a go from a request checks the quote under the task lock."""
+    if args.by != TASK_GO_BY_REQUEST:
+        return lambda task: _apply_go(task=task, by=args.by)
+    detail = f' in session {args.session}: "{clean_quote(quote=args.quote)}"'
+    return lambda task: _apply_go(
+        task=require_request_go(task=task, session_id=args.session, quote=args.quote),
+        by=args.by,
+        detail=detail,
+    )
 
 
 @_guarded
 def _handle_go(args: argparse.Namespace) -> int:
+    is_request = args.by == TASK_GO_BY_REQUEST
+    if is_request and not (args.session and args.quote):
+        print(GO_REQUEST_NEEDS_QUOTE, file=sys.stderr)
+        return EXIT_BAD_VALUE
+    if not is_request and (args.session or args.quote):
+        print(GO_QUOTE_ONLY_WITH_REQUEST, file=sys.stderr)
+        return EXIT_BAD_VALUE
     task = TaskStore().edit(
-        task_id=args.id,
-        message=f"go from {args.by}",
-        change=lambda task: _apply_go(task=task, by=args.by),
+        task_id=args.id, message=f"go from {args.by}", change=_go_change(args=args)
     )
     _print_id_and_step(task=task)
     return EXIT_OK
@@ -626,6 +650,12 @@ def _register_progress(verbs: argparse._SubParsersAction) -> None:
     goer = verbs.add_parser("go", help="Record Chris's go.")
     goer.add_argument("--id", required=True)
     goer.add_argument("--by", required=True, choices=TASK_GO_BY_VALUES)
+    goer.add_argument("--session", default=None, help="With --by request: this session's id.")
+    goer.add_argument(
+        "--quote",
+        default=None,
+        help="With --by request: Chris's words asking for this work, exactly as he typed them.",
+    )
     goer.set_defaults(handler=_handle_go)
 
     stepper = verbs.add_parser("step", help="Record progress; with no flags, just marks activity.")

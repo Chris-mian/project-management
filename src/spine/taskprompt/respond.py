@@ -40,6 +40,7 @@ from ..constants import (
 )
 from ..task import current_task_view
 from ..task.model import now_stamp
+from ..task.prompts import record_prompt
 from ..task.store import SessionTasks, TaskStore
 from .reading import PromptReading, read_prompt
 from .transcript import last_assistant_reply
@@ -336,9 +337,24 @@ def is_hook_disabled(*, environ: Mapping[str, str]) -> bool:
     return environ.get(SPINE_TASK_GATE_ENV_VAR, "").strip().lower() == TASK_GATE_OFF_VALUE
 
 
+def is_attended(*, environ: Mapping[str, str]) -> bool:
+    """True only in a session a person is attending, so the prompt is someone's typing."""
+    return environ.get(CLAUDE_CODE_SESSION_ATTENDED_ENV_VAR) == CLAUDE_CODE_ATTENDED_VALUE
+
+
 def is_capture_allowed(*, environ: Mapping[str, str]) -> bool:
     """True only in a session a person is attending; other sessions never capture."""
-    return environ.get(CLAUDE_CODE_SESSION_ATTENDED_ENV_VAR) == CLAUDE_CODE_ATTENDED_VALUE
+    return is_attended(environ=environ)
+
+
+def _keep_prompt(*, session_id: str, text: str, environ: Mapping[str, str]) -> None:
+    """Keep an attended session's prompt for a later go `--by request`; never fails."""
+    if not is_attended(environ=environ):
+        return
+    try:
+        record_prompt(session_id=session_id, text=text)
+    except Exception as failure:  # noqa: BLE001 - hooks never fail the prompt
+        print(f"spine taskprompt: {failure}", file=sys.stderr)
 
 
 def handle(
@@ -358,12 +374,14 @@ def handle(
     if is_hook_disabled(environ=env):
         return HookOutput()
     prompt = payload.get("prompt")
-    reading = read_prompt(prompt=prompt if isinstance(prompt, str) else "")
+    prompt_text = prompt if isinstance(prompt, str) else ""
+    reading = read_prompt(prompt=prompt_text)
     if reading.capture_source is not None and is_capture_allowed(environ=env):
         return capture(
             text=reading.capture_text, source=reading.capture_source, started_at=started_at
         )
     session_id = session_override or resolve_session_id(payload=payload)
+    _keep_prompt(session_id=session_id, text=prompt_text, environ=env)
     transcript = payload.get("transcript_path")
     notes = apply_actions(
         reading=reading,
