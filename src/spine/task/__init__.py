@@ -6,6 +6,7 @@ import argparse
 import functools
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -46,6 +47,7 @@ from ..constants import (
     TASK_WAIVED_MARK,
 )
 from ..todo.dates import UnparseableDueDateError, parse_due
+from .merge import merge_task_texts
 from .messages import AUTHOR_YOU, Message, add_message, mark_read, unread
 from .model import (
     InvalidTaskValueError,
@@ -108,6 +110,7 @@ ANSWERED_QUESTION_TEMPLATE = "- [x] {question} — answer: {answer}"
 UNANSWERED_QUESTION_PREFIX = "- [ ] "
 QUESTION_LINE_PATTERN = re.compile(r"^- \[[ xX]\] ")
 NEW_MESSAGES_HEADING = "New messages for this task:"
+GIT_BINARY = "git"
 NEEDS_YOU_WITHOUT_QUESTION = (
     "{task_id} cannot wait on Chris without a question he can answer. Run "
     + '`spine task ask --id {task_id} --question "<one line Chris can answer>"` instead; '
@@ -695,11 +698,52 @@ def _register_sessions(verbs: argparse._SubParsersAction) -> None:
     waiver.set_defaults(handler=_handle_waive)
 
 
+def _handle_merge_file(args: argparse.Namespace) -> int:
+    """Git merge driver for task files: write the merge into OURS, or leave a normal conflict."""
+    ours_path = Path(args.ours)
+    merged = merge_task_texts(
+        base=Path(args.base).read_text(encoding="utf-8"),
+        ours=ours_path.read_text(encoding="utf-8"),
+        theirs=Path(args.theirs).read_text(encoding="utf-8"),
+    )
+    if merged is None:
+        return subprocess.run(
+            [
+                GIT_BINARY,
+                "merge-file",
+                "-L",
+                "ours",
+                "-L",
+                "base",
+                "-L",
+                "theirs",
+                args.ours,
+                args.base,
+                args.theirs,
+            ],
+            check=False,
+        ).returncode
+    ours_path.write_text(merged, encoding="utf-8")
+    return EXIT_OK
+
+
+def _register_merge(verbs: argparse._SubParsersAction) -> None:
+    merger = verbs.add_parser(
+        "merge-file", help="Git merge driver for task files (base ours theirs [path])."
+    )
+    merger.add_argument("base")
+    merger.add_argument("ours")
+    merger.add_argument("theirs")
+    merger.add_argument("path", nargs="?", default="")
+    merger.set_defaults(handler=_handle_merge_file)
+
+
 def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     """Attach `spine task` to the CLI."""
     parser = subparsers.add_parser("task", help="The task ledger: capture, card, go, done.")
     verbs = parser.add_subparsers(dest="task_command", metavar="VERB")
     _register_capture(verbs)
     _register_progress(verbs)
+    _register_merge(verbs)
     _register_settle(verbs)
     _register_sessions(verbs)
