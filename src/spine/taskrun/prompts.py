@@ -60,18 +60,27 @@ PLAIN_WRITING = (
     "replies: this text is filed and read later. Keep it short: Chris reads it in a narrow "
     "row on a board, so say each thing once and leave out how you got there."
 )
+CARD_SHAPE = (
+    "Every card has these lines, in this order: `Problem:` the bigger problem this task sits "
+    "in, as context, in one or two sentences. `Goal:` what this card sets out to solve. "
+    "`How:` the approach in a few plain sentences. `Success criteria:` `- [ ]` lines for what "
+    "Chris receives and how he can tell it is done. `Open questions:` only real ones, written "
+    "as questions; leave the line out when there are none. No other lines: no files, line "
+    "numbers, step lists, or lists of what you read. "
+    "Every fact on the card must be checked in this run against where it comes from (the "
+    "file, ticket, pull request or doc): read it before you write it. Anything you could not "
+    "check goes under Open questions as a question, never as a fact. If the request can be "
+    "read two ways, ask under Open questions and name the reading you would take."
+)
 SMALL_CARD = (
-    "A `small` task gets a small card, three lines and nothing else, under 80 words in all: "
-    "`Understood:` one sentence, `Done means:` one sentence, `Plan:` one sentence. Add a "
-    "fourth line, `Need from you:`, only when the work cannot start without an answer. The "
-    'kind\'s "must also state" lines do not apply to a small card.'
+    CARD_SHAPE
+    + " A `small` task gets one sentence per line and at most two Success criteria lines, "
+    + 'under 100 words in all. The kind\'s "must also state" lines do not go on a small card.'
 )
 BIG_CARD = (
-    "A `big` task gets the full card, in this order: Understood, Done means (as `- [ ]` "
-    "lines), Plan, Won't do, Need from you, Read / Not read. At most three short lines per "
-    "section; name a file or a line number only where the plan depends on it. If the request "
-    'can be read two ways, say both under "Need from you" and name the one you would do. '
-    'Under "Not read", list what you could not read, including anything the guard refused.'
+    CARD_SHAPE
+    + " A `big` task gets at most three short sentences per line. Use the kind's \"must also "
+    + 'state" lines as checks before writing; put one on the card only when it changes the plan.'
 )
 SHORT_RESULT = (
     "`result` starts with the outcome in one sentence. Then at most six short bullets: what "

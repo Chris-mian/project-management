@@ -90,6 +90,11 @@ def unread(*, task: Task) -> tuple[Message, ...]:
     return _from_you(task=task)[_read_count(task=task) :]
 
 
+def owner_message_count(*, task: Task) -> int:
+    """How many messages the owner has sent on the task."""
+    return len(_from_you(task=task))
+
+
 def mark_read(*, task: Task) -> Task:
     """A copy whose `messages_read` covers every message from the owner so far."""
     return task.with_fields(fields={MESSAGES_READ_FIELD: str(len(_from_you(task=task)))})

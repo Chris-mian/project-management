@@ -261,8 +261,8 @@ def test_a_card_run_cannot_write_even_where_it_starts(tmp_path: Path) -> None:
     spec = launcher.started[0]
     assert spec.policy.phase == PHASE_CARD
     assert spec.sandbox.read_only == (str(spec.cwd),) and spec.sandbox.write == ()
-    assert "three lines and nothing else" in spec.prompt, "a small task gets a small card"
-    assert "At most three short lines per section" in spec.prompt
+    assert "at most two Success criteria lines" in spec.prompt, "a small task gets a small card"
+    assert "at most three short sentences per line" in spec.prompt
 
 
 def test_a_card_run_never_starts_in_the_home_folder(tmp_path: Path) -> None:
@@ -786,3 +786,67 @@ def test_a_run_that_is_not_code_is_never_published(tmp_path: Path) -> None:
     )
     runner().tick()
     assert asked == [] and _stored(task_id=task.task_id).step == "in_review"
+
+
+def _widgets(*, repo: Path, setup: list[str]) -> object:
+    config = parse_config(
+        text=json.dumps({"repos": {"widgets": {"path": str(repo), "setup": setup}}})
+    )
+    return config.repo(key="widgets")
+
+
+def test_setup_lines_run_through_a_shell(repo: Path) -> None:
+    path, _ = ensure_worktree(
+        repo=_widgets(repo=repo, setup=["mkdir -p sub && cd sub && touch made"]),
+        task=_add(),
+        prefix="task",
+    )
+    assert (path / "sub" / "made").is_file()
+
+
+def test_a_worktree_left_by_a_failed_setup_is_taken_back(repo: Path) -> None:
+    task = _add()
+    with pytest.raises(WorktreeError, match="failed"):
+        ensure_worktree(repo=_widgets(repo=repo, setup=["false"]), task=task, prefix="task")
+    path, branch = ensure_worktree(
+        repo=_widgets(repo=repo, setup=["touch second-try"]), task=task, prefix="task"
+    )
+    assert (path / "second-try").is_file()
+    assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=path).strip() == branch
+
+
+def test_a_folder_that_is_not_the_task_worktree_is_refused(repo: Path, tmp_path: Path) -> None:
+    task = _add()
+    widgets = _widgets(repo=repo, setup=[])
+    path, _ = ensure_worktree(repo=widgets, task=task, prefix="task")
+    _git("checkout", "-b", "someone/else", cwd=path)
+    with pytest.raises(WorktreeError, match="not this task's worktree"):
+        ensure_worktree(repo=widgets, task=task, prefix="task")
+
+
+def test_a_leftover_worktree_with_local_changes_is_not_taken(repo: Path) -> None:
+    task = _add()
+    with pytest.raises(WorktreeError, match="failed"):
+        ensure_worktree(repo=_widgets(repo=repo, setup=["false"]), task=task, prefix="task")
+    path = repo.parent / f"{repo.name}-{BRANCH.replace('/', '-')}"
+    (path / "notes.txt").write_text("someone's edit")
+    with pytest.raises(WorktreeError, match="not this task's worktree"):
+        ensure_worktree(repo=_widgets(repo=repo, setup=[]), task=task, prefix="task")
+
+
+def test_a_leftover_worktree_with_its_own_commit_is_not_taken(repo: Path) -> None:
+    task = _add()
+    with pytest.raises(WorktreeError, match="failed"):
+        ensure_worktree(repo=_widgets(repo=repo, setup=["false"]), task=task, prefix="task")
+    path = repo.parent / f"{repo.name}-{BRANCH.replace('/', '-')}"
+    _commit(cwd=path, file_name="work.txt")
+    with pytest.raises(WorktreeError, match="not this task's worktree"):
+        ensure_worktree(repo=_widgets(repo=repo, setup=[]), task=task, prefix="task")
+
+
+def test_an_unreadable_git_pointer_is_refused_not_raised(repo: Path, tmp_path: Path) -> None:
+    folder = tmp_path / "odd"
+    folder.mkdir()
+    (folder / ".git").write_bytes(b"\xff\xfe not text")
+    with pytest.raises(WorktreeError):
+        git_internals(worktree=folder, repo=repo)

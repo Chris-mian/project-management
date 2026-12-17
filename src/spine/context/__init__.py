@@ -4,21 +4,28 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..cli import EXIT_ERROR, EXIT_OK
 from ..constants import (
     AMBIGUOUS_PICK_CONFIDENCE,
     EXACT_MATCH_CONFIDENCE,
+    MODEL_PICK_CONFIDENCE,
+    MODEL_PICK_NO_PROJECT_SLUG,
+    MODEL_UNAVAILABLE_RETRY_LIMIT,
     PICK_REASON_AMBIGUOUS_INDEX,
     PICK_REASON_ATTACHED,
+    PICK_REASON_MODEL_NONE,
+    PICK_REASON_MODEL_PICK,
+    PICK_REASON_MODEL_UNAVAILABLE,
     SESSION_CONTEXT_TOTAL_BUDGET,
     SPINE_DISABLED_ENV_VAR,
     SPINE_SESSION_ID_ENV_VAR,
     TASK_CONTEXT_LINE_BUDGET,
-    TASK_PICK_GROUP_ORDER,
 )
-from ..model import Project, Selection
+from ..model import Doc, Project, Selection
+from ..relevance import CatalogEntry
 from .attach import (
     AMBIGUOUS_ATTACHMENT_SOURCE,
     TASK_SOURCE,
@@ -35,8 +42,10 @@ from .render import (
     render_brief_index,
     render_context,
     render_must_read,
+    render_overflow,
     render_project,
     render_task_context,
+    render_unavailable_index,
 )
 
 __all__ = [
@@ -46,16 +55,17 @@ __all__ = [
     "context_for",
     "current_branch",
     "current_repo",
-    "get_candidate_projects",
     "must_read_paths",
     "record_attachment",
     "register_subcommand",
+    "registered_corpora",
     "render_ambiguity",
     "render_brief_index",
     "render_context",
     "render_must_read",
     "render_project",
     "render_task_context",
+    "render_unavailable_index",
     "task_context_for",
 ]
 
@@ -135,12 +145,25 @@ def record_attachment(
 TASK_CONTEXT_HEADER = "# For this task"
 
 
+@dataclass(frozen=True, slots=True)
+class TaskPick:
+    """A task block and whether the pick is final; an unanswered model leaves it open."""
+
+    text: str
+    is_settled: bool
+
+
 def task_context_for(*, cwd: Path, session_id: str | None, task: str, budget: int) -> str:
-    """Task-relevant documents for a session, chosen and recorded.
+    """Task-relevant documents for a session, chosen by the relevance model and recorded.
 
     A session with no bound task picks once. A session with a bound task picks once per task
-    id and goal, so binding a new task, or setting its goal, picks again. Returns empty when nothing attaches, when this
-    session (or this task) already had a pick, or when nothing scored above the floor.
+    id and goal, so binding a new task, or setting its goal, picks again.
+
+    A model that could not answer settles nothing, so the next prompt asks again. Only the first
+    unanswered prompt for a session or task shows anything; after MODEL_UNAVAILABLE_RETRY_LIMIT
+    of them spine stops asking for that session or task. Returns empty when no project has
+    documents, when this session (or this task) already had a pick, or when the model judged
+    nothing relevant.
     """
     from ..picker.record import has_pick_for_session
     from .bound import bound_task, last_picked_task, pick_key, remember_picked_task
@@ -151,22 +174,45 @@ def task_context_for(*, cwd: Path, session_id: str | None, task: str, budget: in
     if bound is None:
         if has_pick_for_session(session_id=session_id):
             return ""
-        return _task_payload(cwd=cwd, session_id=session_id, topic=task, budget=budget) or ""
+        scope = MODEL_PICK_NO_PROJECT_SLUG
+        if _outages(session_id=session_id, scope=scope) >= MODEL_UNAVAILABLE_RETRY_LIMIT:
+            return ""
+        pick = _task_payload(
+            cwd=cwd, session_id=session_id, topic=task, budget=budget, scope=scope
+        )
+        return pick.text if pick is not None else ""
     key = pick_key(task=bound)
     if last_picked_task(session_id=session_id) == key:
         return ""
-    topic = "\n".join(part for part in (bound.title, task) if part.strip())
-    payload = _task_payload(cwd=cwd, session_id=session_id, topic=topic, budget=budget)
-    if payload is None:
+    if _outages(session_id=session_id, scope=key) >= MODEL_UNAVAILABLE_RETRY_LIMIT:
+        remember_picked_task(session_id=session_id, key=key)
         return ""
-    remember_picked_task(session_id=session_id, key=key)
-    return payload
+    topic = "\n".join(part for part in (bound.title, task) if part.strip())
+    pick = _task_payload(cwd=cwd, session_id=session_id, topic=topic, budget=budget, scope=key)
+    if pick is None:
+        return ""
+    if pick.is_settled:
+        remember_picked_task(session_id=session_id, key=key)
+    return pick.text
 
 
-def _task_payload(*, cwd: Path, session_id: str, topic: str, budget: int) -> str | None:
-    """The `# For this task` block: a task goal's must-read files first, then picked documents.
+def _outages(*, session_id: str, scope: str) -> int:
+    """Unanswered picks recorded so far for this session's task, or for the session when unbound."""
+    from ..picker.record import count_reason_for_session
 
-    None means nothing attached, so no pick was made; empty means a pick chose nothing.
+    return count_reason_for_session(
+        session_id=session_id, reason=PICK_REASON_MODEL_UNAVAILABLE, project_slug=scope
+    )
+
+
+def _task_payload(
+    *, cwd: Path, session_id: str, topic: str, budget: int, scope: str
+) -> TaskPick | None:
+    """The `# For this task` block: a task goal's must-read files first, then chosen documents.
+
+    The corpus is every registered project's documents, whatever folder the session is in.
+    None means there was nothing to choose from and no must-read, so no pick was made. An
+    unanswered pick shows the block only the first time for its scope; a repeat shows nothing.
     """
     attachment = attach(cwd=cwd, session_id=session_id, opening_prompt=topic)
     must_read = (
@@ -174,74 +220,167 @@ def _task_payload(*, cwd: Path, session_id: str, topic: str, budget: int) -> str
         if attachment.source == TASK_SOURCE and attachment.projects
         else ""
     )
-    attached = get_candidate_projects(attachment=attachment)
-    if not attached and not must_read:
+    corpora = registered_corpora()
+    if not corpora and not must_read:
         return None
     blocks: list[str] = [must_read] if must_read else []
-    if attached:
-        blocks.extend(
-            _pick_across_projects(
-                projects=tuple(attached),
-                session_id=session_id,
-                task=topic,
-                budget=budget,
-                confidence=(
-                    EXACT_MATCH_CONFIDENCE if attachment.projects else AMBIGUOUS_PICK_CONFIDENCE
-                ),
-            )
+    is_settled = True
+    if corpora:
+        was_down_before = _outages(session_id=session_id, scope=scope) > 0
+        judged, is_settled = _judged_blocks(
+            corpora=corpora, session_id=session_id, task=topic, budget=budget, scope=scope
         )
+        if not is_settled and was_down_before:
+            return TaskPick(text="", is_settled=False)
+        blocks.extend(judged)
     if not blocks:
-        return ""
-    return DOC_SEPARATOR.join((TASK_CONTEXT_HEADER, *blocks))
+        return TaskPick(text="", is_settled=is_settled)
+    return TaskPick(
+        text=DOC_SEPARATOR.join((TASK_CONTEXT_HEADER, *blocks)), is_settled=is_settled
+    )
 
 
-def get_candidate_projects(*, attachment: Attachment) -> list[Project]:
-    """The projects worth picking documents from: the resolved ones, else the tied candidates.
+def registered_corpora() -> tuple[tuple[Project, tuple[Doc, ...]], ...]:
+    """Every registered project that has documents on disk, with its whole documents.
 
-    A checkout that matches several projects equally is the normal case for a monorepo, and
-    picking nothing there means the repo with the most work gets the least context.
+    Read from the docs folders, never the graph store, which can hold documents since deleted.
+    Log entries are left out: the model chooses among files, not sections.
     """
-    resolved = [project for project in attachment.projects if project.docs_dir.is_dir()]
-    if resolved:
-        return resolved
-    return [project for project in attachment.ambiguous if project.docs_dir.is_dir()]
+    from ..index import load_corpus
+    from ..registry import load_registry
+
+    found: list[tuple[Project, tuple[Doc, ...]]] = []
+    for project in load_registry().all_projects():
+        if not project.docs_dir.is_dir():
+            continue
+        try:
+            loaded = load_corpus(docs_dir=project.docs_dir, project_slug=project.slug)
+        except (OSError, ValueError) as cause:
+            print(f"spine: skipped {project.slug} documents: {cause}", file=sys.stderr)
+            continue
+        docs = tuple(doc for doc in loaded if not doc.is_entry)
+        if docs:
+            found.append((project, docs))
+    return tuple(found)
 
 
-def _pick_across_projects(
+def _catalog(
+    *, corpora: tuple[tuple[Project, tuple[Doc, ...]], ...]
+) -> tuple[tuple[CatalogEntry, ...], dict[str, tuple[Project, Doc]]]:
+    """One catalog line per document, and the document behind each key."""
+    entries: list[CatalogEntry] = []
+    by_key: dict[str, tuple[Project, Doc]] = {}
+    for project, docs in corpora:
+        for doc in docs:
+            if doc.doc_id in by_key:
+                continue
+            by_key[doc.doc_id] = (project, doc)
+            entries.append(
+                CatalogEntry(
+                    key=doc.doc_id,
+                    project_name=project.name,
+                    title=doc.title,
+                    brief=doc.brief or doc.title,
+                )
+            )
+    return tuple(entries), by_key
+
+
+def _judged_blocks(
     *,
-    projects: tuple[Project, ...],
+    corpora: tuple[tuple[Project, tuple[Doc, ...]], ...],
     session_id: str,
     task: str,
     budget: int,
-    confidence: float,
-) -> list[str]:
-    """Rendered blocks for every project that contributed, each selection recorded.
+    scope: str,
+) -> tuple[list[str], bool]:
+    """Rendered blocks for the documents the model chose, and whether the pick is settled.
 
-    The confidence is the attachment's, not the selection's: documents chosen for a session
-    tied across projects are still the right documents to offer, but they do not place its cost.
+    Bodies go in the model's order while they fit the budget; a chosen document that does not
+    fit is listed by path instead, never dropped. An unanswered model gives the index of every
+    document and records a row under its scope that leaves the next prompt free to ask again.
     """
-    from ..index import open_graph_store
-    from ..picker import BudgetedPicker, SqlitePickRecorder
+    from .. import relevance
+    from ..classify.client import ModelUnavailableError
 
-    picker = BudgetedPicker(
-        graph_store=open_graph_store(), group_order=TASK_PICK_GROUP_ORDER
+    catalog, by_key = _catalog(corpora=corpora)
+    try:
+        keys = relevance.default_judge().relevant_docs(task=task, catalog=catalog)
+    except ModelUnavailableError:
+        _record_model_row(
+            session_id=session_id, reason=PICK_REASON_MODEL_UNAVAILABLE, project_slug=scope
+        )
+        index = render_unavailable_index(corpora=corpora, budget=budget)
+        return ([index] if index else []), False
+    chosen = [by_key[key] for key in dict.fromkeys(keys) if key in by_key]
+    if not chosen:
+        _record_model_row(
+            session_id=session_id,
+            reason=PICK_REASON_MODEL_NONE,
+            project_slug=MODEL_PICK_NO_PROJECT_SLUG,
+        )
+        return [], True
+    fitted: list[tuple[Project, Doc]] = []
+    overflow: list[tuple[Project, Doc]] = []
+    spent = 0
+    for project, doc in chosen:
+        if spent + doc.line_count <= budget:
+            fitted.append((project, doc))
+            spent += doc.line_count
+        else:
+            overflow.append((project, doc))
+    _record_model_picks(session_id=session_id, fitted=fitted, overflow=overflow)
+    projects_in_order = list(dict.fromkeys(project.slug for project, _ in fitted))
+    blocks = [
+        render_task_context(
+            project=next(project for project, _ in fitted if project.slug == slug),
+            docs=tuple(doc for project, doc in fitted if project.slug == slug),
+        )
+        for slug in projects_in_order
+    ]
+    listed = render_overflow(docs=tuple(doc for _, doc in overflow))
+    if listed:
+        blocks.append(listed)
+    return blocks, True
+
+
+def _record_model_row(*, session_id: str, reason: str, project_slug: str) -> None:
+    """One row for a model pick that touched no project, under the slug given."""
+    from ..picker.record import SqlitePickRecorder
+
+    SqlitePickRecorder().record(
+        session_id=session_id,
+        project_slug=project_slug,
+        selection=Selection(chosen=(), reason=reason),
+        confidence=MODEL_PICK_CONFIDENCE,
     )
-    selections = picker.pick_across_projects(
-        projects=projects, task_context=task, line_budget=budget
-    )
+
+
+def _record_model_picks(
+    *,
+    session_id: str,
+    fitted: list[tuple[Project, Doc]],
+    overflow: list[tuple[Project, Doc]],
+) -> None:
+    """One row per project the model chose from: bodies given as chosen, listed ones as dropped."""
+    from ..picker.record import SqlitePickRecorder
+
     recorder = SqlitePickRecorder()
-    blocks: list[str] = []
-    for project in projects:
-        selection = selections[project.slug]
+    slugs = dict.fromkeys(project.slug for project, _ in (*fitted, *overflow))
+    for slug in slugs:
+        given = tuple(doc for project, doc in fitted if project.slug == slug)
+        listed = tuple(doc for project, doc in overflow if project.slug == slug)
         recorder.record(
             session_id=session_id,
-            project_slug=project.slug,
-            selection=selection,
-            confidence=confidence,
+            project_slug=slug,
+            selection=Selection(
+                chosen=given,
+                dropped=listed,
+                total_lines=sum(doc.line_count for doc in given),
+                reason=PICK_REASON_MODEL_PICK,
+            ),
+            confidence=MODEL_PICK_CONFIDENCE,
         )
-        if selection.chosen:
-            blocks.append(render_task_context(project=project, docs=selection.chosen))
-    return blocks
 
 
 def _session_id_from(*, override: str | None) -> str | None:

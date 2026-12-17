@@ -37,6 +37,18 @@ from .api import (
     todos_payload,
 )
 from .page import render_page
+from .reviews_api import (
+    review_check_payload,
+    review_comment_body_payload,
+    review_decision_payload,
+    review_dismiss_payload,
+    review_pause_payload,
+    review_post_payload,
+    review_retry_payload,
+    review_summary_payload,
+    reviews_payload,
+)
+from .reviews_page import render_reviews_page
 
 ROOT_PATH = "/"
 PROJECTS_PATH = "/api/projects"
@@ -59,6 +71,28 @@ TASK_GO_PATH = "/api/task/go"
 TASK_STATE_PATH = "/api/task/state"
 TASK_SAY_PATH = "/api/task/say"
 TASK_PREPARE_PATH = "/api/task/prepare"
+REVIEWS_PAGE_PATH = "/reviews"
+REVIEWS_PATH = "/api/reviews"
+REVIEW_DECISION_PATH = "/api/review/comment/decision"
+REVIEW_COMMENT_BODY_PATH = "/api/review/comment/body"
+REVIEW_SUMMARY_PATH = "/api/review/summary"
+REVIEW_POST_PATH = "/api/review/post"
+REVIEW_DISMISS_PATH = "/api/review/dismiss"
+REVIEW_RETRY_PATH = "/api/review/retry"
+REVIEW_PAUSE_PATH = "/api/review/pause"
+REVIEW_CHECK_PATH = "/api/review/check"
+REVIEW_MUTATING_PATHS = frozenset(
+    {
+        REVIEW_DECISION_PATH,
+        REVIEW_COMMENT_BODY_PATH,
+        REVIEW_SUMMARY_PATH,
+        REVIEW_POST_PATH,
+        REVIEW_DISMISS_PATH,
+        REVIEW_RETRY_PATH,
+        REVIEW_PAUSE_PATH,
+        REVIEW_CHECK_PATH,
+    }
+)
 MUTATING_PATHS = frozenset(
     {
         STEER_PATH,
@@ -74,6 +108,7 @@ MUTATING_PATHS = frozenset(
         TASK_SAY_PATH,
         TASK_PREPARE_PATH,
     }
+    | REVIEW_MUTATING_PATHS
 )
 ID_PARAM = "id"
 ACCEPT_PARAM = "accept"
@@ -88,8 +123,18 @@ DUE_PARAM = "due"
 PRIORITY_PARAM = "priority"
 UPDATED_AT_PARAM = "updated_at"
 TEXT_PARAM = "text"
+DECISION_PARAM = "decision"
+EVENT_PARAM = "event"
+PAUSED_PARAM = "paused"
+# Set by `tailscale serve` to the tailnet user behind a proxied request.
+LOGIN_HEADER = "Tailscale-User-Login"
+ORIGIN_HEADER = "Origin"
+PROXY_HEADERS = ("X-Forwarded-For", LOGIN_HEADER)
+LOCAL_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+HOST_HEADER = "Host"
 
 HTTP_OK = 200
+HTTP_FORBIDDEN = 403
 HTTP_NOT_FOUND = 404
 HTTP_METHOD_NOT_ALLOWED = 405
 POST_METHOD = "POST"
@@ -133,6 +178,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         encoded = body.encode(RESPONSE_ENCODING)
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
         self.wfile.write(encoded)
@@ -140,8 +187,40 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _send_json(self, *, status: int, payload: dict[str, object]) -> None:
         self._send(status=status, body=json.dumps(payload), content_type=JSON_CONTENT_TYPE)
 
+    def _is_allowed(self) -> bool:
+        """With a required login, only that tailnet login. Without one, only a direct local
+        request: no proxy headers, and a Host naming this machine (no DNS rebinding)."""
+        required = getattr(self.server, "required_login", "")
+        if required:
+            return self.headers.get(LOGIN_HEADER, "") == required
+        is_proxied = any(self.headers.get(name) for name in PROXY_HEADERS)
+        hostname = urlparse("//" + self.headers.get(HOST_HEADER, "")).hostname or ""
+        return not is_proxied and hostname in LOCAL_HOSTNAMES
+
+    def _is_refused(self) -> bool:
+        if self._is_allowed():
+            return False
+        self._send_json(status=HTTP_FORBIDDEN, payload={ERROR_FIELD: "not allowed"})
+        return True
+
+    def _is_cross_site(self) -> bool:
+        """Refuse a POST a page from another site sent: its Origin names a different host."""
+        origin = self.headers.get(ORIGIN_HEADER, "")
+        if not origin or urlparse(origin).netloc == self.headers.get(HOST_HEADER, ""):
+            return False
+        self._send_json(status=HTTP_FORBIDDEN, payload={ERROR_FIELD: "cross-site request"})
+        return True
+
     def do_GET(self) -> None:
+        if self._is_refused():
+            return
         parsed = urlparse(self.path)
+        if parsed.path == REVIEWS_PAGE_PATH:
+            self._send(status=HTTP_OK, body=render_reviews_page(), content_type=HTML_CONTENT_TYPE)
+            return
+        if parsed.path == REVIEWS_PATH:
+            self._send_json(status=HTTP_OK, payload=reviews_payload())
+            return
         if parsed.path == ROOT_PATH:
             self._send(status=HTTP_OK, body=render_page(), content_type=HTML_CONTENT_TYPE)
             return
@@ -195,6 +274,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         """Only the routes in MUTATING_PATHS change state, so a GET can never mutate."""
         path = urlparse(self.path).path
+        if self._is_refused() or self._is_cross_site():
+            return
         if path not in MUTATING_PATHS:
             self._send_json(status=HTTP_NOT_FOUND, payload={ERROR_FIELD: f"no route {path}"})
             return
@@ -205,8 +286,40 @@ def _first(*, params: dict[str, list[str]], name: str) -> str:
     return (params.get(name) or [""])[0]
 
 
+def _mutate_review(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
+    """Dispatch one review queue request. Every REVIEW_MUTATING_PATHS entry needs a branch."""
+    item_id = _first(params=params, name=ID_PARAM)
+    if path == REVIEW_DECISION_PATH:
+        return review_decision_payload(
+            comment_id=item_id, decision=_first(params=params, name=DECISION_PARAM)
+        )
+    if path == REVIEW_COMMENT_BODY_PATH:
+        return review_comment_body_payload(
+            comment_id=item_id, body=_first(params=params, name=BODY_PARAM)
+        )
+    if path == REVIEW_SUMMARY_PATH:
+        return review_summary_payload(
+            review_id=item_id, body=_first(params=params, name=BODY_PARAM)
+        )
+    if path == REVIEW_POST_PATH:
+        return review_post_payload(review_id=item_id, event=_first(params=params, name=EVENT_PARAM))
+    if path == REVIEW_DISMISS_PATH:
+        return review_dismiss_payload(review_id=item_id)
+    if path == REVIEW_RETRY_PATH:
+        return review_retry_payload(review_id=item_id)
+    if path == REVIEW_CHECK_PATH:
+        return review_check_payload()
+    if path == REVIEW_PAUSE_PATH:
+        return review_pause_payload(
+            is_paused=_first(params=params, name=PAUSED_PARAM) == ACCEPT_TRUE
+        )
+    return {ERROR_FIELD: f"no handler for {path}"}
+
+
 def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
     """Dispatch one state-changing request. Every MUTATING_PATHS entry needs a branch."""
+    if path in REVIEW_MUTATING_PATHS:
+        return _mutate_review(path=path, params=params)
     if path == ACK_PATH:
         return ack_payload(entry_id=_first(params=params, name=ID_PARAM))
     if path == STEER_PATH:
@@ -264,19 +377,29 @@ def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
     return {ERROR_FIELD: f"no handler for {path}"}
 
 
-def build_server(*, host: str = DASHBOARD_HOST, port: int = DASHBOARD_PORT) -> ThreadingHTTPServer:
-    """A server bound and ready, so tests can drive it without blocking."""
+def build_server(
+    *, host: str = DASHBOARD_HOST, port: int = DASHBOARD_PORT, required_login: str = ""
+) -> ThreadingHTTPServer:
+    """A server bound and ready, so tests can drive it without blocking. A `required_login`
+    refuses every request whose tailnet login header is not that login; it is only safe on
+    loopback, behind `tailscale serve`, so any other host is refused."""
+    if required_login and host not in LOCAL_HOSTNAMES:
+        raise ValueError("--require-login needs a loopback --host, behind tailscale serve")
     try:
-        return ThreadingHTTPServer((host, port), DashboardHandler)
+        server = ThreadingHTTPServer((host, port), DashboardHandler)
     except OSError as cause:
         raise PortInUseError(
             host=host, port=port, is_ours=is_dashboard_at(host=host, port=port)
         ) from cause
+    server.required_login = required_login  # type: ignore[attr-defined]
+    return server
 
 
-def serve_forever(*, host: str = DASHBOARD_HOST, port: int = DASHBOARD_PORT) -> None:
+def serve_forever(
+    *, host: str = DASHBOARD_HOST, port: int = DASHBOARD_PORT, required_login: str = ""
+) -> None:
     """Block serving the dashboard until interrupted."""
-    server = build_server(host=host, port=port)
+    server = build_server(host=host, port=port, required_login=required_login)
     bound_host, bound_port = server.server_address[:2]
     print(f"spine dashboard on http://{bound_host}:{bound_port}")
     try:

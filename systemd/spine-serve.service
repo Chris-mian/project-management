@@ -1,0 +1,19 @@
+# The dashboard on Linux, kept running. Bound to loopback; reach it from other devices through
+# `tailscale serve`, which proxies to it and adds the Tailscale-User-Login header.
+# Put SPINE_DASHBOARD_LOGIN=<your tailnet login> in ~/.config/spine/serve.env so every request
+# from anyone else is refused.
+# Install: copy to ~/.config/systemd/user/, then
+#   systemctl --user daemon-reload && systemctl --user enable --now spine-serve.service
+[Unit]
+Description=spine dashboard
+
+[Service]
+Environment=SHELL=/usr/bin/zsh
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-%h/.config/spine/serve.env
+ExecStart=%h/.local/bin/spine serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

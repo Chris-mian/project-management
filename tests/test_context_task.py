@@ -5,16 +5,25 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 
 import spine.context as context_module
+import spine.relevance as relevance_module
 import spine.session.checkout as checkout_module
 import spine.task as task_module
+from spine.classify.client import ModelUnavailableError
 from spine.cli import EXIT_ERROR, EXIT_OK, main
-from spine.constants import PICK_REASON_ALL_FIT
+from spine.constants import (
+    PICK_REASON_MODEL_NONE,
+    PICK_REASON_MODEL_PICK,
+    PICK_REASON_MODEL_UNAVAILABLE,
+)
 from spine.context import task_context_for
 from spine.context.attach import (
     CHECKOUT_SOURCE,
@@ -23,12 +32,17 @@ from spine.context.attach import (
     TASK_SOURCE,
     attach,
 )
-from spine.context.render import must_read_paths
+from spine.context.render import (
+    OVERFLOW_HEADER,
+    UNAVAILABLE_INDEX_HEADER,
+    must_read_paths,
+)
 from spine.guard.card import must_read_paths as gate_must_read_paths
-from spine.model import Project, Selection
+from spine.model import Project
 from spine.paths import registry_path
 from spine.picker.record import SqlitePickRecorder
 from spine.registry import RegistryError, TomlProjectRegistry
+from spine.relevance import CatalogEntry
 from spine.task.store import SessionTasks, TaskStore
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -51,9 +65,21 @@ def isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def _register(*, root: Path, slug: str, must_read: tuple[str, ...] = ()) -> Project:
+def _register(
+    *,
+    root: Path,
+    slug: str,
+    must_read: tuple[str, ...] = (),
+    docs: dict[str, str] | None = None,
+) -> Project:
+    """Register a project; by default its folder holds one note whose body names the slug."""
     docs_dir = root / f"{slug}-docs"
     docs_dir.mkdir(parents=True, exist_ok=True)
+    written = (
+        docs if docs is not None else {"notes": f"# {slug} notes\n\n{PICKED_PREFIX} {slug}\n"}
+    )
+    for stem, text in written.items():
+        (docs_dir / f"{stem}.md").write_text(text, encoding="utf-8")
     project = Project(
         slug=slug,
         name=slug.title(),
@@ -77,24 +103,49 @@ def _bind_new_task(*, title: str, goal: str | None) -> str:
     return task.task_id
 
 
+@dataclass
+class FakeJudge:
+    """Stands in for the relevance model: records what it was asked and answers as told.
+
+    With no answer set it chooses every document; `unavailable` makes it fail as a model would.
+    """
+
+    topics: list[str] = field(default_factory=list)
+    catalogs: list[tuple[CatalogEntry, ...]] = field(default_factory=list)
+    answer: Callable[[Sequence[CatalogEntry]], tuple[str, ...]] | None = None
+    unavailable: bool = False
+
+    def relevant_docs(self, *, task: str, catalog: Sequence[CatalogEntry]) -> tuple[str, ...]:
+        self.topics.append(task)
+        self.catalogs.append(tuple(catalog))
+        if self.unavailable:
+            raise ModelUnavailableError("no model")
+        if self.answer is not None:
+            return self.answer(catalog)
+        return tuple(entry.key for entry in catalog)
+
+    def projects_for_change(
+        self, *, title: str, body: str, paths: Sequence[str], projects: Sequence[CatalogEntry]
+    ) -> tuple[str, ...]:
+        return ()
+
+
 @pytest.fixture
-def fake_picker(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Stands in for the picker: records a real pick row and returns one block per project."""
-    topics: list[str] = []
+def fake_judge(monkeypatch: pytest.MonkeyPatch) -> FakeJudge:
+    judge = FakeJudge()
+    monkeypatch.setattr(relevance_module, "default_judge", lambda: judge)
+    return judge
 
-    def pick(*, projects, session_id, task, budget, confidence) -> list[str]:
-        topics.append(task)
-        for project in projects:
-            SqlitePickRecorder().record(
-                session_id=session_id,
-                project_slug=project.slug,
-                selection=Selection(chosen=(), reason=PICK_REASON_ALL_FIT),
-                confidence=confidence,
-            )
-        return [f"{PICKED_PREFIX} {project.slug}" for project in projects]
 
-    monkeypatch.setattr(context_module, "_pick_across_projects", pick)
-    return topics
+def _pick_rows(*, session_id: str = SESSION) -> list[tuple[str, float, str]]:
+    return (
+        sqlite3.connect(SqlitePickRecorder().db_path)
+        .execute(
+            "SELECT project_slug, confidence, reason FROM picks WHERE session_id = ? ORDER BY id",
+            (session_id,),
+        )
+        .fetchall()
+    )
 
 
 # ---- registry ------------------------------------------------------------------------------
@@ -186,7 +237,7 @@ def test_must_read_paths_resolve_as_the_gate_checks_them(isolated_state: Path) -
 
 
 def test_the_task_block_names_a_relative_must_read_under_the_docs_dir(
-    isolated_state: Path, fake_picker: list[str]
+    isolated_state: Path, fake_judge: FakeJudge
 ) -> None:
     project = _register(root=isolated_state, slug=GOAL_SLUG, must_read=(" tracker.md ",))
     _bind_new_task(title="Writer stalls", goal=GOAL_SLUG)
@@ -318,7 +369,7 @@ def test_which_names_the_goal_project(
 
 
 def test_a_session_without_a_task_still_picks_once(
-    isolated_state: Path, fake_picker: list[str]
+    isolated_state: Path, fake_judge: FakeJudge
 ) -> None:
     _register(root=isolated_state, slug=GOAL_SLUG)
     cwd = isolated_state / f"{GOAL_SLUG}-checkout"
@@ -327,18 +378,18 @@ def test_a_session_without_a_task_still_picks_once(
     second = task_context_for(cwd=cwd, session_id=SESSION, task="second prompt", budget=100)
     assert PICKED_PREFIX in first
     assert second == ""
-    assert fake_picker == ["first prompt"]
+    assert fake_judge.topics == ["first prompt"]
 
 
 def test_documents_are_picked_again_when_the_task_changes(
-    isolated_state: Path, fake_picker: list[str]
+    isolated_state: Path, fake_judge: FakeJudge
 ) -> None:
     _register(root=isolated_state, slug=GOAL_SLUG)
     _register(root=isolated_state, slug=OTHER_SLUG)
     elsewhere = isolated_state / "home-folder"
     elsewhere.mkdir()
     before_task = task_context_for(cwd=elsewhere, session_id=SESSION, task="hello", budget=100)
-    assert before_task == ""
+    assert f"{PICKED_PREFIX} {GOAL_SLUG}" in before_task
 
     _bind_new_task(title="Writer stalls", goal=GOAL_SLUG)
     first = task_context_for(cwd=elsewhere, session_id=SESSION, task="look at it", budget=100)
@@ -349,11 +400,11 @@ def test_documents_are_picked_again_when_the_task_changes(
     assert f"{PICKED_PREFIX} {GOAL_SLUG}" in first
     assert again == ""
     assert f"{PICKED_PREFIX} {OTHER_SLUG}" in switched
-    assert fake_picker == ["Writer stalls\nlook at it", "Ledger totals\nnext"]
+    assert fake_judge.topics == ["hello", "Writer stalls\nlook at it", "Ledger totals\nnext"]
 
 
 def test_setting_the_goal_later_names_its_must_read_files(
-    isolated_state: Path, fake_picker: list[str]
+    isolated_state: Path, fake_judge: FakeJudge
 ) -> None:
     _register(root=isolated_state, slug=GOAL_SLUG, must_read=("/docs/tracker.md",))
     task_id = _bind_new_task(title="No goal yet", goal=None)
@@ -370,7 +421,7 @@ def test_setting_the_goal_later_names_its_must_read_files(
 
 
 def test_nothing_attached_leaves_no_marker_so_a_later_registration_picks(
-    isolated_state: Path, fake_picker: list[str]
+    isolated_state: Path, fake_judge: FakeJudge
 ) -> None:
     _bind_new_task(title="Ghost work", goal="ghost")
     elsewhere = isolated_state / "home-folder"
@@ -380,11 +431,11 @@ def test_nothing_attached_leaves_no_marker_so_a_later_registration_picks(
     _register(root=isolated_state, slug="ghost")
     payload = task_context_for(cwd=elsewhere, session_id=SESSION, task="go", budget=100)
     assert f"{PICKED_PREFIX} ghost" in payload
-    assert len(fake_picker) == 1
+    assert len(fake_judge.topics) == 1
 
 
 def test_a_task_goal_names_its_must_read_files_first(
-    isolated_state: Path, fake_picker: list[str]
+    isolated_state: Path, fake_judge: FakeJudge
 ) -> None:
     _register(root=isolated_state, slug=GOAL_SLUG, must_read=("/docs/tracker.md",))
     _bind_new_task(title="Writer stalls", goal=GOAL_SLUG)
@@ -396,18 +447,20 @@ def test_a_task_goal_names_its_must_read_files_first(
 
 
 def test_must_read_is_named_even_when_the_goal_has_no_docs_folder(
-    isolated_state: Path, fake_picker: list[str]
+    isolated_state: Path, fake_judge: FakeJudge
 ) -> None:
-    project = _register(root=isolated_state, slug=GOAL_SLUG, must_read=("/docs/tracker.md",))
+    project = _register(
+        root=isolated_state, slug=GOAL_SLUG, must_read=("/docs/tracker.md",), docs={}
+    )
     project.docs_dir.rmdir()
     _bind_new_task(title="Writer stalls", goal=GOAL_SLUG)
     payload = task_context_for(cwd=isolated_state, session_id=SESSION, task="go", budget=100)
     assert MUST_READ_HEADER in payload
-    assert fake_picker == []
+    assert fake_judge.topics == []
 
 
 def test_a_task_without_a_goal_names_no_must_read(
-    isolated_state: Path, fake_picker: list[str]
+    isolated_state: Path, fake_judge: FakeJudge
 ) -> None:
     _register(root=isolated_state, slug=GOAL_SLUG, must_read=("/docs/tracker.md",))
     _bind_new_task(title="No goal yet", goal=None)
@@ -421,7 +474,9 @@ def test_a_task_without_a_goal_names_no_must_read(
 # ---- the UserPromptSubmit hook -------------------------------------------------------------
 
 
-def _run_intent_hook(*, tmp_path: Path, prompt: str) -> list[str]:
+def _run_intent_hook(
+    *, tmp_path: Path, prompt: str, which_output: str = "alpha\\ttask\\n"
+) -> list[str]:
     """Run hooks/spine-intent.sh against a fake `spine`; return the spine calls it made."""
     home = tmp_path / "hook-home"
     (home / ".claude" / "hooks").mkdir(parents=True, exist_ok=True)
@@ -433,7 +488,7 @@ def _run_intent_hook(*, tmp_path: Path, prompt: str) -> list[str]:
     fake_spine.write_text(
         "#!/usr/bin/env bash\n"
         + f'printf "%s\\n" "$*" >> "{calls_log}"\n'
-        + 'if [[ "$1 $2" == "context which" ]]; then printf "alpha\\ttask\\n"; fi\n',
+        + f'if [[ "$1 $2" == "context which" ]]; then printf "{which_output}"; fi\n',
         encoding="utf-8",
     )
     fake_spine.chmod(0o755)
@@ -469,3 +524,233 @@ def test_the_hook_resolves_the_project_with_the_session_id(tmp_path: Path) -> No
     assert f"--session {SESSION}" in calls[0]
     assert any(call.startswith("live declare") for call in calls)
     assert any(call.startswith("context task") for call in calls)
+
+
+def _task_argument(*, call: str) -> str:
+    return call.split("--task ", 1)[1].split(" --cwd ", 1)[0]
+
+
+def test_the_hook_picks_documents_when_the_folder_attaches_to_no_project(tmp_path: Path) -> None:
+    calls = _run_intent_hook(tmp_path=tmp_path, prompt="why does the writer stall", which_output="")
+    assert not any(call.startswith("live declare") for call in calls)
+    assert any(call.startswith("context task") for call in calls)
+
+
+def test_the_hook_gives_the_picker_a_longer_flattened_prompt_than_the_intent(
+    tmp_path: Path,
+) -> None:
+    prompt = "first line\nsecond line " + "word " * 600
+    calls = _run_intent_hook(tmp_path=tmp_path, prompt=prompt)
+    declare = next(call for call in calls if call.startswith("live declare"))
+    task_call = next(call for call in calls if call.startswith("context task"))
+    task_argument = _task_argument(call=task_call)
+    assert task_argument.startswith("first line second line word")
+    assert len(task_argument) == 1500
+    intent = declare.split("--intent ", 1)[1]
+    assert len(intent) == 161
+    assert intent.endswith("…")
+
+
+# ---- documents chosen by the relevance model -----------------------------------------------
+
+
+def test_documents_from_two_projects_are_both_given_whatever_the_folder(
+    isolated_state: Path, fake_judge: FakeJudge
+) -> None:
+    _register(root=isolated_state, slug=GOAL_SLUG)
+    _register(root=isolated_state, slug=OTHER_SLUG)
+    checkout = isolated_state / f"{GOAL_SLUG}-checkout"
+    checkout.mkdir()
+    in_alpha = task_context_for(cwd=checkout, session_id=SESSION, task="go", budget=100)
+    elsewhere = isolated_state / "home-folder"
+    elsewhere.mkdir()
+    in_home = task_context_for(cwd=elsewhere, session_id="sess-2", task="go", budget=100)
+    for payload in (in_alpha, in_home):
+        assert f"{PICKED_PREFIX} {GOAL_SLUG}" in payload
+        assert f"{PICKED_PREFIX} {OTHER_SLUG}" in payload
+    assert sorted(row[0] for row in _pick_rows()) == [GOAL_SLUG, OTHER_SLUG]
+    assert {row[1:] for row in _pick_rows()} == {(1.0, PICK_REASON_MODEL_PICK)}
+
+
+def test_documents_follow_the_model_order(isolated_state: Path, fake_judge: FakeJudge) -> None:
+    _register(root=isolated_state, slug=GOAL_SLUG)
+    _register(root=isolated_state, slug=OTHER_SLUG)
+    fake_judge.answer = lambda catalog: tuple(sorted((entry.key for entry in catalog), reverse=True))
+    payload = task_context_for(cwd=isolated_state, session_id=SESSION, task="go", budget=100)
+    assert payload.index(f"{PICKED_PREFIX} {OTHER_SLUG}") < payload.index(
+        f"{PICKED_PREFIX} {GOAL_SLUG}"
+    )
+
+
+def test_a_model_that_chooses_none_gives_no_documents_and_is_not_asked_again(
+    isolated_state: Path, fake_judge: FakeJudge
+) -> None:
+    _register(root=isolated_state, slug=GOAL_SLUG)
+    fake_judge.answer = lambda catalog: ()
+    first = task_context_for(cwd=isolated_state, session_id=SESSION, task="go", budget=100)
+    second = task_context_for(cwd=isolated_state, session_id=SESSION, task="more", budget=100)
+    assert first == ""
+    assert second == ""
+    assert fake_judge.topics == ["go"]
+    assert [row[2] for row in _pick_rows()] == [PICK_REASON_MODEL_NONE]
+
+
+def test_keys_the_catalog_never_held_are_ignored(
+    isolated_state: Path, fake_judge: FakeJudge
+) -> None:
+    _register(root=isolated_state, slug=GOAL_SLUG)
+    fake_judge.answer = lambda catalog: ("nowhere:ghost",)
+    assert task_context_for(cwd=isolated_state, session_id=SESSION, task="go", budget=100) == ""
+    assert [row[2] for row in _pick_rows()] == [PICK_REASON_MODEL_NONE]
+
+
+def test_a_chosen_document_too_long_for_the_budget_is_listed_not_dropped(
+    isolated_state: Path, fake_judge: FakeJudge
+) -> None:
+    project = _register(
+        root=isolated_state,
+        slug=GOAL_SLUG,
+        docs={
+            "huge": "# Huge\n\n" + "filler line\n" * 200,
+            "small": f"# Small\n\n{PICKED_PREFIX} small\n",
+        },
+    )
+    fake_judge.answer = lambda catalog: (f"{GOAL_SLUG}:huge", f"{GOAL_SLUG}:small")
+    payload = task_context_for(cwd=isolated_state, session_id=SESSION, task="go", budget=50)
+    assert f"{PICKED_PREFIX} small" in payload
+    assert "filler line\nfiller line" not in payload
+    assert payload.index(OVERFLOW_HEADER) < payload.index(f"`{project.docs_dir / 'huge.md'}`")
+    assert _pick_rows() == [(GOAL_SLUG, 1.0, PICK_REASON_MODEL_PICK)]
+
+
+def test_an_unavailable_model_shows_the_index_once_and_the_next_prompt_asks_again(
+    isolated_state: Path, fake_judge: FakeJudge
+) -> None:
+    project = _register(root=isolated_state, slug=GOAL_SLUG)
+    fake_judge.unavailable = True
+    first = task_context_for(cwd=isolated_state, session_id=SESSION, task="go", budget=100)
+    second = task_context_for(cwd=isolated_state, session_id=SESSION, task="more", budget=100)
+    fake_judge.unavailable = False
+    third = task_context_for(cwd=isolated_state, session_id=SESSION, task="again", budget=100)
+
+    assert UNAVAILABLE_INDEX_HEADER in first
+    assert f"`{project.docs_dir / 'notes.md'}`" in first
+    assert PICKED_PREFIX not in first
+    assert second == ""
+    assert f"{PICKED_PREFIX} {GOAL_SLUG}" in third
+    assert fake_judge.topics == ["go", "more", "again"]
+    assert [row[2] for row in _pick_rows()] == [
+        PICK_REASON_MODEL_UNAVAILABLE,
+        PICK_REASON_MODEL_UNAVAILABLE,
+        PICK_REASON_MODEL_PICK,
+    ]
+
+
+def test_an_unavailable_model_does_not_settle_a_bound_task(
+    isolated_state: Path, fake_judge: FakeJudge
+) -> None:
+    _register(root=isolated_state, slug=GOAL_SLUG)
+    _bind_new_task(title="Writer stalls", goal=GOAL_SLUG)
+    fake_judge.unavailable = True
+    task_context_for(cwd=isolated_state, session_id=SESSION, task="go", budget=100)
+    fake_judge.unavailable = False
+    retried = task_context_for(cwd=isolated_state, session_id=SESSION, task="go on", budget=100)
+    assert f"{PICKED_PREFIX} {GOAL_SLUG}" in retried
+    assert len(fake_judge.topics) == 2
+
+
+def test_an_unrelated_project_never_reaches_the_task_when_the_model_excludes_it(
+    isolated_state: Path, fake_judge: FakeJudge
+) -> None:
+    """A shared word such as "requests" or "access" must not pull in another project's documents."""
+    access = "access-rules"
+    deletion = "data-deletion"
+    _register(
+        root=isolated_state,
+        slug=access,
+        docs={
+            "remix": "# Remix permission\n\nWho may remix a shared song.\n",
+            "download": "# Download permission\n\nWho may download a shared song.\n",
+        },
+    )
+    _register(
+        root=isolated_state,
+        slug=deletion,
+        docs={
+            "requests": "# Deletion requests\n\nHow account data deletion requests are handled.\n",
+            "access-export": "# Access export\n\nExporting a person's data on request.\n",
+        },
+    )
+
+    def access_only(catalog: Sequence[CatalogEntry]) -> tuple[str, ...]:
+        projects = {entry.key.split(":", 1)[0] for entry in catalog}
+        assert projects == {access, deletion}
+        return tuple(entry.key for entry in catalog if entry.key.startswith(f"{access}:"))
+
+    fake_judge.answer = access_only
+    checkout = isolated_state / f"{deletion}-checkout"
+    checkout.mkdir()
+    payload = task_context_for(
+        cwd=checkout,
+        session_id=SESSION,
+        task="Check remix rights and download permission requests for shared songs",
+        budget=100,
+    )
+    assert "Who may remix a shared song." in payload
+    assert "Who may download a shared song." in payload
+    for absent in ("Deletion requests", "Access export", "data deletion", f"{deletion}-docs"):
+        assert absent not in payload
+    assert [row[0] for row in _pick_rows()] == [access]
+
+
+def test_a_bound_task_shows_its_must_read_once_while_the_model_is_down(
+    isolated_state: Path, fake_judge: FakeJudge
+) -> None:
+    _register(root=isolated_state, slug=GOAL_SLUG, must_read=("/docs/tracker.md",))
+    _register(root=isolated_state, slug=OTHER_SLUG)
+    _bind_new_task(title="Writer stalls", goal=GOAL_SLUG)
+    fake_judge.unavailable = True
+    first, second, third = (
+        task_context_for(cwd=isolated_state, session_id=SESSION, task=text, budget=100)
+        for text in ("one", "two", "three")
+    )
+    assert MUST_READ_HEADER in first
+    assert UNAVAILABLE_INDEX_HEADER in first
+    assert second == ""
+    assert third == ""
+    assert len(fake_judge.topics) == 3
+
+    _bind_new_task(title="Ledger totals", goal=OTHER_SLUG)
+    next_task = task_context_for(cwd=isolated_state, session_id=SESSION, task="go", budget=100)
+    assert UNAVAILABLE_INDEX_HEADER in next_task
+    assert len(fake_judge.topics) == 4
+
+
+def test_a_bound_task_stops_asking_a_model_that_keeps_failing(
+    isolated_state: Path, fake_judge: FakeJudge
+) -> None:
+    _register(root=isolated_state, slug=GOAL_SLUG)
+    _bind_new_task(title="Writer stalls", goal=GOAL_SLUG)
+    fake_judge.unavailable = True
+    for text in ("one", "two", "three", "four"):
+        task_context_for(cwd=isolated_state, session_id=SESSION, task=text, budget=100)
+    assert len(fake_judge.topics) == 3
+    fake_judge.unavailable = False
+    after = task_context_for(cwd=isolated_state, session_id=SESSION, task="five", budget=100)
+    assert after == ""
+    assert len(fake_judge.topics) == 3
+
+
+def test_a_session_without_a_task_stops_asking_a_model_that_keeps_failing(
+    isolated_state: Path, fake_judge: FakeJudge
+) -> None:
+    _register(root=isolated_state, slug=GOAL_SLUG)
+    fake_judge.unavailable = True
+    outputs = [
+        task_context_for(cwd=isolated_state, session_id=SESSION, task=text, budget=100)
+        for text in ("one", "two", "three", "four")
+    ]
+    assert UNAVAILABLE_INDEX_HEADER in outputs[0]
+    assert outputs[1:] == ["", "", ""]
+    assert fake_judge.topics == ["one", "two", "three"]
+    assert [row[2] for row in _pick_rows()] == [PICK_REASON_MODEL_UNAVAILABLE] * 3

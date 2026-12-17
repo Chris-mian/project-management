@@ -184,8 +184,9 @@ def default_card_text(*, kind: str) -> str:
     return (
         f"# Card template: {kind}\n"
         + "\n"
-        + "Lines every card has: Understood · Done means · Plan · Won't do · Need from you"
-        + " · Read / Not read.\n"
+        + "Lines every card has: Problem · Goal · How · Success criteria · Open questions.\n"
+        + "The lists below are checks to run before writing the card. Put one on the card only"
+        + " when it changes the plan; never list files, reads or steps on the card.\n"
         + "\n"
         + f"{CARD_HEADING_PREFIX}{CARD_PERMANENT_HEADING}\n"
         + "Lines Chris has corrected before for this kind. Seven at most.\n"

@@ -375,8 +375,8 @@ def missing_must_reads(*, goal: str, transcript: str | None) -> tuple[str, ...]:
 def _start_instructions(*, session_id: str | None) -> str:
     session = session_id or "<session id>"
     return (
-        "Write the card for Chris in your reply first (Understood, Done means, Plan, "
-        + "Won't do, Need from you, Read), then record it:\n"
+        "Write the card for Chris in your reply first (Problem, Goal, How, Success "
+        + "criteria, Open questions; every fact on it checked), then record it:\n"
         + f'  spine task start --session {session} "<title>" --kind <kind> '
         + "--size tiny|small|big [--goal <project>]\n"
         + "  spine task card --id <id printed by start> --stdin   (the card text on stdin)\n"

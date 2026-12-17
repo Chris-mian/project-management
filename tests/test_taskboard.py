@@ -30,7 +30,7 @@ from spine.task.messages import add_message, mark_read
 from spine.task.model import Task, new_task, parse_task, render_task
 from spine.task.store import TaskStore
 from spine.taskboard import build_board, render_board
-from spine.taskboard.board import group_key, status_clause
+from spine.taskboard.board import about_line, group_key, status_clause
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=timezone(timedelta(hours=-8)))
 LOOPBACK = "127.0.0.1"
@@ -597,7 +597,7 @@ def test_the_page_has_the_thread_the_reply_box_and_prepare_card() -> None:
         ({"runner_state": "queued"}, "saved", "waiting for a free background slot"),
         ({"runner_state": "working"}, "working", "working in the background"),
         ({"run": "background"}, "go", "go given, starting in the background"),
-        ({"run": "background"}, "needs_you", "needs you"),
+        ({"run": "background"}, "needs_you", "needs you, but no question asked"),
         ({}, "go", "go given, waiting for a session to pick it up"),
         ({}, "in_review", "result ready: Done to accept, or reply to send it back"),
         ({"runner_state": "working"}, "done", "done"),
@@ -641,3 +641,53 @@ def test_a_row_carries_the_files_a_background_run_left(tmp_path: Path) -> None:
         ("note.md", "the answer"),
     ]
     assert files[0]["path"].endswith("results/T1/big.txt")
+
+
+def test_the_checklist_is_read_from_success_criteria_on_new_cards() -> None:
+    from spine.taskboard.board import checklist
+
+    card = (
+        "Problem: the board is hard to read.\n"
+        + "Goal: one view at a time.\n"
+        + "How: rebuild the page.\n"
+        + "Success criteria:\n"
+        + "- [x] the page has a left rail\n"
+        + "- [ ] tests pass\n"
+        + "Open questions: none.\n"
+    )
+    assert checklist(card=card) == ((True, "the page has a left rail"), (False, "tests pass"))
+
+
+def test_needs_you_without_a_question_says_so_and_shows_what_is_missing() -> None:
+    task = _task(task_id="T1", step="needs_you").with_section(
+        name="Missing", text="prod row count\nthen the re-key command"
+    )
+    assert status_clause(task=task) == "needs you, but no question asked · prod row count"
+
+
+@pytest.mark.parametrize(
+    ("card", "asked", "expected"),
+    [
+        (
+            "Problem: rows hide.\nGoal: one id spelling for every row.\nHow: x",
+            "r",
+            "one id spelling for every row.",
+        ),
+        ("**Goal:** bold goal\n", "r", "bold goal"),
+        ("Problem: no goal line", "Fix the widget\nmore words", "Fix the widget"),
+        ("", "Just the request", "Just the request"),
+    ],
+)
+def test_about_line_is_the_card_goal_else_the_request(card: str, asked: str, expected: str) -> None:
+    task = new_task(task_id="T1", title="t", request=asked, source="t").with_section(
+        name="Card", text=card
+    )
+    assert about_line(task=task) == expected
+
+
+def test_panel_puts_the_question_what_it_is_and_where_it_stands_first() -> None:
+    page = render_page()
+    assert "taskSection('needs your answer',questions)" in page
+    assert "taskSection('what it is',t.about)" in page
+    assert "taskClipped('where it stands',t.result)" in page
+    assert "'no question asked'" in page
