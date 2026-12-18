@@ -20,6 +20,7 @@ RUN_FIELD = "run"
 RUN_BACKGROUND = "background"
 RUNNER_STATE_FIELD = "runner_state"
 RUNNER_STATE_QUEUED = "queued"
+OWNER_FIELD = "owner"
 KICK_DISABLED_ENV_VAR = "SPINE_TASKRUN_KICK"
 KICK_DISABLED_VALUE = "off"
 
@@ -74,11 +75,16 @@ def held_commit(*, task_id: str) -> str:
 
 
 def request_card(*, task_id: str, store: TaskStore | None = None) -> Task:
-    """Hand a task to the runner: it prepares the card in the background."""
+    """Hand a task to the runner: it prepares the card in the background. A live session's
+    claim on the task ends here, or the runner would leave it to that session."""
     return (store or TaskStore()).edit(
         task_id=task_id,
         message="card requested from the runner",
         change=lambda task: task.with_fields(
-            fields={RUN_FIELD: RUN_BACKGROUND, RUNNER_STATE_FIELD: RUNNER_STATE_QUEUED}
+            fields={
+                RUN_FIELD: RUN_BACKGROUND,
+                RUNNER_STATE_FIELD: RUNNER_STATE_QUEUED,
+                OWNER_FIELD: "",
+            }
         ).with_log_entry(event="card requested from the runner"),
     )

@@ -8,12 +8,13 @@ import json
 import re
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from ..cli import EXIT_OK
 from ..constants import (
     TASK_AREAS,
+    TASK_ASKED_LOG_EVENT,
     TASK_DEFAULT_CLI_SOURCE,
     TASK_FEEDBACK_GENERAL_LINE,
     TASK_FIELD_AREA,
@@ -46,6 +47,7 @@ from ..constants import (
     TASK_UNSET,
     TASK_WAIVED_MARK,
 )
+from ..taskrun.constants import FIELD_START_FAILED_AT
 from ..todo.dates import UnparseableDueDateError, parse_due
 from .merge import merge_task_texts
 from .messages import AUTHOR_YOU, Message, add_message, mark_read, unread
@@ -329,7 +331,9 @@ def _apply_ask(*, task: Task, question: str) -> Task:
         task = task.with_line_appended(
             name=TASK_SECTION_NEEDS_YOU, line=f"{UNANSWERED_QUESTION_PREFIX}{question}"
         )
-    return task.with_fields(fields={"step": TASK_STEP_NEEDS_YOU}).with_log_entry(event="asked")
+    return task.with_fields(fields={"step": TASK_STEP_NEEDS_YOU}).with_log_entry(
+        event=TASK_ASKED_LOG_EVENT
+    )
 
 
 @_guarded
@@ -361,23 +365,51 @@ def _answer_question(*, needs_you: str, number: int, answer: str) -> str:
     raise InvalidTaskValueError(f"there is no question {number}; the task has {seen}")
 
 
-def _apply_answer(*, task: Task, number: int, answer: str) -> Task:
+def _apply_answer(
+    *, task: Task, number: int, answer: str, bound_sessions: Sequence[str] = ()
+) -> Task:
     text = _answer_question(
         needs_you=task.section(name=TASK_SECTION_NEEDS_YOU), number=number, answer=answer
     )
     task = task.with_section(name=TASK_SECTION_NEEDS_YOU, text=text)
     if task.open_question_count == 0 and task.step == TASK_STEP_NEEDS_YOU:
-        task = task.with_fields(fields={"step": TASK_STEP_WORKING})
+        is_live = task.is_live_carried(bound_sessions=bound_sessions, machine=machine_name())
+        step = _step_after_last_answer(task=task, is_live=is_live)
+        fields: dict[str, object] = {"step": step}
+        if step != TASK_STEP_WORKING:
+            # The answer asks the runner for another try, so replies a failed start already
+            # had count again.
+            fields[FIELD_START_FAILED_AT] = ""
+        task = task.with_fields(fields=fields)
     return task.with_log_entry(event=f"answered question {number}")
+
+
+def _step_after_last_answer(*, task: Task, is_live: bool) -> str:
+    """Where a task goes once its last question is answered.
+
+    A live session picks its task up again, so it goes back to working, even when runner
+    fields remain from before it took the task over. The runner starts nothing for a working
+    task without a new message, so a task it carries goes where it starts the next run: saved
+    with no card (the card is prepared again), go with a card and a recorded go (the work runs
+    again), and saved with a card but no go (it waits for one).
+    """
+    if is_live or not task.is_runner_carried:
+        return TASK_STEP_WORKING
+    if task.has_card and task.go_by:
+        return TASK_STEP_GO
+    return TASK_STEP_SAVED
 
 
 @_guarded
 def _handle_answer(args: argparse.Namespace) -> int:
     answer = " ".join(args.text.split())
+    bound_sessions = SessionTasks().sessions_for(task_id=args.id)
     task = TaskStore().edit(
         task_id=args.id,
         message=f"answer {args.n}",
-        change=lambda task: _apply_answer(task=task, number=args.n, answer=answer),
+        change=lambda task: _apply_answer(
+            task=task, number=args.n, answer=answer, bound_sessions=bound_sessions
+        ),
     )
     _print_id_and_step(task=task)
     return EXIT_OK

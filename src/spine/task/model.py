@@ -7,6 +7,7 @@ renders back to the exact text it came from; a change rewrites only the lines it
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -34,6 +35,7 @@ from ..constants import (
     TASK_STEPS,
     TASK_UNSET,
 )
+from ..taskrun.constants import FIELD_PREPARED_BY, FIELD_RUN, PREPARED_BY_RUNNER, RUN_BACKGROUND
 
 SECTION_HEADING_PREFIX = "## "
 DEMOTED_HEADING_PREFIX = "### "
@@ -317,6 +319,27 @@ class Task:
     @property
     def has_card(self) -> bool:
         return bool(self.card.strip())
+
+    @property
+    def is_runner_carried(self) -> bool:
+        """Whether the background runner, not a live session, carries this task."""
+        return (
+            self.field(key=FIELD_RUN) == RUN_BACKGROUND
+            or self.field(key=FIELD_PREPARED_BY) == PREPARED_BY_RUNNER
+        )
+
+    def is_live_carried(self, *, bound_sessions: Sequence[str], machine: str) -> bool:
+        """Whether a live session has taken this task over, whatever runner fields remain.
+
+        `owner` names the session that started it; here it holds while that session is still
+        bound, and an owner on another machine holds as written, since its bindings are not here.
+        """
+        owner_machine, _, session = self.owner.rpartition(":")
+        if not session:
+            return False
+        if owner_machine != machine:
+            return True
+        return session in bound_sessions
 
     @property
     def is_open(self) -> bool:

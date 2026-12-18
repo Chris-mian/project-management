@@ -19,9 +19,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ..constants import (
+    TASK_ASKED_LOG_EVENT,
     TASK_CLOSED_STEPS,
     TASK_FEEDBACK_GENERAL_LINE,
     TASK_SECTION_FEEDBACK,
+    TASK_SECTION_LOG,
     TASK_SECTION_RESULT,
     TASK_STEP_CARD_READY,
     TASK_STEP_GO,
@@ -53,7 +55,6 @@ from .constants import (
     CODE_KIND,
     DEFAULT_SANDBOX_READ,
     FIELD_MACHINE,
-    FIELD_PREPARED_BY,
     FIELD_REPO,
     FIELD_RUN,
     FIELD_SESSION,
@@ -63,7 +64,6 @@ from .constants import (
     HELD_FILE_NAME,
     HELD_TIP_KEY,
     OUTCOME_DONE,
-    PREPARED_BY_RUNNER,
     RESULTS_DIR_NAME,
     RUN_BACKGROUND,
     STATE_PREPARING,
@@ -157,10 +157,7 @@ class TickReport:
 
 def _is_ours(*, task: Task) -> bool:
     """Whether the runner, not a live session, carries this task."""
-    return (
-        task.field(key=FIELD_RUN) == RUN_BACKGROUND
-        or task.field(key=FIELD_PREPARED_BY) == PREPARED_BY_RUNNER
-    )
+    return task.is_runner_carried
 
 
 def _is_auto_card(*, task: Task, config: RunnerConfig, has_session: bool) -> bool:
@@ -187,9 +184,36 @@ def _failed_at(*, task: Task) -> int:
         return 0
 
 
-def plan_for(*, task: Task, config: RunnerConfig, has_session: bool) -> Plan | None:
-    """What to start for this task now, or None."""
-    if task.step in TASK_CLOSED_STEPS or task.step == TASK_STEP_SUGGESTED:
+def _last_asked_at(*, task: Task) -> datetime | None:
+    """When the newest question was asked, from its `asked` log line; None when unknown."""
+    latest: datetime | None = None
+    for line in task.section(name=TASK_SECTION_LOG).splitlines():
+        parts = line.strip().split(" ", 2)
+        if len(parts) != 3 or parts[0] != "-" or parts[2] != TASK_ASKED_LOG_EVENT:
+            continue
+        stamp = parse_stamp(text=parts[1])
+        if stamp is not None and (latest is None or stamp > latest):
+            latest = stamp
+    return latest
+
+
+def _replied_since_last_question(*, task: Task) -> bool:
+    """Whether an unread owner reply came after the newest question; False when unknown."""
+    asked = _last_asked_at(task=task)
+    if asked is None:
+        return False
+    for message in unread(task=task):
+        sent = parse_stamp(text=message.stamp)
+        if sent is not None and sent > asked:
+            return True
+    return False
+
+
+def plan_for(
+    *, task: Task, config: RunnerConfig, has_session: bool, is_live: bool = False
+) -> Plan | None:
+    """What to start for this task now, or None; never for a task a live session took over."""
+    if task.step in TASK_CLOSED_STEPS or task.step == TASK_STEP_SUGGESTED or is_live:
         return None
     pending = tuple(message.text for message in unread(task=task))
     has_new_reply = bool(pending) and owner_message_count(task=task) > _failed_at(task=task)
@@ -207,7 +231,13 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool) -> Plan | N
     if task.step in STEPS_BEFORE_GO:
         return Plan(task=task, phase=PHASE_CARD, messages=pending) if has_new_reply else None
     if task.step == TASK_STEP_GO:
-        return Plan(task=task, phase=PHASE_WORK, messages=pending) if task.go_by else None
+        # A sync can bring a new question in beside a go; the work waits for its answer, or
+        # for a reply sent after it, which the run then reads.
+        answered = task.open_question_count == 0 or (
+            has_new_reply and _replied_since_last_question(task=task)
+        )
+        ready = task.go_by and answered
+        return Plan(task=task, phase=PHASE_WORK, messages=pending) if ready else None
     if task.step in STEPS_AFTER_GO and has_new_reply:
         return Plan(task=task, phase=PHASE_WORK, messages=pending, is_resume=True)
     return None
@@ -530,14 +560,27 @@ class Runner:
                 continue
             if self._push_on_request(task=task, report=report):
                 continue
-            has_session = bool(self.sessions.sessions_for(task_id=task.task_id))
-            plan = plan_for(task=task, config=self.config, has_session=has_session)
+            bound = self.sessions.sessions_for(task_id=task.task_id)
+            plan = plan_for(
+                task=task,
+                config=self.config,
+                has_session=bool(bound),
+                is_live=task.is_live_carried(bound_sessions=bound, machine=machine_name()),
+            )
             if plan is None:
                 continue
             if not self._guard_holds(report=report):
                 return
             if self._start(plan=plan, report=report):
                 room -= 1
+
+    def _is_live_now(self, *, task_id: str) -> bool:
+        """Whether a live session holds the task as stored now, not as this pass first read it."""
+        task = self.store.get(task_id=task_id)
+        bound = self.sessions.sessions_for(task_id=task_id)
+        return task is not None and task.is_live_carried(
+            bound_sessions=bound, machine=machine_name()
+        )
 
     def _guard_holds(self, *, report: TickReport) -> bool:
         """Whether runs may start: the guard has been shown to stop a run from writing."""
@@ -552,6 +595,9 @@ class Runner:
     def _start(self, *, plan: Plan, report: TickReport) -> bool:
         task_id = plan.task.task_id
         is_card = plan.phase == PHASE_CARD
+        if self._is_live_now(task_id=task_id):
+            report.note(text=f"{task_id}: not started, a live session has it")
+            return False
         try:
             spec = self._card_spec(plan=plan) if is_card else self._work_spec(plan=plan)
             run = self.launcher.start(

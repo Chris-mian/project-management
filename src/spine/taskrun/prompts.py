@@ -111,6 +111,18 @@ def _messages_block(*, lines: Sequence[str]) -> str:
     )
 
 
+def _answers_block(*, task: Task) -> str:
+    """The questions asked on the task that Chris has answered, each with its answer."""
+    answered = [text for is_answered, text in task.questions() if is_answered]
+    if not answered:
+        return ""
+    listed = "\n".join(f"- {text}" for text in answered)
+    return (
+        "\nQuestions asked on this task, with Chris's answers. They override the request "
+        f"where they differ:\n{listed}\n"
+    )
+
+
 def _said_line(*, task: Task) -> str:
     parts = [f"Sent {task.field(key='said_at') or task.created_at}"]
     if task.field(key="said_in"):
@@ -138,7 +150,7 @@ Task {task.task_id}, exactly as Chris sent it:
 {task.request}
 </request>
 {_said_line(task=task)}
-{earlier}{_messages_block(lines=corrections)}
+{earlier}{_answers_block(task=task)}{_messages_block(lines=corrections)}
 What to do:
 1. Read {cards_dir}/_layouts.md. Decide the kind, then read {cards_dir}/<kind>.md and follow
    its "must also state" lines and its checklists.
