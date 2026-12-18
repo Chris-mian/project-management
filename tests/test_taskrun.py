@@ -492,24 +492,46 @@ def test_an_approved_task_with_an_open_question_waits_for_its_answer(
     assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD, PHASE_WORK]
 
 
-def test_a_reply_starts_an_approved_task_held_by_an_open_question(
+def _merge_in_question(*, task_id: str, asked_at: str) -> None:
+    """What a sync leaves when another machine asked a question beside the go."""
+    TaskStore().edit(
+        task_id=task_id,
+        message="merged question",
+        change=lambda current: current.with_section(
+            name="Needs you", text="- [ ] Which shelf?"
+        ).with_line_appended(name="Log", line=f"- {asked_at} asked"),
+    )
+
+
+def _say(*, task_id: str, text: str) -> None:
+    TaskStore().edit(
+        task_id=task_id,
+        message="say",
+        change=lambda current: add_message(task=current, author="you", text=text),
+    )
+
+
+def test_a_reply_after_the_question_starts_an_approved_task(
     isolated_env: Path, tmp_path: Path
 ) -> None:
     launcher = FakeLauncher()
     task = _approved(launcher=launcher, tmp_path=tmp_path)
-    TaskStore().edit(
-        task_id=task.task_id,
-        message="merged question",
-        change=lambda current: current.with_section(name="Needs you", text="- [ ] Which shelf?"),
-    )
-    TaskStore().edit(
-        task_id=task.task_id,
-        message="say",
-        change=lambda current: add_message(task=current, author="you", text="the top shelf"),
-    )
+    _merge_in_question(task_id=task.task_id, asked_at="2026-12-10T11:30:00-08:00")
+    _say(task_id=task.task_id, text="the top shelf")
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD, PHASE_WORK]
     assert "the top shelf" in launcher.started[-1].prompt
+
+
+def test_a_message_older_than_the_question_does_not_start_the_work(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _approved(launcher=launcher, tmp_path=tmp_path)
+    _say(task_id=task.task_id, text="the box is blue")
+    _merge_in_question(task_id=task.task_id, asked_at="2099-01-01T00:00:00-08:00")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD]
 
 
 def test_answering_a_task_a_live_session_took_over_leaves_it_with_that_session(

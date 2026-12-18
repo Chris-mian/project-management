@@ -14,6 +14,7 @@ from pathlib import Path
 from ..cli import EXIT_OK
 from ..constants import (
     TASK_AREAS,
+    TASK_ASKED_LOG_EVENT,
     TASK_DEFAULT_CLI_SOURCE,
     TASK_FEEDBACK_GENERAL_LINE,
     TASK_FIELD_AREA,
@@ -330,7 +331,9 @@ def _apply_ask(*, task: Task, question: str) -> Task:
         task = task.with_line_appended(
             name=TASK_SECTION_NEEDS_YOU, line=f"{UNANSWERED_QUESTION_PREFIX}{question}"
         )
-    return task.with_fields(fields={"step": TASK_STEP_NEEDS_YOU}).with_log_entry(event="asked")
+    return task.with_fields(fields={"step": TASK_STEP_NEEDS_YOU}).with_log_entry(
+        event=TASK_ASKED_LOG_EVENT
+    )
 
 
 @_guarded

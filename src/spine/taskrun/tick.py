@@ -19,9 +19,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ..constants import (
+    TASK_ASKED_LOG_EVENT,
     TASK_CLOSED_STEPS,
     TASK_FEEDBACK_GENERAL_LINE,
     TASK_SECTION_FEEDBACK,
+    TASK_SECTION_LOG,
     TASK_SECTION_RESULT,
     TASK_STEP_CARD_READY,
     TASK_STEP_GO,
@@ -182,6 +184,31 @@ def _failed_at(*, task: Task) -> int:
         return 0
 
 
+def _last_asked_at(*, task: Task) -> datetime | None:
+    """When the newest question was asked, from its `asked` log line; None when unknown."""
+    latest: datetime | None = None
+    for line in task.section(name=TASK_SECTION_LOG).splitlines():
+        parts = line.strip().split(" ", 2)
+        if len(parts) != 3 or parts[0] != "-" or parts[2] != TASK_ASKED_LOG_EVENT:
+            continue
+        stamp = parse_stamp(text=parts[1])
+        if stamp is not None and (latest is None or stamp > latest):
+            latest = stamp
+    return latest
+
+
+def _replied_since_last_question(*, task: Task) -> bool:
+    """Whether an unread owner reply came after the newest question; False when unknown."""
+    asked = _last_asked_at(task=task)
+    if asked is None:
+        return False
+    for message in unread(task=task):
+        sent = parse_stamp(text=message.stamp)
+        if sent is not None and sent > asked:
+            return True
+    return False
+
+
 def plan_for(
     *, task: Task, config: RunnerConfig, has_session: bool, is_live: bool = False
 ) -> Plan | None:
@@ -205,8 +232,11 @@ def plan_for(
         return Plan(task=task, phase=PHASE_CARD, messages=pending) if has_new_reply else None
     if task.step == TASK_STEP_GO:
         # A sync can bring a new question in beside a go; the work waits for its answer, or
-        # for a reply, which the run then reads.
-        ready = task.go_by and (task.open_question_count == 0 or has_new_reply)
+        # for a reply sent after it, which the run then reads.
+        answered = task.open_question_count == 0 or (
+            has_new_reply and _replied_since_last_question(task=task)
+        )
+        ready = task.go_by and answered
         return Plan(task=task, phase=PHASE_WORK, messages=pending) if ready else None
     if task.step in STEPS_AFTER_GO and has_new_reply:
         return Plan(task=task, phase=PHASE_WORK, messages=pending, is_resume=True)

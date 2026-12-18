@@ -542,6 +542,8 @@ TASK_SECTION_MISSING = "Missing"
 TASK_SECTION_NEEDS_YOU = "Needs you"
 TASK_SECTION_FEEDBACK = "Feedback"
 TASK_SECTION_LOG = "Log"
+# The Log event every new question writes; the runner reads its time.
+TASK_ASKED_LOG_EVENT = "asked"
 TASK_SECTIONS: tuple[str, ...] = (
     TASK_SECTION_REQUEST,
     TASK_SECTION_CARD,
