@@ -492,6 +492,26 @@ def test_an_approved_task_with_an_open_question_waits_for_its_answer(
     assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD, PHASE_WORK]
 
 
+def test_a_reply_starts_an_approved_task_held_by_an_open_question(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _approved(launcher=launcher, tmp_path=tmp_path)
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="merged question",
+        change=lambda current: current.with_section(name="Needs you", text="- [ ] Which shelf?"),
+    )
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="say",
+        change=lambda current: add_message(task=current, author="you", text="the top shelf"),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD, PHASE_WORK]
+    assert "the top shelf" in launcher.started[-1].prompt
+
+
 def test_answering_a_task_a_live_session_took_over_leaves_it_with_that_session(
     isolated_env: Path, tmp_path: Path
 ) -> None:
