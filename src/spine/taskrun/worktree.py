@@ -5,7 +5,6 @@ from __future__ import annotations
 import functools
 import os
 import re
-import shlex
 import subprocess
 from pathlib import Path
 
@@ -27,6 +26,9 @@ WORKTREE_INTERNALS = ("commondir", "gitdir", "config.worktree")
 SETTINGS_NAMES = (".claude", ".mcp.json")
 INCLUDED_SETTINGS_PATTERN = r"^include(if\..*)?\.path$"
 NON_SLUG_CHARS = re.compile(r"[^a-z0-9]+")
+
+
+SETUP_SHELL = "/bin/sh"
 
 
 class WorktreeError(RuntimeError):
@@ -74,7 +76,7 @@ def git_internals(*, worktree: Path, repo: Path) -> tuple[str, ...]:
     pointer = worktree / GIT_DIR_NAME
     try:
         text = pointer.read_text(encoding="utf-8").strip()
-    except OSError as cause:
+    except (OSError, UnicodeDecodeError) as cause:
         raise WorktreeError(f"{worktree} is not a git worktree: {cause}") from cause
     own = Path(text.removeprefix(GIT_POINTER_PREFIX).strip())
     shared = repo / GIT_DIR_NAME
@@ -125,16 +127,51 @@ def ensure_worktree(*, repo: RepoConfig, task: Task, prefix: str) -> tuple[Path,
         raise WorktreeError(f"{repo.path} is not a folder on this machine")
     branch = branch_name(task=task, prefix=prefix)
     path = worktree_path(repo=repo, branch=branch)
-    if path.exists():
-        raise WorktreeError(f"{path} already exists")
     if os.path.lexists(repo.path / GIT_DIR_NAME / COMMON_DIR_FILE_NAME):
         raise WorktreeError(f"{repo.path} has a `commondir` file in its git folder; not used")
-    _run(arguments=[GIT, "fetch", REMOTE], cwd=repo.path, timeout=GIT_TIMEOUT_SECONDS)
-    _run(
-        arguments=[GIT, "worktree", "add", str(path), "-b", branch, repo.base],
-        cwd=repo.path,
-        timeout=GIT_TIMEOUT_SECONDS,
-    )
+    if path.exists():
+        # An earlier start made it and then failed (setup, say) before the task recorded it.
+        # Take it back when it is this repository's worktree on this task's branch.
+        if not _is_own_worktree(path=path, repo=repo, branch=branch):
+            raise WorktreeError(f"{path} already exists and is not this task's worktree")
+    else:
+        _run(arguments=[GIT, "fetch", REMOTE], cwd=repo.path, timeout=GIT_TIMEOUT_SECONDS)
+        _run(
+            arguments=[GIT, "worktree", "add", str(path), "-b", branch, repo.base],
+            cwd=repo.path,
+            timeout=GIT_TIMEOUT_SECONDS,
+        )
     for command in repo.setup:
-        _run(arguments=shlex.split(command), cwd=path, timeout=SETUP_TIMEOUT_SECONDS)
+        # Setup lines are written as a terminal would take them (`cd sub && make`), so a shell
+        # reads them; they come from the runner's own settings file, never from a task.
+        _run(arguments=[SETUP_SHELL, "-c", command], cwd=path, timeout=SETUP_TIMEOUT_SECONDS)
     return path, branch
+
+
+def _is_own_worktree(*, path: Path, repo: RepoConfig, branch: str) -> bool:
+    """Whether `path` is a worktree of `repo` on `branch` with nothing of anyone's in it yet:
+    no uncommitted change and no commit beyond the repo's base."""
+    try:
+        git_internals(worktree=path, repo=repo.path)
+    except WorktreeError:
+        return False
+    checked_out = _git_output(arguments=["rev-parse", "--abbrev-ref", "HEAD"], cwd=path)
+    changes = _git_output(arguments=["status", "--porcelain"], cwd=path)
+    ahead = _git_output(arguments=["rev-list", "--count", f"{repo.base}..HEAD"], cwd=path)
+    return checked_out == branch and changes == "" and ahead == "0"
+
+
+def _git_output(*, arguments: list[str], cwd: Path) -> str | None:
+    """A git command's trimmed output, or None when it could not run or failed."""
+    try:
+        done = subprocess.run(
+            [GIT, *arguments],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None

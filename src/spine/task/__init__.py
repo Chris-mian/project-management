@@ -6,17 +6,23 @@ import argparse
 import functools
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from ..cli import EXIT_OK
 from ..constants import (
+    TASK_AREAS,
     TASK_DEFAULT_CLI_SOURCE,
     TASK_FEEDBACK_GENERAL_LINE,
+    TASK_FIELD_AREA,
+    TASK_FIELD_DUE,
+    TASK_FIELD_PRIORITY,
     TASK_GO_BY_VALUES,
     TASK_KINDS,
     TASK_PRE_GO_STEPS,
+    TASK_PRIORITIES,
     TASK_PUSH_PENDING_MESSAGE,
     TASK_PUSHED_MESSAGE,
     TASK_SECTION_CARD,
@@ -40,6 +46,8 @@ from ..constants import (
     TASK_UNSET,
     TASK_WAIVED_MARK,
 )
+from ..todo.dates import UnparseableDueDateError, parse_due
+from .merge import merge_task_texts
 from .messages import AUTHOR_YOU, Message, add_message, mark_read, unread
 from .model import (
     InvalidTaskValueError,
@@ -102,6 +110,12 @@ ANSWERED_QUESTION_TEMPLATE = "- [x] {question} — answer: {answer}"
 UNANSWERED_QUESTION_PREFIX = "- [ ] "
 QUESTION_LINE_PATTERN = re.compile(r"^- \[[ xX]\] ")
 NEW_MESSAGES_HEADING = "New messages for this task:"
+GIT_BINARY = "git"
+NEEDS_YOU_WITHOUT_QUESTION = (
+    "{task_id} cannot wait on Chris without a question he can answer. Run "
+    + '`spine task ask --id {task_id} --question "<one line Chris can answer>"` instead; '
+    + "it sets the step to needs_you."
+)
 
 Handler = Callable[[argparse.Namespace], int]
 
@@ -131,7 +145,13 @@ def _guarded(handler: Handler) -> Handler:
 
 def _field_updates(*, args: argparse.Namespace, names: tuple[str, ...]) -> dict[str, str]:
     """The optional flags among `names` that were given on the command line."""
-    return {name: getattr(args, name) for name in names if getattr(args, name, None) is not None}
+    updates = {name: getattr(args, name) for name in names if getattr(args, name, None) is not None}
+    if updates.get(TASK_FIELD_DUE):
+        try:
+            updates[TASK_FIELD_DUE] = parse_due(text=updates[TASK_FIELD_DUE]) or ""
+        except UnparseableDueDateError as unreadable:
+            raise InvalidTaskValueError(str(unreadable)) from unreadable
+    return updates
 
 
 def _print_task_line(*, task: Task) -> None:
@@ -211,7 +231,7 @@ def _handle_start(args: argparse.Namespace) -> int:
             title=title, request=title, source=TASK_SESSION_SOURCE, kind=args.kind or TASK_UNSET
         ).task_id
     )
-    updates = _field_updates(args=args, names=("kind", "size", "goal"))
+    updates = _field_updates(args=args, names=("kind", "size", "goal", *PLANNING_FIELDS))
     updates["owner"] = f"{machine_name()}:{args.session}"
     store.edit(
         task_id=task_id,
@@ -240,7 +260,7 @@ def _apply_card(*, task: Task, card: str, updates: dict[str, str]) -> Task:
 @_guarded
 def _handle_card(args: argparse.Namespace) -> int:
     card = _read_card_text(args=args)
-    updates = _field_updates(args=args, names=("kind", "size", "goal", "ticket"))
+    updates = _field_updates(args=args, names=("kind", "size", "goal", "ticket", *PLANNING_FIELDS))
     task = TaskStore().edit(
         task_id=args.id,
         message="card",
@@ -273,8 +293,12 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
         task = task.with_section(name=TASK_SECTION_RESULT, text=args.result)
     if args.missing is not None:
         task = task.with_section(name=TASK_SECTION_MISSING, text=args.missing)
-    updates = _field_updates(args=args, names=("step", "pr", "branch", "worktree", "ticket"))
+    updates = _field_updates(
+        args=args, names=("step", "pr", "branch", "worktree", "ticket", *PLANNING_FIELDS)
+    )
     task = task.with_fields(fields=updates)
+    if args.step == TASK_STEP_NEEDS_YOU and task.open_question_count == 0:
+        raise InvalidTaskValueError(NEEDS_YOU_WITHOUT_QUESTION.format(task_id=task.task_id))
     return task.with_log_entry(event=f"step {task.step}")
 
 
@@ -296,9 +320,15 @@ def _handle_step(args: argparse.Namespace) -> int:
 
 
 def _apply_ask(*, task: Task, question: str) -> Task:
-    task = task.with_line_appended(
-        name=TASK_SECTION_NEEDS_YOU, line=f"{UNANSWERED_QUESTION_PREFIX}{question}"
-    )
+    question = " ".join(question.split())
+    if not question:
+        raise InvalidTaskValueError("a question cannot be empty")
+    # A question already open is not asked twice: a run that keeps stopping on the same
+    # error must not bury the list under copies of it.
+    if (False, question) not in task.questions():
+        task = task.with_line_appended(
+            name=TASK_SECTION_NEEDS_YOU, line=f"{UNANSWERED_QUESTION_PREFIX}{question}"
+        )
     return task.with_fields(fields={"step": TASK_STEP_NEEDS_YOU}).with_log_entry(event="asked")
 
 
@@ -567,8 +597,16 @@ def _handle_waive(args: argparse.Namespace) -> int:
 # ---- parser --------------------------------------------------------------------------------
 
 
+PLANNING_FIELDS = (TASK_FIELD_PRIORITY, TASK_FIELD_DUE, TASK_FIELD_AREA)
+
+
 def _add_field_flags(parser: argparse.ArgumentParser, *, names: tuple[str, ...]) -> None:
-    choices = {"kind": TASK_KINDS, "size": TASK_SIZES}
+    choices = {
+        "kind": TASK_KINDS,
+        "size": TASK_SIZES,
+        TASK_FIELD_PRIORITY: TASK_PRIORITIES,
+        TASK_FIELD_AREA: TASK_AREAS,
+    }
     for name in names:
         parser.add_argument(f"--{name}", default=None, choices=choices.get(name))
 
@@ -596,7 +634,7 @@ def _register_capture(verbs: argparse._SubParsersAction) -> None:
     starter.add_argument("title", nargs="*", help="Title of a new task, when --id is not given.")
     starter.add_argument("--session", required=True)
     starter.add_argument("--id", default=None)
-    _add_field_flags(starter, names=("kind", "size", "goal"))
+    _add_field_flags(starter, names=("kind", "size", "goal", *PLANNING_FIELDS))
     starter.set_defaults(handler=_handle_start)
 
     carder = verbs.add_parser("card", help="Put the card on file; a big task becomes card_ready.")
@@ -604,7 +642,7 @@ def _register_capture(verbs: argparse._SubParsersAction) -> None:
     source = carder.add_mutually_exclusive_group(required=True)
     source.add_argument("--file", default=None)
     source.add_argument("--stdin", action="store_true")
-    _add_field_flags(carder, names=("kind", "size", "goal", "ticket"))
+    _add_field_flags(carder, names=("kind", "size", "goal", "ticket", *PLANNING_FIELDS))
     carder.set_defaults(handler=_handle_card)
 
 
@@ -621,6 +659,7 @@ def _register_progress(verbs: argparse._SubParsersAction) -> None:
     stepper.add_argument("--missing", default=None)
     for name in ("pr", "branch", "worktree", "ticket"):
         stepper.add_argument(f"--{name}", default=None)
+    _add_field_flags(stepper, names=PLANNING_FIELDS)
     stepper.set_defaults(handler=_handle_step)
 
     asker = verbs.add_parser("ask", help="Add a question for Chris; the step becomes needs_you.")
@@ -686,11 +725,52 @@ def _register_sessions(verbs: argparse._SubParsersAction) -> None:
     waiver.set_defaults(handler=_handle_waive)
 
 
+def _handle_merge_file(args: argparse.Namespace) -> int:
+    """Git merge driver for task files: write the merge into OURS, or leave a normal conflict."""
+    ours_path = Path(args.ours)
+    merged = merge_task_texts(
+        base=Path(args.base).read_text(encoding="utf-8"),
+        ours=ours_path.read_text(encoding="utf-8"),
+        theirs=Path(args.theirs).read_text(encoding="utf-8"),
+    )
+    if merged is None:
+        return subprocess.run(
+            [
+                GIT_BINARY,
+                "merge-file",
+                "-L",
+                "ours",
+                "-L",
+                "base",
+                "-L",
+                "theirs",
+                args.ours,
+                args.base,
+                args.theirs,
+            ],
+            check=False,
+        ).returncode
+    ours_path.write_text(merged, encoding="utf-8")
+    return EXIT_OK
+
+
+def _register_merge(verbs: argparse._SubParsersAction) -> None:
+    merger = verbs.add_parser(
+        "merge-file", help="Git merge driver for task files (base ours theirs [path])."
+    )
+    merger.add_argument("base")
+    merger.add_argument("ours")
+    merger.add_argument("theirs")
+    merger.add_argument("path", nargs="?", default="")
+    merger.set_defaults(handler=_handle_merge_file)
+
+
 def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     """Attach `spine task` to the CLI."""
     parser = subparsers.add_parser("task", help="The task ledger: capture, card, go, done.")
     verbs = parser.add_subparsers(dest="task_command", metavar="VERB")
     _register_capture(verbs)
     _register_progress(verbs)
+    _register_merge(verbs)
     _register_settle(verbs)
     _register_sessions(verbs)

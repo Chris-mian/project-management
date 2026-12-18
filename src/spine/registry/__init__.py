@@ -7,8 +7,9 @@ import sys
 from pathlib import Path
 
 from ..cli import EXIT_ERROR, EXIT_OK, EXIT_USAGE
-from ..constants import MIN_CONFIDENCE_FOR_AUTO_ATTACH
+from ..constants import MIN_CONFIDENCE_FOR_AUTO_ATTACH, TASK_AREAS, TASK_PRIORITIES
 from ..model import Project, ProjectMatch
+from ..todo.dates import UnparseableDueDateError, parse_due
 from .resolve import SignalResolver
 from .store import RegistryError, TomlProjectRegistry
 
@@ -52,6 +53,9 @@ def _add_add_action(*, actions: argparse._SubParsersAction) -> None:
         default=[],
         help="Repeatable path a card for this project must show was read.",
     )
+    parser.add_argument("--area", choices=TASK_AREAS, help="Which area the dashboard files it in.")
+    parser.add_argument("--priority", choices=TASK_PRIORITIES, help="Project priority.")
+    parser.add_argument("--target", help="Target date: YYYY-MM-DD, M/D, or a weekday.")
     parser.set_defaults(handler=_handle_add)
 
 
@@ -78,6 +82,10 @@ def _handle_list(args: argparse.Namespace) -> int:
 
 
 def _handle_add(args: argparse.Namespace) -> int:
+    try:
+        target = parse_due(text=args.target) if args.target else None
+    except UnparseableDueDateError as error:
+        return _report_error(error=error)
     project = Project(
         slug=args.slug,
         name=args.name or args.slug,
@@ -87,6 +95,9 @@ def _handle_add(args: argparse.Namespace) -> int:
         branch_prefixes=tuple(args.branch_prefix),
         linear_project=args.linear_project,
         must_read=tuple(args.must_read),
+        area=args.area,
+        priority=args.priority,
+        target=target,
     )
     registry = TomlProjectRegistry()
     try:

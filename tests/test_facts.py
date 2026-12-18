@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
 import pytest
 
+from spine import relevance as relevance_module
+from spine.classify.client import ModelUnavailableError
 from spine.constants import CLOSED_PR_ACKNOWLEDGED_WINDOW, FACTS_AUTHOR_PR_LIMIT, SPINE_HOME_ENV_VAR
 from spine.dashboard import Severity
 from spine.facts import observe as observe_module
@@ -20,7 +23,14 @@ from spine.facts.drift import (
     referenced_pull_requests,
 )
 from spine.facts.model import Fact, FactKind, PullRequestState
-from spine.facts.observe import is_relevant, observe_commits, observe_pull_requests
+from spine.facts.observe import (
+    PR_RELEVANCE_JUDGE_CALLS_PER_SWEEP,
+    PullRequestRelevanceCache,
+    is_relevant,
+    observe_commits,
+    observe_pull_requests,
+    pr_relevance_db_path,
+)
 from spine.facts.store import FactStore
 from spine.model import Doc, DocKind, Project, ReadWhen
 
@@ -30,6 +40,34 @@ PROJECT_SLUG = "alpha"
 @pytest.fixture(autouse=True)
 def isolated_spine_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(SPINE_HOME_ENV_VAR, str(tmp_path))
+
+
+@dataclass
+class FakeJudge:
+    """Answers every change with fixed slugs, or fails, and records what it was asked."""
+
+    answer: tuple[str, ...] = ()
+    unavailable: bool = False
+    calls: list[dict] = field(default_factory=list)
+
+    def relevant_docs(self, *, task: str, catalog: Sequence[object]) -> tuple[str, ...]:
+        raise AssertionError("pull request relevance never asks for documents")
+
+    def projects_for_change(
+        self, *, title: str, body: str, paths: Sequence[str], projects: Sequence[object]
+    ) -> tuple[str, ...]:
+        self.calls.append({"title": title, "body": body, "paths": tuple(paths), "projects": projects})
+        if self.unavailable:
+            raise ModelUnavailableError("no model in tests")
+        return self.answer
+
+
+@pytest.fixture(autouse=True)
+def judge(monkeypatch: pytest.MonkeyPatch) -> FakeJudge:
+    """Every test gets a judge that answers none unless it says otherwise; no real model."""
+    fake = FakeJudge()
+    monkeypatch.setattr(relevance_module, "default_judge", lambda: fake)
+    return fake
 
 
 def _doc(*, stem: str, body: str) -> Doc:
@@ -174,24 +212,71 @@ def test_a_branch_prefix_makes_a_pull_request_relevant() -> None:
     assert is_relevant(entry=entry, project=_project(prefixes=("chris/feat/access",))) is True
 
 
-def test_a_title_term_makes_a_pull_request_relevant() -> None:
-    entry = {"headRefName": "someone/else", "title": "tighten access checks"}
+def test_a_shared_title_word_alone_is_not_relevance(judge: FakeJudge) -> None:
+    entry = {"number": 11, "headRefName": "someone/else", "title": "tighten access checks"}
+    assert is_relevant(entry=entry, project=_project()) is False
+    assert len(judge.calls) == 1
+
+
+def test_the_judge_naming_the_project_makes_a_pull_request_relevant(judge: FakeJudge) -> None:
+    judge.answer = (PROJECT_SLUG,)
+    entry = {
+        "number": 12,
+        "headRefName": "someone/else",
+        "title": "bump lockfile",
+        "body": "describes the change",
+        "files": [{"path": "src/a.py"}],
+    }
     assert is_relevant(entry=entry, project=_project()) is True
+    asked = judge.calls[0]
+    assert asked["title"] == "bump lockfile"
+    assert asked["body"] == "describes the change"
+    assert asked["paths"] == ("src/a.py",)
+    assert [candidate.key for candidate in asked["projects"]] == [PROJECT_SLUG]
 
 
-def test_an_unrelated_pull_request_is_filtered_out() -> None:
-    entry = {"headRefName": "someone/else", "title": "bump lockfile"}
+def test_the_judge_naming_another_project_leaves_this_one_out(judge: FakeJudge) -> None:
+    judge.answer = ("beta",)
+    entry = {"number": 13, "headRefName": "someone/else", "title": "bump lockfile"}
     assert is_relevant(entry=entry, project=_project()) is False
 
 
-def test_a_conventional_commit_type_is_not_a_project_term() -> None:
-    engine = Project(
-        slug="access-audit",
-        name="Access Audit Rework",
-        docs_dir=Path("/tmp/access-audit"),
-    )
-    entry = {"headRefName": "someone/else", "title": "refactor: run hydration without a prefilter"}
-    assert is_relevant(entry=entry, project=engine) is False
+def test_an_unavailable_model_proposes_nothing_and_caches_nothing(judge: FakeJudge) -> None:
+    judge.unavailable = True
+    entry = {"number": 14, "headRefName": "someone/else", "title": "tighten access checks"}
+    assert is_relevant(entry=entry, project=_project()) is False
+    judge.unavailable = False
+    judge.answer = (PROJECT_SLUG,)
+    assert is_relevant(entry=entry, project=_project()) is True
+    assert len(judge.calls) == 2
+
+
+def test_a_cached_verdict_is_not_asked_twice(judge: FakeJudge) -> None:
+    judge.answer = (PROJECT_SLUG,)
+    entry = {"number": 15, "headRefName": "someone/else", "title": "rework the alpha flow"}
+    assert is_relevant(entry=entry, project=_project()) is True
+    assert is_relevant(entry=entry, project=_project()) is True
+    assert len(judge.calls) == 1
+    assert pr_relevance_db_path().is_file()
+
+
+def test_a_changed_title_asks_again(judge: FakeJudge) -> None:
+    entry = {"number": 16, "headRefName": "someone/else", "title": "first title"}
+    is_relevant(entry=entry, project=_project())
+    is_relevant(entry={**entry, "title": "second title"}, project=_project())
+    assert len(judge.calls) == 2
+
+
+def test_hard_evidence_never_asks_the_judge(judge: FakeJudge) -> None:
+    main_line = {"number": 17, "headRefName": "main", "title": "merge main"}
+    prefixed = {"number": 18, "headRefName": "chris/feat/access-x", "title": "x"}
+    assert is_relevant(entry=main_line, project=_project(prefixes=("chris/feat/access",))) is False
+    assert is_relevant(entry=prefixed, project=_project(prefixes=("chris/feat/access",))) is True
+    in_paths = {"number": 19, "title": "x", "files": [{"path": "backend_api/backend_api/access/a.py"}]}
+    out_of_paths = {"number": 20, "title": "x", "files": [{"path": "elsewhere/a.py"}]}
+    assert is_relevant(entry=in_paths, project=_engine_with_code_paths()) is True
+    assert is_relevant(entry=out_of_paths, project=_engine_with_code_paths()) is False
+    assert judge.calls == []
 
 
 def _engine_with_code_paths() -> Project:
@@ -360,15 +445,151 @@ def test_a_project_with_no_declared_authors_asks_once_without_a_filter(
     assert "--author" not in issued[0]
 
 
-def test_declared_title_terms_replace_the_terms_taken_from_the_name() -> None:
-    rbac = Project(
-        slug="rbac",
-        name="RBAC Access Plane",
-        docs_dir=Path("/tmp/rbac"),
-        title_terms=("rbac",),
+def test_declared_title_terms_no_longer_decide_relevance(judge: FakeJudge) -> None:
+    relay = Project(
+        slug="relay",
+        name="Relay Plane",
+        docs_dir=Path("/tmp/relay"),
+        title_terms=("relay",),
     )
-    assert is_relevant(entry={"title": "check workspace access at submit"}, project=rbac) is False
-    assert is_relevant(entry={"title": "rbac role assignment"}, project=rbac) is True
+    entry = {"number": 21, "headRefName": "someone/else", "title": "relay role assignment"}
+    assert is_relevant(entry=entry, project=relay) is False
+    assert len(judge.calls) == 1
+
+
+def _judged_entry(*, number: int) -> dict:
+    return {
+        "number": number,
+        "title": f"change {number}",
+        "author": {"login": "someone"},
+        "state": "MERGED",
+        "mergedAt": "2026-09-01T00:00:00Z",
+        "headRefName": f"someone/change-{number}",
+        "files": [{"path": "lib/thing.py"}],
+    }
+
+
+def _judged_project() -> Project:
+    return Project(slug=PROJECT_SLUG, name="Alpha", docs_dir=Path("/tmp/alpha"), repos=("owner/repo",))
+
+
+def test_one_sweep_asks_the_judge_at_most_the_cap(
+    monkeypatch: pytest.MonkeyPatch, judge: FakeJudge
+) -> None:
+    judge.answer = (PROJECT_SLUG,)
+    over_cap = PR_RELEVANCE_JUDGE_CALLS_PER_SWEEP + 5
+    entries = [_judged_entry(number=100 + index) for index in range(over_cap)]
+    _record_queries(monkeypatch=monkeypatch, by_author={None: entries})
+    facts = observe_pull_requests(project=_judged_project())
+    assert len(judge.calls) == PR_RELEVANCE_JUDGE_CALLS_PER_SWEEP
+    assert len(facts) == PR_RELEVANCE_JUDGE_CALLS_PER_SWEEP
+    observe_module._cached_pull_requests.cache_clear()
+    again = observe_pull_requests(project=_judged_project())
+    assert len(again) == over_cap
+    assert len(judge.calls) == over_cap
+
+
+def test_a_sweep_offers_every_registered_project_on_the_repo_without_code_paths(
+    monkeypatch: pytest.MonkeyPatch, judge: FakeJudge, tmp_path: Path
+) -> None:
+    from spine.registry import load_registry
+
+    docs = tmp_path / "beta-docs"
+    docs.mkdir()
+    (docs / "README.md").write_text("# Beta\n\n**Purpose:** Deletes stored data on request.\n", encoding="utf-8")
+    registry = load_registry()
+    registry.add_project(project=_judged_project())
+    registry.add_project(
+        project=Project(slug="beta", name="Beta", docs_dir=docs, repos=("owner/repo",))
+    )
+    registry.add_project(
+        project=Project(
+            slug="gamma",
+            name="Gamma",
+            docs_dir=Path("/tmp/gamma"),
+            repos=("owner/repo",),
+            code_path_globs=("gamma/*",),
+        )
+    )
+    registry.add_project(
+        project=Project(slug="delta", name="Delta", docs_dir=Path("/tmp/delta"), repos=("other/repo",))
+    )
+    judge.answer = ("beta",)
+    _record_queries(monkeypatch=monkeypatch, by_author={None: [_judged_entry(number=200)]})
+    assert observe_pull_requests(project=_judged_project()) == ()
+    offered = {candidate.key: candidate.brief for candidate in judge.calls[0]["projects"]}
+    assert offered == {PROJECT_SLUG: "Alpha", "beta": "Deletes stored data on request."}
+
+
+def test_a_failed_call_stops_asking_for_the_rest_of_the_sweep(
+    monkeypatch: pytest.MonkeyPatch, judge: FakeJudge
+) -> None:
+    judge.unavailable = True
+    entries = [_judged_entry(number=300 + index) for index in range(4)]
+    _record_queries(monkeypatch=monkeypatch, by_author={None: entries})
+    assert observe_pull_requests(project=_judged_project()) == ()
+    assert len(judge.calls) == 1
+
+
+def test_the_same_number_and_title_in_another_repo_is_asked_again(judge: FakeJudge) -> None:
+    entry = {"number": 400, "headRefName": "someone/else", "title": "same title"}
+    first = Project(slug=PROJECT_SLUG, name="Alpha", docs_dir=Path("/tmp/alpha"), repos=("owner/one",))
+    second = Project(slug=PROJECT_SLUG, name="Alpha", docs_dir=Path("/tmp/alpha"), repos=("owner/two",))
+    is_relevant(entry=entry, project=first)
+    is_relevant(entry=entry, project=second)
+    assert len(judge.calls) == 2
+
+
+def test_a_new_candidate_project_asks_again(judge: FakeJudge) -> None:
+    from spine.registry import load_registry
+
+    entry = {"number": 401, "headRefName": "someone/else", "title": "same title"}
+    registry = load_registry()
+    registry.add_project(project=_judged_project())
+    is_relevant(entry=entry, project=_judged_project())
+    is_relevant(entry=entry, project=_judged_project())
+    assert len(judge.calls) == 1
+    registry.add_project(
+        project=Project(slug="beta", name="Beta", docs_dir=Path("/tmp/beta"), repos=("owner/repo",))
+    )
+    is_relevant(entry=entry, project=_judged_project())
+    assert len(judge.calls) == 2
+    assert [candidate.key for candidate in judge.calls[1]["projects"]] == [PROJECT_SLUG, "beta"]
+
+
+def test_an_unreadable_registry_proposes_nothing_and_asks_nothing(
+    monkeypatch: pytest.MonkeyPatch, judge: FakeJudge
+) -> None:
+    from spine.paths import registry_path
+
+    registry_path().write_text("this is [not toml", encoding="utf-8")
+    judge.answer = (PROJECT_SLUG,)
+    _record_queries(monkeypatch=monkeypatch, by_author={None: [_judged_entry(number=500)]})
+    assert observe_pull_requests(project=_judged_project()) == ()
+    assert judge.calls == []
+    assert not pr_relevance_db_path().exists()
+
+
+def test_a_broken_cache_is_a_miss_and_never_aborts_the_sweep(
+    monkeypatch: pytest.MonkeyPatch, judge: FakeJudge, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    unopenable = tmp_path / "cache-is-a-directory"
+    unopenable.mkdir()
+    monkeypatch.setattr(observe_module, "pr_relevance_db_path", lambda: unopenable)
+    judge.answer = (PROJECT_SLUG,)
+    _record_queries(monkeypatch=monkeypatch, by_author={None: [_judged_entry(number=600)]})
+    assert [fact.reference for fact in observe_pull_requests(project=_judged_project())] == ["#600"]
+    assert "relevance cache unavailable" in capsys.readouterr().err
+    cache = PullRequestRelevanceCache(db_path=unopenable)
+    assert cache.get(key="k") is None
+    cache.put(key="k", chosen=frozenset({PROJECT_SLUG}))
+
+
+def test_the_cache_records_an_answer_of_none() -> None:
+    cache = PullRequestRelevanceCache()
+    assert cache.get(key="k") is None
+    cache.put(key="k", chosen=frozenset())
+    assert cache.get(key="k") == frozenset()
 
 
 def test_facts_round_trip_through_the_store() -> None:

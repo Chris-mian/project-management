@@ -91,6 +91,9 @@ class RunnerConfig:
     # `locked` (the default): allow lists and a sandbox. `full`: everything but the hard stops.
     trust: str = TRUST_LOCKED
     hard_stops: HardStops = field(default_factory=HardStops)
+    # On a machine not in `enabled_on`: the command a write runs to wake the runner where it
+    # is on (for example an ssh to that machine that pulls the ledger and runs one pass).
+    kick_elsewhere: tuple[str, ...] = ()
 
     @property
     def is_full_trust(self) -> bool:
@@ -242,6 +245,7 @@ def parse_config(*, text: str, machine: str | None = None) -> RunnerConfig:
         claude_binary=binary if isinstance(binary, str) and binary else DEFAULT_CLAUDE_BINARY,
         default_cwd=Path(default_cwd).expanduser() if isinstance(default_cwd, str) else None,
         sandbox_read=_strings(value=raw.get("sandbox_read")),
+        kick_elsewhere=_strings(value=raw.get("kick_elsewhere")),
         trust=_trust(value=raw.get("trust")),
         hard_stops=hard_stops,
     )

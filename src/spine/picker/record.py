@@ -12,6 +12,7 @@ from ..constants import (
     ATTACHMENT_PICK_REASONS,
     DOC_ID_LIST_SEPARATOR,
     MIN_CONFIDENCE_FOR_SILENT_PICK,
+    MODEL_PICK_REASONS,
     PICKS_DB_BUSY_TIMEOUT_SECONDS,
     PICKS_TABLE_NAME,
 )
@@ -44,6 +45,14 @@ INSERT INTO {PICKS_TABLE_NAME} (
 _ATTACHMENT_REASON_PLACEHOLDERS = ", ".join("?" for _ in ATTACHMENT_PICK_REASONS)
 _ATTACHMENT_REASON_VALUES = tuple(sorted(ATTACHMENT_PICK_REASONS))
 
+_MODEL_REASON_PLACEHOLDERS = ", ".join("?" for _ in MODEL_PICK_REASONS)
+_MODEL_REASON_VALUES = tuple(sorted(MODEL_PICK_REASONS))
+
+_SESSION_REASON_COUNT_SQL = f"""
+SELECT COUNT(*) FROM {PICKS_TABLE_NAME}
+ WHERE session_id = ? AND reason = ? AND project_slug = ?
+"""
+
 _SESSION_PICK_SQL = f"""
 SELECT 1 FROM {PICKS_TABLE_NAME}
  WHERE session_id = ? AND reason NOT IN ({_ATTACHMENT_REASON_PLACEHOLDERS})
@@ -55,7 +64,7 @@ SELECT
     COUNT(*),
     COALESCE(SUM(confidence < ?), 0),
     COALESCE(SUM(has_dropped_every_time), 0),
-    COALESCE(SUM(has_in_area_match = 0), 0)
+    COALESCE(SUM(has_in_area_match = 0 AND reason NOT IN ({_MODEL_REASON_PLACEHOLDERS})), 0)
 FROM {PICKS_TABLE_NAME}
 WHERE reason NOT IN ({_ATTACHMENT_REASON_PLACEHOLDERS})
 """
@@ -174,6 +183,26 @@ def has_pick_for_session(*, session_id: str, db_path: Path | None = None) -> boo
         connection.close()
 
 
+def count_reason_for_session(
+    *, session_id: str, reason: str, project_slug: str, db_path: Path | None = None
+) -> int:
+    """How many rows this session has with this reason and project slug; zero when unreadable."""
+    resolved_path = _resolved_db_path(db_path=db_path)
+    if not resolved_path.exists():
+        return 0
+    try:
+        connection = _connect(db_path=resolved_path)
+    except (OSError, sqlite3.Error):
+        return 0
+    try:
+        parameters = (session_id, reason, project_slug)
+        return int(connection.execute(_SESSION_REASON_COUNT_SQL, parameters).fetchone()[0])
+    except sqlite3.Error:
+        return 0
+    finally:
+        connection.close()
+
+
 def summarize_picks(*, db_path: Path | None = None) -> PickSummary:
     """Counts per category for the daily page. Nothing recorded yet reads as zeros."""
     resolved_path = _resolved_db_path(db_path=db_path)
@@ -181,7 +210,11 @@ def summarize_picks(*, db_path: Path | None = None) -> PickSummary:
         return EMPTY_PICK_SUMMARY
     connection = _connect(db_path=resolved_path)
     try:
-        parameters = (MIN_CONFIDENCE_FOR_SILENT_PICK, *_ATTACHMENT_REASON_VALUES)
+        parameters = (
+            MIN_CONFIDENCE_FOR_SILENT_PICK,
+            *_MODEL_REASON_VALUES,
+            *_ATTACHMENT_REASON_VALUES,
+        )
         counts = connection.execute(_SUMMARY_SQL, parameters).fetchone()
     finally:
         connection.close()

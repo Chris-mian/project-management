@@ -25,6 +25,20 @@ KICK_DISABLED_ENV_VAR = "SPINE_TASKRUN_KICK"
 KICK_DISABLED_VALUE = "off"
 
 
+def kick_command() -> list[str]:
+    """What a kick runs here: a local pass, or, where the runner is off, the settings'
+    `kick_elsewhere` command that wakes it on its own machine. Empty when nothing would run."""
+    from .config import RunnerConfigError, load_config
+
+    try:
+        config = load_config()
+    except (RunnerConfigError, OSError):
+        config = None
+    if config is not None and not config.is_enabled_here:
+        return list(config.kick_elsewhere)
+    return [shutil.which("spine") or sys.argv[0], "taskrun", "tick"]
+
+
 def kick() -> None:
     """Start one runner pass in the background so a new task or message is seen at once.
 
@@ -32,10 +46,12 @@ def kick() -> None:
     """
     if os.environ.get(KICK_DISABLED_ENV_VAR) == KICK_DISABLED_VALUE:
         return
-    spine = shutil.which("spine") or sys.argv[0]
+    command = kick_command()
+    if not command:
+        return
     try:
         subprocess.Popen(
-            [spine, "taskrun", "tick"],
+            command,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

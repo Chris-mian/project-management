@@ -60,6 +60,9 @@ REGISTRY_KEY_TICKET_PREFIXES = "ticket_prefixes"
 REGISTRY_KEY_TITLE_TERMS = "title_terms"
 REGISTRY_KEY_CODE_PATH_GLOBS = "code_path_globs"
 REGISTRY_KEY_AUTHORS = "authors"
+REGISTRY_KEY_AREA = "area"
+REGISTRY_KEY_PRIORITY = "priority"
+REGISTRY_KEY_TARGET = "target"
 REGISTRY_BARE_KEY_EXTRA_CHARS = "-_"
 
 REPO_MATCH_CONFIDENCE = 0.6
@@ -205,12 +208,27 @@ PICK_REASON_ATTACHED = "attached_project"
 AMBIGUOUS_PICK_CONFIDENCE = 0.0
 PICK_REASON_BUDGET_EXHAUSTED = "budget_exhausted"
 PICK_REASON_EVERY_TIME_OVER_RESERVE = "every_time_over_reserve"
+# A task pick decided by the relevance model: it chose documents, it chose none, or it could not
+# answer. Only the last is transient, so it is the only one that leaves the session free to retry.
+PICK_REASON_MODEL_PICK = "model_pick"
+PICK_REASON_MODEL_NONE = "model_none"
+PICK_REASON_MODEL_UNAVAILABLE = "model_unavailable"
+MODEL_PICK_REASONS: frozenset[str] = frozenset(
+    {PICK_REASON_MODEL_PICK, PICK_REASON_MODEL_NONE, PICK_REASON_MODEL_UNAVAILABLE}
+)
+MODEL_PICK_CONFIDENCE = 1.0
+# The project a model pick row names when the pick touched no project. An unanswered pick names
+# its outage scope here instead: this value for a session with no bound task, else the task's key.
+MODEL_PICK_NO_PROJECT_SLUG = ""
+# Unanswered picks per session or task before spine stops asking, so a model that keeps timing
+# out does not add its timeout to every prompt for the rest of the session.
+MODEL_UNAVAILABLE_RETRY_LIMIT = 3
 
 # Rows that say which project a session belongs to, not which documents it was given. They carry
 # no chosen set, so anything reading picks as selections — the task path, the daily summary —
 # has to skip them.
 ATTACHMENT_PICK_REASONS: frozenset[str] = frozenset(
-    {PICK_REASON_AMBIGUOUS_INDEX, PICK_REASON_ATTACHED}
+    {PICK_REASON_AMBIGUOUS_INDEX, PICK_REASON_ATTACHED, PICK_REASON_MODEL_UNAVAILABLE}
 )
 
 PICKS_TABLE_NAME = "picks"
@@ -464,6 +482,31 @@ TASK_SOURCES: tuple[str, ...] = (
     "import",
     "slack",
 )
+# Optional front matter keys, written only when set, so a task file without them stays valid.
+TASK_FIELD_PRIORITY = "priority"
+TASK_FIELD_DUE = "due"
+TASK_FIELD_AREA = "area"
+TASK_PRIORITY_URGENT = "urgent"
+TASK_PRIORITY_HIGH = "high"
+TASK_PRIORITY_NORMAL = "normal"
+TASK_PRIORITY_LOW = "low"
+TASK_PRIORITIES: tuple[str, ...] = (
+    TASK_PRIORITY_URGENT,
+    TASK_PRIORITY_HIGH,
+    TASK_PRIORITY_NORMAL,
+    TASK_PRIORITY_LOW,
+)
+# Imported todos carry P0-P3; read them as the words above.
+TASK_LEGACY_PRIORITIES: dict[str, str] = {
+    "P0": TASK_PRIORITY_URGENT,
+    "P1": TASK_PRIORITY_HIGH,
+    "P2": TASK_PRIORITY_NORMAL,
+    "P3": TASK_PRIORITY_LOW,
+}
+TASK_AREA_PLATFORM = "platform"
+TASK_AREA_WORKFLOW = "workflow"
+TASK_AREA_PERSONAL = "personal"
+TASK_AREAS: tuple[str, ...] = (TASK_AREA_PLATFORM, TASK_AREA_WORKFLOW, TASK_AREA_PERSONAL)
 TASK_DEFAULT_CLI_SOURCE = "t"
 TASK_SESSION_SOURCE = "session"
 TASK_GO_BY_VALUES: tuple[str, ...] = ("hook", "dashboard", "cli")

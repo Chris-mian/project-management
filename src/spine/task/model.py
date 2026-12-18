@@ -14,11 +14,17 @@ from enum import StrEnum
 
 from ..constants import (
     FRONTMATTER_DELIMITER,
+    TASK_AREAS,
     TASK_CLOSED_STEPS,
+    TASK_FIELD_AREA,
+    TASK_FIELD_DUE,
     TASK_FIELD_ID,
+    TASK_FIELD_PRIORITY,
     TASK_FIELDS,
     TASK_GO_BY_VALUES,
     TASK_KINDS,
+    TASK_LEGACY_PRIORITIES,
+    TASK_PRIORITIES,
     TASK_SECTION_CARD,
     TASK_SECTION_LOG,
     TASK_SECTION_NEEDS_YOU,
@@ -97,7 +103,11 @@ ALLOWED_VALUES: dict[str, tuple[str, ...]] = {
     "size": TASK_SIZES,
     "kind": TASK_KINDS,
     "source": TASK_SOURCES,
+    # Empty clears the field; the P0-P3 spellings stay valid for imported todos.
+    TASK_FIELD_PRIORITY: ("", *TASK_PRIORITIES, *TASK_LEGACY_PRIORITIES),
+    TASK_FIELD_AREA: ("", *TASK_AREAS),
 }
+DUE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class TaskParseError(ValueError):
@@ -144,6 +154,8 @@ def validate_field(*, key: str, value: str) -> None:
         raise InvalidTaskValueError(
             f"go_by must start with one of {', '.join(TASK_GO_BY_VALUES)}, not {value!r}"
         )
+    if key == TASK_FIELD_DUE and value and not DUE_PATTERN.match(value):
+        raise InvalidTaskValueError(f"due must be a YYYY-MM-DD date, not {value!r}")
     if not KEY_PATTERN.match(f"{key}:"):
         raise InvalidTaskValueError(f"{key!r} is not a valid front matter key")
 
@@ -228,6 +240,22 @@ class Task:
     @property
     def goal(self) -> str:
         return self.field(key="goal")
+
+    @property
+    def priority(self) -> str:
+        """urgent, high, normal or low; "" when unset. P0-P3 read as those words."""
+        written = self.field(key=TASK_FIELD_PRIORITY)
+        return TASK_LEGACY_PRIORITIES.get(written, written)
+
+    @property
+    def due(self) -> str:
+        """The due date as YYYY-MM-DD, or ""."""
+        return self.field(key=TASK_FIELD_DUE)
+
+    @property
+    def area(self) -> str:
+        """platform, workflow or personal; "" when the task does not say."""
+        return self.field(key=TASK_FIELD_AREA)
 
     @property
     def ticket(self) -> str:

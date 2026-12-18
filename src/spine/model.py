@@ -96,6 +96,10 @@ class Project:
     # Paths a session working this project's task must open before its card passes. A relative
     # path is taken from docs_dir; `spine.context.render.must_read_paths` resolves them.
     must_read: tuple[str, ...] = ()
+    # How the dashboard files the project: an area name, a priority word, a YYYY-MM-DD target.
+    area: str | None = None
+    priority: str | None = None
+    target: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

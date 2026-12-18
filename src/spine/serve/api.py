@@ -27,6 +27,10 @@ EMPTY_TASK_MESSAGE = "describe a task to see what spine would load"
 TODOS_UNAVAILABLE = "todos are unavailable"
 EMPTY_TITLE_MESSAGE = "a todo needs a title"
 TASK_NEEDS_YOU_COUNT_FIELD = "task_needs_you_count"
+TASK_WAITING_COUNT_FIELD = "task_waiting_on_you_count"
+# The menu-bar badge's number: todos due or late plus tasks waiting on Chris.
+ATTENTION_COUNT_FIELD = "attention_count"
+TODO_ATTENTION_COUNT_FIELD = "todo_attention_count"
 TASK_BOARD_OK_FIELD = "task_board_ok"
 TASK_PROBLEM_COUNT_FIELD = "task_problem_count"
 TASKS_UNAVAILABLE = "tasks are unavailable"
@@ -173,12 +177,15 @@ def todos_payload() -> dict[str, object]:
         open_todos = TodoStore().open_todos()
     except Exception as cause:
         return {GROUPS_FIELD: [], ERROR_FIELD: f"{TODOS_UNAVAILABLE}: {cause}"}
+    board = task_board_summary()
     return {
         **view.as_dict(),
         PROJECT_COUNTS_FIELD: counts,
         OPEN_TODOS_FIELD: [todo.as_dict() for todo in open_todos],
         PRIORITIES_FIELD: list(TODO_PRIORITIES),
-        **task_board_summary(),
+        **board,
+        TODO_ATTENTION_COUNT_FIELD: view.attention_count,
+        ATTENTION_COUNT_FIELD: view.attention_count + int(board[TASK_WAITING_COUNT_FIELD]),
     }
 
 
@@ -192,11 +199,13 @@ def task_board_summary() -> dict[str, object]:
     except Exception:  # noqa: BLE001 - a board problem must not break the todo view
         return {
             TASK_NEEDS_YOU_COUNT_FIELD: 0,
+            TASK_WAITING_COUNT_FIELD: 0,
             TASK_BOARD_OK_FIELD: False,
             TASK_PROBLEM_COUNT_FIELD: 0,
         }
     return {
         TASK_NEEDS_YOU_COUNT_FIELD: board.needs_you_count,
+        TASK_WAITING_COUNT_FIELD: board.waiting_on_you_count,
         TASK_BOARD_OK_FIELD: not board.problems,
         TASK_PROBLEM_COUNT_FIELD: len(board.problems),
     }

@@ -109,8 +109,9 @@ def _environment_without_the_api_key() -> dict[str, str]:
 
 
 class _CliMessages:
-    def __init__(self, *, binary: str) -> None:
+    def __init__(self, *, binary: str, timeout_seconds: float) -> None:
         self._binary = binary
+        self._timeout_seconds = timeout_seconds
 
     def create(self, **request: object) -> CliResponse:
         """One print-mode call. Raises ModelUnavailableError when it cannot be made."""
@@ -120,7 +121,7 @@ class _CliMessages:
                 input=_user_text(messages=request.get("messages")),
                 capture_output=True,
                 text=True,
-                timeout=CLI_CALL_TIMEOUT_SECONDS,
+                timeout=self._timeout_seconds,
                 env=_environment_without_the_api_key(),
                 # A folder with no .claude settings, so no project hooks load either.
                 cwd=gettempdir(),
@@ -156,19 +157,24 @@ def _parse_cli_output(*, stdout: str, stderr: str) -> CliResponse:
 class ClaudeCliClient:
     """Stands in for `anthropic.Anthropic()` for callers that only use `messages.create`."""
 
-    def __init__(self, *, binary: str) -> None:
-        self.messages = _CliMessages(binary=binary)
+    def __init__(self, *, binary: str, timeout_seconds: float = CLI_CALL_TIMEOUT_SECONDS) -> None:
+        self.messages = _CliMessages(binary=binary, timeout_seconds=timeout_seconds)
 
 
-def cli_client_or_none() -> ClaudeCliClient | None:
-    """The command line client, or None when it is switched off or `claude` is not installed."""
+def cli_client_or_none(
+    *, timeout_seconds: float = CLI_CALL_TIMEOUT_SECONDS
+) -> ClaudeCliClient | None:
+    """The command line client, or None when it is switched off or `claude` is not installed.
+
+    Each call it makes is stopped after `timeout_seconds`.
+    """
     if os.environ.get(MODEL_CLI_ENV_VAR, "").strip().lower() == MODEL_CLI_OFF:
         return None
     binary = shutil.which(CLAUDE_BINARY_NAME)
     if binary is None:
         fallback = Path.home() / ".local" / "bin" / CLAUDE_BINARY_NAME
         binary = str(fallback) if fallback.exists() else None
-    return ClaudeCliClient(binary=binary) if binary else None
+    return ClaudeCliClient(binary=binary, timeout_seconds=timeout_seconds) if binary else None
 
 
 def is_auth_failure(*, failure: BaseException) -> bool:
