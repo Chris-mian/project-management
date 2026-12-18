@@ -46,6 +46,7 @@ from ..constants import (
     TASK_UNSET,
     TASK_WAIVED_MARK,
 )
+from ..taskrun.constants import FIELD_START_FAILED_AT
 from ..todo.dates import UnparseableDueDateError, parse_due
 from .merge import merge_task_texts
 from .messages import AUTHOR_YOU, Message, add_message, mark_read, unread
@@ -370,9 +371,13 @@ def _apply_answer(
     task = task.with_section(name=TASK_SECTION_NEEDS_YOU, text=text)
     if task.open_question_count == 0 and task.step == TASK_STEP_NEEDS_YOU:
         is_live = task.is_live_carried(bound_sessions=bound_sessions, machine=machine_name())
-        task = task.with_fields(
-            fields={"step": _step_after_last_answer(task=task, is_live=is_live)}
-        )
+        step = _step_after_last_answer(task=task, is_live=is_live)
+        fields: dict[str, object] = {"step": step}
+        if step != TASK_STEP_WORKING:
+            # The answer asks the runner for another try, so replies a failed start already
+            # had count again.
+            fields[FIELD_START_FAILED_AT] = ""
+        task = task.with_fields(fields=fields)
     return task.with_log_entry(event=f"answered question {number}")
 
 

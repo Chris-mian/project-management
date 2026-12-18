@@ -204,7 +204,9 @@ def plan_for(
     if task.step in STEPS_BEFORE_GO:
         return Plan(task=task, phase=PHASE_CARD, messages=pending) if has_new_reply else None
     if task.step == TASK_STEP_GO:
-        return Plan(task=task, phase=PHASE_WORK, messages=pending) if task.go_by else None
+        # A sync can bring a new question in beside a go; the work waits for its answer.
+        ready = task.go_by and task.open_question_count == 0
+        return Plan(task=task, phase=PHASE_WORK, messages=pending) if ready else None
     if task.step in STEPS_AFTER_GO and has_new_reply:
         return Plan(task=task, phase=PHASE_WORK, messages=pending, is_resume=True)
     return None

@@ -445,6 +445,53 @@ def _approved(*, launcher: FakeLauncher, tmp_path: Path) -> Task:
     return _stored(task_id=task.task_id)
 
 
+def test_answering_a_failed_re_card_start_prepares_the_card_again(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task.task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="say",
+        change=lambda current: add_message(task=current, author="you", text="use the top shelf"),
+    )
+    launcher.fail_with = "no room"
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    failed = _stored(task_id=task.task_id)
+    assert failed.step == "needs_you" and failed.open_question_count == 1
+    assert failed.field(key="start_failed_at") == "1"
+
+    launcher.fail_with = None
+    _answer_first_question(task_id=task.task_id)
+    answered = _stored(task_id=task.task_id)
+    assert answered.step == "saved" and answered.field(key="start_failed_at") == ""
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD, PHASE_CARD]
+    assert "use the top shelf" in launcher.started[-1].prompt
+
+
+def test_an_approved_task_with_an_open_question_waits_for_its_answer(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _approved(launcher=launcher, tmp_path=tmp_path)
+    # A sync can merge a question asked on one machine with a go from another.
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="merged question",
+        change=lambda current: current.with_section(name="Needs you", text="- [ ] Which shelf?"),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD]
+
+    _answer_first_question(task_id=task.task_id)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD, PHASE_WORK]
+
+
 def test_answering_a_task_a_live_session_took_over_leaves_it_with_that_session(
     isolated_env: Path, tmp_path: Path
 ) -> None:
