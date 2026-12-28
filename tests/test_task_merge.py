@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from spine.task.merge import merge_task_texts
 from spine.task.model import parse_task
 from spine.taskrun.api import is_runner_carried
@@ -105,6 +107,22 @@ def test_a_session_keeps_a_task_the_runner_was_carding_when_they_sync() -> None:
         assert merged is not None
         task = parse_task(text=merged)
         assert not is_runner_carried(task=task)
+
+
+@pytest.mark.parametrize("line", ["priority: high\n", "size: small\n"])
+@pytest.mark.parametrize("renamed_later", [True, False])
+def test_a_key_removed_on_one_side_stays_removed(line: str, renamed_later: bool) -> None:
+    early, late = "2026-12-17T23:00:00+00:00", "2026-12-17T23:05:00+00:00"
+    base = _task(step="saved", updated_at=early, extra=line, sections={})
+    removed = _task(step="saved", updated_at=early if renamed_later else late, sections={})
+    renamed = _task(
+        step="saved", updated_at=late if renamed_later else early, extra=line, sections={}
+    ).replace("title: Finish it", "title: Renamed")
+    for ours, theirs in ((removed, renamed), (renamed, removed)):
+        merged = merge_task_texts(base=base, ours=ours, theirs=theirs)
+        assert merged is not None
+        assert "title: Renamed\n" in merged
+        assert line.split(":")[0] + ":" not in merged
 
 
 def test_a_question_answered_on_one_side_stays_answered() -> None:

@@ -559,11 +559,15 @@ TASK_LOCK_DIR_NAME = ".spine-task.lock"
 TASK_LOCK_TIMEOUT_SECONDS = 5.0
 TASK_LOCK_STALE_SECONDS = 30.0
 TASK_LOCK_POLL_SECONDS = 0.02
+# How long a task write waits for a running rebase, before it reads and before it commits.
+TASK_REBASE_WAIT_SECONDS = 2.0
 
 # Sync: add, commit only the given paths, one push. Never rebase, stash, reset or add -A.
 TASK_SYNC_INDEX_LOCK_RETRIES = 3
 TASK_SYNC_INDEX_LOCK_RETRY_SECONDS = 0.2
 TASK_SYNC_GIT_TIMEOUT_SECONDS = 10.0
+TASK_PUSH_RECOVERY_ATTEMPTS = 3
+TASK_PUSH_RECOVERY_WAIT_SECONDS = 3.0
 TASK_CAPTURE_PUSH_WAIT_SECONDS = 5.0
 TASK_PUSHED_MESSAGE = "on GitHub"
 TASK_PUSH_PENDING_MESSAGE = "saved on this Mac, push pending"

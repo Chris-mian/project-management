@@ -94,6 +94,9 @@ class RunnerConfig:
     # On a machine not in `enabled_on`: the command a write runs to wake the runner where it
     # is on (for example an ssh to that machine that pulls the ledger and runs one pass).
     kick_elsewhere: tuple[str, ...] = ()
+    # The command that syncs the task repo (commit, rebase, push), run at once when a
+    # task's push is refused because another machine pushed first.
+    push_rejected_command: tuple[str, ...] = ()
 
     @property
     def is_full_trust(self) -> bool:
@@ -246,6 +249,7 @@ def parse_config(*, text: str, machine: str | None = None) -> RunnerConfig:
         default_cwd=Path(default_cwd).expanduser() if isinstance(default_cwd, str) else None,
         sandbox_read=_strings(value=raw.get("sandbox_read")),
         kick_elsewhere=_strings(value=raw.get("kick_elsewhere")),
+        push_rejected_command=_strings(value=raw.get("push_rejected_command")),
         trust=_trust(value=raw.get("trust")),
         hard_stops=hard_stops,
     )

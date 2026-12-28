@@ -1639,6 +1639,18 @@ def test_a_kick_runs_a_local_pass_where_the_runner_is_on(isolated_env: Path) -> 
     assert kick_command()[-2:] == ["taskrun", "tick"]
 
 
+def test_a_kick_finds_spine_beside_python_when_path_lacks_it(
+    isolated_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from spine.taskrun.api import kick_command
+
+    _write_config(isolated=isolated_env, settings={"enabled_on": [machine_name()], "since": SINCE})
+    (tmp_path / "spine").write_text("", encoding="utf-8")
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr("sys.executable", str(tmp_path / "python"))
+    assert kick_command() == [str(tmp_path / "spine"), "taskrun", "tick"]
+
+
 def test_a_kick_wakes_the_other_machine_where_the_runner_is_off(isolated_env: Path) -> None:
     from spine.taskrun.api import kick_command
 

@@ -1,14 +1,15 @@
-"""Commit a task file to the git repo it lives in, then push once.
+"""Commit a task file to the git repo it lives in, then push it.
 
 It stages and commits only the given paths, so other people's staged or dirty files in
 the same repo are left exactly as they were. It never rebases, stashes, resets or runs
-`add -A`. A rejected push leaves the commit local for the hourly autosave to carry.
+`add -A` itself. push.py does the push, and what follows a refused one.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Sequence
@@ -17,12 +18,15 @@ from pathlib import Path
 from typing import IO
 
 from ..constants import (
+    TASK_LOCK_POLL_SECONDS,
+    TASK_REBASE_WAIT_SECONDS,
     TASK_SYNC_GIT_TIMEOUT_SECONDS,
     TASK_SYNC_INDEX_LOCK_RETRIES,
     TASK_SYNC_INDEX_LOCK_RETRY_SECONDS,
 )
 
 GIT = "git"
+PUSH_MODULE = "spine.task.push"
 INDEX_LOCK_MARKER = "index.lock"
 IN_PROGRESS_MARKERS = ("rebase-merge", "rebase-apply", "MERGE_HEAD")
 # Inherited from a git hook, these would point git at some other repository.
@@ -56,7 +60,9 @@ class _GitOutcome:
         return lines[0] if lines else f"git exited {self.returncode}"
 
 
-def _git_env() -> dict[str, str]:
+def git_env() -> dict[str, str]:
+    """This process's environment, less what points git at another repository, and with
+    git's login prompt off."""
     environment = {
         key: value for key, value in os.environ.items() if key not in GIT_LOCATION_ENV_VARS
     }
@@ -71,7 +77,7 @@ def _run_git(*, cwd: Path, arguments: Sequence[str]) -> tuple[_GitOutcome, str]:
             capture_output=True,
             text=True,
             timeout=TASK_SYNC_GIT_TIMEOUT_SECONDS,
-            env=_git_env(),
+            env=git_env(),
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as failure:
@@ -113,13 +119,14 @@ def _push_failed(*, failure: OSError) -> SyncResult:
 
 
 def _start_push(*, root: Path, error_log: IO[str] | None) -> subprocess.Popen[str]:
-    """Start `git push` in its own session so it outlives this process."""
+    """Start the push in its own session so it outlives this process. `-P` keeps the
+    current folder off the import path."""
     return subprocess.Popen(
-        [GIT, "-C", str(root), "push", "--quiet"],
+        [sys.executable, "-P", "-m", PUSH_MODULE, str(root)],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=error_log if error_log is not None else subprocess.DEVNULL,
-        env=_git_env(),
+        env=git_env(),
         start_new_session=True,
         text=True,
     )
@@ -160,12 +167,23 @@ def _push(*, root: Path, wait_seconds: float) -> SyncResult:
     return SyncResult(
         committed=True,
         pushed=False,
-        reason=f"committed locally; push failed ({detail}); the hourly autosave will carry it",
+        reason=f"committed locally; push failed ({detail}); the next autosave will carry it",
     )
 
 
+def wait_while_in_progress(*, git_dir: Path) -> str | None:
+    """The marker of a rebase or merge that outlasts TASK_REBASE_WAIT_SECONDS, or None. The
+    autosave's rebase is over sooner, and the write is then committed now, not by the next one."""
+    deadline = time.monotonic() + TASK_REBASE_WAIT_SECONDS
+    marker = _operation_in_progress(git_dir=git_dir)
+    while marker is not None and time.monotonic() < deadline:
+        time.sleep(TASK_LOCK_POLL_SECONDS)
+        marker = _operation_in_progress(git_dir=git_dir)
+    return marker
+
+
 def sync(*, paths: Sequence[Path], message: str, wait_seconds: float) -> SyncResult:
-    """Commit exactly `paths` and push once, waiting up to `wait_seconds` (0: detached).
+    """Commit exactly `paths` and push, waiting up to `wait_seconds` (0: detached).
 
     Does nothing, and says why, when the paths are not in a git repo or a rebase or merge
     is in progress. Never raises for a git problem; the reason carries it.
@@ -182,7 +200,7 @@ def sync(*, paths: Sequence[Path], message: str, wait_seconds: float) -> SyncRes
             reason="not inside a git repo; saved on this Mac only",
         )
     root, git_dir = found
-    marker = _operation_in_progress(git_dir=git_dir)
+    marker = wait_while_in_progress(git_dir=git_dir)
     if marker is not None:
         return SyncResult(
             committed=False,

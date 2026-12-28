@@ -11,7 +11,7 @@ import socket
 import sqlite3
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, suppress
 from pathlib import Path
 
 from .. import paths as spine_paths
@@ -45,8 +45,10 @@ from .model import (
     render_task,
     split_task_id,
 )
-from .sync import SyncResult, sync
+from .sync import SyncResult, sync, wait_while_in_progress
 
+GIT_DIR_NAME = ".git"
+LAST_TASK_ID_FILE_PREFIX = "spine-last-task-id-"
 READ_ONLY_FIELDS = frozenset({TASK_FIELD_ID, TASK_FIELD_CREATED_AT, TASK_FIELD_UPDATED_AT})
 # Set by `add`'s own arguments, so `extra` may not set them too.
 ADD_ARGUMENT_FIELDS = frozenset({"title", "kind", "size", "step", "goal", "source"})
@@ -116,6 +118,14 @@ def _break_if_stale(*, lock_dir: Path) -> bool:
     return True
 
 
+def _recorded_number(*, record: Path | None) -> int:
+    """The number in `record`, or 0 when there is none to read."""
+    try:
+        return int(record.read_text(encoding="utf-8")) if record is not None else 0
+    except (OSError, ValueError):
+        return 0
+
+
 class TaskStore:
     """Reads and writes task files. Writes commit and start a detached push."""
 
@@ -128,8 +138,18 @@ class TaskStore:
     def path_for(self, *, task_id: str) -> Path:
         return self.tasks_dir / f"{task_id}{TASK_FILE_SUFFIX}"
 
+    def _git_dir(self) -> Path | None:
+        folder = self.tasks_dir.resolve()
+        git_dirs = (parent / GIT_DIR_NAME for parent in (folder, *folder.parents))
+        return next((path for path in git_dirs if path.is_dir()), None)
+
     def _lock(self) -> AbstractContextManager[None]:
+        """The lock for one write. A running rebase, which has older task files on disk, is
+        waited for first, outside the lock, so writers queued on it do not time out."""
         self.tasks_dir.mkdir(parents=True, exist_ok=True)
+        git_dir = self._git_dir()
+        if git_dir is not None:
+            wait_while_in_progress(git_dir=git_dir)
         return directory_lock(lock_dir=self.tasks_dir / TASK_LOCK_DIR_NAME)
 
     def _task_files(self) -> list[Path]:
@@ -142,13 +162,25 @@ class TaskStore:
             and path.is_file()
         ]
 
+    def _last_id_file(self, *, prefix: str) -> Path | None:
+        """Where the last number given out is kept: in `.git`, which a rebase leaves alone.
+        None outside a repo, where no rebase can hide a task file."""
+        git_dir = self._git_dir()
+        return git_dir / f"{LAST_TASK_ID_FILE_PREFIX}{prefix}" if git_dir else None
+
     def _next_id(self) -> str:
+        """One above the highest number on disk or given out before. Mid-rebase, the files
+        of commits not replayed yet are missing from disk. Call it holding the lock."""
         prefix = task_prefix()
-        highest = 0
+        record = self._last_id_file(prefix=prefix)
+        highest = _recorded_number(record=record)
         for path in self._task_files():
             parts = split_task_id(task_id=path.stem)
             if parts is not None and parts[0] == prefix:
                 highest = max(highest, parts[1])
+        if record is not None:
+            with suppress(OSError):
+                record.write_text(f"{highest + 1}\n", encoding="utf-8")
         return f"{prefix}{highest + 1}"
 
     # ---- reading ---------------------------------------------------------------------------

@@ -79,7 +79,9 @@ Each task is a markdown file in `~/dev/docs/tasks/` (`$SPINE_TASKS_DIR`), named 
 what kind of work it is, how big, which project it serves, and where it stands: saved, card
 ready, go, working, needs you, in review, done or dropped. Below that are your words, the card,
 the result so far, what is still missing, questions for you, your corrections, and a log. Every
-change is committed to the docs repo and pushed.
+change is committed to the docs repo and pushed. When another machine pushed first, git refuses
+the push. Where `task-runner.json` sets `push_rejected_command`, the command that syncs this
+repo on a timer, spine then runs it and pushes again; elsewhere the timer carries the change.
 
 **Saving a task without breaking your flow.** Start any message in a session with `later:` and
 the hook saves it and takes the message out of the conversation; you see `Saved as T42 · …`.

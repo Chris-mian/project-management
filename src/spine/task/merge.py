@@ -9,6 +9,7 @@ for task files instead (see `merge_task_texts`).
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime
 
 from ..constants import TASK_SECTION_FEEDBACK, TASK_SECTION_LOG, TASK_SECTION_NEEDS_YOU
@@ -45,6 +46,7 @@ def merge_task_texts(*, base: str, ours: str, theirs: str) -> str | None:
         ancestor = None
     newer, older = (other, mine) if _is_later(first=other, second=mine) else (mine, other)
     merged = newer.with_fields(fields=_merged_fields(ancestor=ancestor, newer=newer, older=older))
+    merged = _without_removed_keys(ancestor=ancestor, merged=merged, newer=newer, older=older)
     for name in _section_order(newer=newer, older=older):
         text = _merged_section(
             name=name,
@@ -84,6 +86,19 @@ def _merged_fields(*, ancestor: Task | None, newer: Task, older: Task) -> dict[s
         if value != base.get(key) and newer_fields.get(key) == base.get(key):
             changed[key] = value
     return changed
+
+
+def _without_removed_keys(*, ancestor: Task | None, merged: Task, newer: Task, older: Task) -> Task:
+    """`merged` less the lines only the older side deleted. The line goes, not just its value:
+    a key such as `size` may not be blank."""
+    base = ancestor.fields if ancestor is not None else {}
+    removed = {
+        key
+        for key, value in base.items()
+        if key not in older.fields and newer.fields.get(key) == value
+    }
+    kept = tuple(line for line in merged.front_matter if line.key not in removed)
+    return replace(merged, front_matter=kept)
 
 
 def _section_order(*, newer: Task, older: Task) -> list[str]:

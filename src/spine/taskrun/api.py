@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from datetime import datetime
+from pathlib import Path
 
 from ..paths import spine_home
 from ..task.model import Task
@@ -84,6 +85,13 @@ def is_runner_carried(*, task: Task) -> bool:
     )
 
 
+def _spine_command() -> str:
+    """The spine command: on PATH, else beside this Python, where an install puts it. A service
+    may run with a PATH that lacks it, and a detached push is not itself the spine command."""
+    beside = Path(sys.executable).with_name("spine")
+    return shutil.which("spine") or (str(beside) if beside.is_file() else sys.argv[0])
+
+
 def kick_command() -> list[str]:
     """What a kick runs here: a local pass, or, where the runner is off, the settings'
     `kick_elsewhere` command that wakes it on its own machine. Empty when nothing would run."""
@@ -95,7 +103,7 @@ def kick_command() -> list[str]:
         config = None
     if config is not None and not config.is_enabled_here:
         return list(config.kick_elsewhere)
-    return [shutil.which("spine") or sys.argv[0], "taskrun", "tick"]
+    return [_spine_command(), "taskrun", "tick"]
 
 
 def kick() -> None:
@@ -116,7 +124,7 @@ def kick() -> None:
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
-    except OSError:
+    except (OSError, ValueError):
         return
 
 
