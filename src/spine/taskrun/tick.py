@@ -87,6 +87,7 @@ from .launch import (
 from .prompts import CARD_SCHEMA, WORK_SCHEMA, card_prompt, resume_prompt, work_prompt
 from .publish import Published, Publisher, PublishRequest, branch_tip
 from .results import (
+    HARD_STOP_QUESTION,
     RunOutput,
     has_failed_card,
     is_failure_outdated,
@@ -126,10 +127,6 @@ SHORT_HASH_CHARS = 12
 NOTHING_TO_PUSH = "Nothing was pushed: the branch has no new commits."
 PUBLISH_FAILED = "The branch was not pushed: {reason}"
 REMOTE_PREFIX = "origin/"
-HARD_STOP_QUESTION = (
-    "A hard stop kept the background run from doing this: {what}. If it should happen, do it "
-    + "yourself, then reply on this task."
-)
 
 
 def read_roots(*, config: RunnerConfig) -> tuple[str, ...]:
@@ -221,12 +218,13 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
         and has_new_reply
         and not is_failure_outdated(task=task)
         and (
-            (is_ours_to_card and not task.has_card)
+            (is_ours_to_card and not (task.has_card and task.go_by))
             or (has_failed_card(task=task) and not task.go_by)
         )
     ):
-        # A reply on a task whose card failed asks for another try, whoever has the task. The
-        # failed try was given the earlier messages, so this one gets them all again.
+        # A reply before go has the card written again, whatever the runner asked; one about a
+        # failed card does so whoever has the task. Earlier tries were given the earlier
+        # messages, so this one gets them all again.
         return Plan(
             task=task,
             phase=PHASE_CARD,

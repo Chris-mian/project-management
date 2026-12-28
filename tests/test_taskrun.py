@@ -18,7 +18,7 @@ from spine.task.store import SessionTasks, TaskStore, machine_name
 from spine.taskboard.board import waits_on_you
 from spine.taskrun.config import RunnerConfigError, load_config, parse_config
 from spine.taskrun.launch import ALWAYS_DENIED, LaunchError, LaunchSpec, build_command
-from spine.taskrun.results import CARD_FAILED_QUESTION
+from spine.taskrun.results import CARD_FAILED_QUESTION, HARD_STOP_QUESTION
 from spine.taskrun.state import Run, RunStore
 from spine.taskrun.tick import Runner, plan_for, tick_lock
 
@@ -463,6 +463,75 @@ def test_a_session_that_resumes_a_sent_task_gets_a_day_to_card_it(
     assert plan is not None and plan.phase == PHASE_WORK, "the board's Go still starts it"
 
 
+def test_a_reply_about_a_hard_stop_before_go_has_the_card_written_again(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    question = HARD_STOP_QUESTION.format(what="a query with no time limit")
+    TaskStore().edit(
+        task_id=task_id,
+        message="hard stop",
+        change=lambda task: _apply_ask(task=task, question=question),
+    )
+    _say(task_id=task_id, text="use the snapshot")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD] * 2
+    assert "use the snapshot" in launcher.started[1].prompt
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert task.step == "card_ready" and task.open_question_count == 0
+
+
+def test_a_session_that_takes_a_task_during_a_retry_is_not_raced_by_another(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _quiet_backlog(count=1)[0]
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=None)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    _say(task_id=task_id, text="try again")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().edit(
+        task_id=task_id,
+        message="start",
+        change=lambda task: _apply_start(
+            task=task, updates={"size": "big", "owner": "laptop:s1"}, session_id="s1"
+        ),
+    )
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    for _pass in range(2):
+        _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert len(launcher.started) == 2
+    assert (task.step, task.has_card, task.open_question_count) == ("saved", False, 0)
+    assert [message.text for message in unread(task=task)] == ["try again"]
+
+
+def test_a_board_go_survives_a_late_failure_of_the_first_card(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task = _add()
+    TaskStore().edit(task_id=task.task_id, message="card", change=_session_card)
+    question = CARD_FAILED_QUESTION.format(detail="no model")
+    TaskStore().edit(
+        task_id=task.task_id,
+        message="sync",
+        change=lambda current: _apply_ask(task=current, question=question).with_fields(
+            fields={"run": "background", "go_by": f"dashboard {SINCE}", "kind": "doc"}
+        ),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_WORK]
+    assert _stored(task_id=task.task_id).open_question_count == 0
+
+
 def test_a_reply_retries_a_failed_card_on_a_task_a_session_started_without_one() -> None:
     task = _add(source="session").with_fields(fields={"session_claim": "c1", "run": "background"})
     question = CARD_FAILED_QUESTION.format(detail="no model")
@@ -523,7 +592,10 @@ def test_no_work_starts_without_a_go_or_on_a_go_said_in_a_session(step: str, go_
         fields={"step": step, "go_by": go_by, "run": "background", "prepared_by": "runner"}
     )
     task = add_message(task=task, author="you", text="also the lid")
-    assert plan_for(task=task, config=_config(), has_session=False, now=NOW) is None
+    plan = plan_for(task=task, config=_config(), has_session=False, now=NOW)
+    # Before go, a reply to a question has the card written again. It never starts the work.
+    is_card_redone = step == "needs_you" and not go_by
+    assert (plan.phase if plan else None) == (PHASE_CARD if is_card_redone else None)
 
 
 @pytest.mark.parametrize("is_card_ok", [True, False])
