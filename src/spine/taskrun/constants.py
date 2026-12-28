@@ -30,9 +30,14 @@ PREPARED_BY_RUNNER = "runner"
 # prepared: the card is there to read, but nobody asked for it, so it does not wait on Chris.
 FIELD_BACKLOG = "backlog"
 BACKLOG_YES = "yes"
-# Set when a session starts or cards a task the runner was not handed. It says so outright, as
-# a cleared field would lose to what the runner writes before the two machines sync.
-BACKLOG_TAKEN = "taken"
+# Who has a task is two fields with one writer each, so a late sync of the two machines keeps
+# both. A session that starts or cards a task writes a new claim; a run writes the claim it saw
+# when it started. A claim the runner has not seen was made since: the session has the task.
+FIELD_CLAIM = "session_claim"
+FIELD_CLAIM_SEEN = "runner_claim_seen"
+# `messages_read` as it was before the card runs that have not produced a card yet. A run whose
+# card is dropped gives its messages back, so the session still gets them.
+FIELD_READ_BEFORE = "runner_read_before"
 # `go_by` starts with one of these when the go came from Chris's words inside a session, which
 # then does the work: `hook` when he said go, `request` when his message asked for the work.
 GO_BY_SESSION = ("hook", "request")

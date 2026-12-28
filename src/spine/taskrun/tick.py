@@ -46,16 +46,18 @@ from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_nam
 from ..task.sync import sync
 from ..taskboard.board import parse_stamp
 from ..tasksweep.constants import DEFAULT_CLAUDE_PROJECTS_DIR
-from .api import is_runner_carried
+from .api import is_backlog_card, is_runner_carried, is_session_held
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     BACKLOG_QUIET_HOURS,
-    BACKLOG_TAKEN,
     BACKLOG_YES,
     CODE_KIND,
     DEFAULT_SANDBOX_READ,
     FIELD_BACKLOG,
+    FIELD_CLAIM,
+    FIELD_CLAIM_SEEN,
     FIELD_MACHINE,
+    FIELD_READ_BEFORE,
     FIELD_REPO,
     FIELD_RUN,
     FIELD_SESSION,
@@ -87,9 +89,11 @@ from .publish import Published, Publisher, PublishRequest, branch_tip
 from .results import (
     RunOutput,
     has_failed_card,
+    is_failure_outdated,
     read_output,
     settle_card,
     settle_failure,
+    settle_outdated_failure,
     settle_work,
 )
 from .state import Run, RunStore
@@ -172,7 +176,7 @@ def _is_backlog(*, task: Task, has_session: bool) -> bool:
     others it may be meant for the session."""
     if is_runner_carried(task=task):
         return False
-    if has_session or task.owner or task.field(key=FIELD_BACKLOG) == BACKLOG_TAKEN:
+    if has_session or task.owner or is_session_held(task=task):
         return True
     return task.source not in HANDED_OVER_SOURCES and not unread(task=task)
 
@@ -190,11 +194,7 @@ def _is_card_due(*, task: Task, config: RunnerConfig, has_session: bool, now: da
 
 
 def _is_failed_backlog_card(*, task: Task) -> bool:
-    return (
-        task.field(key=FIELD_BACKLOG) == BACKLOG_YES
-        and task.step == TASK_STEP_NEEDS_YOU
-        and not task.has_card
-    )
+    return is_backlog_card(task=task) and task.step == TASK_STEP_NEEDS_YOU and not task.has_card
 
 
 def _failed_at(*, task: Task) -> int:
@@ -215,6 +215,7 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
     if (
         task.step == TASK_STEP_NEEDS_YOU
         and has_new_reply
+        and not is_failure_outdated(task=task)
         and ((ours and not task.has_card) or (has_failed_card(task=task) and not task.go_by))
     ):
         # A reply on a task whose card failed asks for another try, whoever has the task. The
@@ -352,6 +353,7 @@ class Runner:
                 again.unlink(missing_ok=True)
                 self._settle_finished(report=report)
                 self._recover_lost(report=report)
+                self._close_outdated_failures(report=report)
                 self._start_waiting(report=report)
                 self._warm_guard()
                 if not again.exists():
@@ -386,7 +388,6 @@ class Runner:
                     task_id=run.task_id,
                     is_card=run.phase == PHASE_CARD,
                     detail=detail,
-                    is_backlog_run=run.is_backlog,
                 )
                 report.note(text=f"{run.task_id}: stopped, {detail}")
             else:
@@ -504,7 +505,6 @@ class Runner:
                     store=self.store,
                     task_id=run.task_id,
                     output=output,
-                    is_backlog_run=run.is_backlog,
                 )
             else:
                 task = settle_work(store=self.store, task_id=run.task_id, output=output)
@@ -547,7 +547,6 @@ class Runner:
         is_card: bool,
         detail: str,
         fields: dict[str, object] | None = None,
-        is_backlog_run: bool = False,
     ) -> None:
         """Say on the task why its run ended without a result, and ask about any hard stops
         it hit first (a run stopped for running too long may have)."""
@@ -558,7 +557,6 @@ class Runner:
                 is_card=is_card,
                 detail=detail,
                 fields=fields,
-                is_backlog_run=is_backlog_run,
             )
         except TaskNotFoundError:
             return
@@ -577,6 +575,12 @@ class Runner:
                 task_id=task.task_id, is_card=state == STATE_PREPARING, detail=RUN_GONE_DETAIL
             )
             report.note(text=f"{task.task_id}: {RUN_GONE_DETAIL}")
+
+    def _close_outdated_failures(self, *, report: TickReport) -> None:
+        for task in self.store.open_tasks():
+            if is_failure_outdated(task=task):
+                settle_outdated_failure(store=self.store, task_id=task.task_id)
+                report.note(text=f"{task.task_id}: a session wrote the card, failure closed")
 
     def _results_dir(self, *, task_id: str) -> Path:
         return tasks_dir() / RESULTS_DIR_NAME / task_id
@@ -646,6 +650,7 @@ class Runner:
                 fields={
                     FIELD_START_FAILED_AT: str(owner_message_count(task=plan.task)),
                     FIELD_BACKLOG: BACKLOG_YES if plan.is_backlog else "",
+                    FIELD_CLAIM_SEEN: plan.task.field(key=FIELD_CLAIM),
                 },
             )
             report.note(text=f"{task_id}: could not start: {problem}")
@@ -867,7 +872,12 @@ def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
         MESSAGES_READ_FIELD: str(handed_over),
         FIELD_START_FAILED_AT: "",
         FIELD_BACKLOG: BACKLOG_YES if plan.is_backlog else "",
+        FIELD_CLAIM_SEEN: plan.task.field(key=FIELD_CLAIM),
+        FIELD_READ_BEFORE: "",
     }
+    if is_card:
+        read_so_far = handed_over - len(unread(task=plan.task))
+        fields[FIELD_READ_BEFORE] = plan.task.field(key=FIELD_READ_BEFORE) or str(read_so_far)
     if not is_card:
         fields.update({"step": TASK_STEP_WORKING, FIELD_SESSION: run.session_id})
         if run.worktree:

@@ -11,8 +11,9 @@ import pytest
 
 from spine.guard.worker import PHASE_CARD, PHASE_WORK
 from spine.task import _apply_ask, _apply_card
+from spine.task.merge import merge_task_texts
 from spine.task.messages import add_message, unread
-from spine.task.model import Task
+from spine.task.model import Task, render_task
 from spine.task.store import SessionTasks, TaskStore, machine_name
 from spine.taskboard.board import waits_on_you
 from spine.taskrun.config import RunnerConfigError, load_config, parse_config
@@ -200,7 +201,7 @@ def test_a_message_on_a_backlog_task_has_its_card_written_at_once() -> None:
     assert plan is not None and plan.messages == ("do this one",) and not plan.is_backlog
 
 
-@pytest.mark.parametrize("held_by", [{"owner": "laptop:s1"}, {"backlog": "taken"}])
+@pytest.mark.parametrize("held_by", [{"owner": "laptop:s1"}, {"session_claim": "c1"}])
 def test_a_message_on_a_task_a_session_holds_is_left_to_the_session(held_by: dict) -> None:
     task_id = _add(source="session").task_id
     TaskStore().update(task_id=task_id, **held_by)
@@ -239,7 +240,7 @@ def test_a_card_that_cannot_start_on_an_old_session_task_asks_once(
     launcher = FakeLauncher()
     launcher.fail_with = "no model"
     task_id = _add(source="session").task_id
-    TaskStore().update(task_id=task_id, backlog="taken")
+    TaskStore().update(task_id=task_id, session_claim="c1")
     _age(task_id=task_id, hours=25)
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert _stored(task_id=task_id).step == "needs_you"
@@ -347,9 +348,71 @@ def test_a_failed_rewrite_of_a_card_is_tried_again_on_a_reply(
     assert task.section(name="Feedback").count("other shelf") == 1
 
 
-def test_a_reply_revives_a_session_card_the_runner_left_a_failure_on() -> None:
-    task = _add(source="session").with_section(name="Card", text=CARD_TEXT)
-    task = task.with_fields(fields={"backlog": "taken", "run": "background"})
+def _session_card(task: Task) -> Task:
+    return _apply_card(task=task, card="Goal: mine", updates={"size": "big"})
+
+
+def _synced(*, task_id: str, base: str, laptop: Task) -> Task:
+    """The task file after the laptop's edit, made from `base`, meets what the runner wrote."""
+    path = TaskStore().path_for(task_id=task_id)
+    merged = merge_task_texts(
+        base=base, ours=path.read_text(encoding="utf-8"), theirs=render_task(task=laptop)
+    )
+    assert merged is not None
+    path.write_text(merged, encoding="utf-8")
+    return _stored(task_id=task_id)
+
+
+@pytest.mark.parametrize("is_card_ok", [True, False])
+def test_a_session_card_and_the_reply_survive_a_run_started_before_they_synced(
+    isolated_env: Path, tmp_path: Path, is_card_ok: bool
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add(source="import").task_id
+    _say(task_id=task_id, text="use staging data")
+    base = TaskStore().path_for(task_id=task_id).read_text(encoding="utf-8")
+    laptop = _session_card(_stored(task_id=task_id))
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert len(launcher.started) == 1 and not unread(task=_stored(task_id=task_id))
+    _synced(task_id=task_id, base=base, laptop=laptop)
+    output = _card_output() if is_card_ok else None
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=output)
+    for _pass in range(2):
+        _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    kept = _stored(task_id=task_id)
+    assert (kept.card, kept.step, kept.open_question_count) == ("Goal: mine", "card_ready", 0)
+    assert [message.text for message in unread(task=kept)] == ["use staging data"]
+    assert len(launcher.started) == 1, "the task is the session's"
+
+
+def test_a_failed_rewrite_that_meets_a_session_card_closes_and_leaves_the_reply(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _quiet_backlog(count=1)[0]
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    _say(task_id=task_id, text="other shelf")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    base = TaskStore().path_for(task_id=task_id).read_text(encoding="utf-8")
+    laptop = _session_card(_stored(task_id=task_id))
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=None)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert _synced(task_id=task_id, base=base, laptop=laptop).card == "Goal: mine"
+    _say(task_id=task_id, text="and the lid")
+    for _pass in range(2):
+        _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    kept = _stored(task_id=task_id)
+    assert (kept.card, kept.step, kept.open_question_count) == ("Goal: mine", "card_ready", 0)
+    assert [message.text for message in unread(task=kept)] == ["other shelf", "and the lid"]
+    assert len(launcher.started) == 2
+    going = kept.with_fields(fields={"step": "go", "go_by": f"dashboard {SINCE}"})
+    assert plan_for(task=going, config=_config(), has_session=False, now=NOW) is None
+
+
+def test_a_reply_retries_a_failed_card_on_a_task_a_session_started_without_one() -> None:
+    task = _add(source="session").with_fields(fields={"session_claim": "c1", "run": "background"})
     question = CARD_FAILED_QUESTION.format(detail="no model")
     task = add_message(task=_apply_ask(task=task, question=question), author="you", text="again")
     plan = plan_for(task=task, config=_config(), has_session=False, now=NOW)

@@ -14,11 +14,14 @@ import sys
 from ..paths import spine_home
 from ..task.model import Task
 from .constants import (
-    BACKLOG_TAKEN,
+    BACKLOG_YES,
     FIELD_BACKLOG,
+    FIELD_CLAIM,
+    FIELD_CLAIM_SEEN,
     FIELD_PREPARED_BY,
     FIELD_RUN,
     GO_BY_SESSION,
+    HANDED_OVER_SOURCES,
     PREPARED_BY_RUNNER,
     RUN_BACKGROUND,
 )
@@ -28,10 +31,26 @@ KICK_DISABLED_ENV_VAR = "SPINE_TASKRUN_KICK"
 KICK_DISABLED_VALUE = "off"
 
 
+def has_new_claim(*, task: Task) -> bool:
+    """Whether a session started or carded the task since the runner last started on it."""
+    claim = task.field(key=FIELD_CLAIM)
+    return bool(claim) and claim != task.field(key=FIELD_CLAIM_SEEN)
+
+
+def is_session_held(*, task: Task) -> bool:
+    """Whether a session has the task. One Chris sent to the runner stays the runner's."""
+    return has_new_claim(task=task) and task.source not in HANDED_OVER_SOURCES
+
+
+def is_backlog_card(*, task: Task) -> bool:
+    """Whether the runner's last card run here was one nobody asked for, untouched since."""
+    return task.field(key=FIELD_BACKLOG) == BACKLOG_YES and not has_new_claim(task=task)
+
+
 def is_runner_carried(*, task: Task) -> bool:
     """Whether the runner, not a session, carries this task. One a session took, or was told to
     go on, is that session's whatever runner fields remain, or both would work on it."""
-    if task.go_by.startswith(GO_BY_SESSION) or task.field(key=FIELD_BACKLOG) == BACKLOG_TAKEN:
+    if task.go_by.startswith(GO_BY_SESSION) or is_session_held(task=task):
         return False
     return (
         task.field(key=FIELD_RUN) == RUN_BACKGROUND

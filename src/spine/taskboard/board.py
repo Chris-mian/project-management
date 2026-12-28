@@ -34,10 +34,8 @@ from ..model import Project
 from ..paths import tasks_dir, visible_files
 from ..task.messages import messages, unread
 from ..task.model import Task
-from ..taskrun.api import held_commit, is_runner_carried
+from ..taskrun.api import held_commit, is_backlog_card, is_runner_carried
 from ..taskrun.constants import (
-    BACKLOG_YES,
-    FIELD_BACKLOG,
     FIELD_STATE,
     RESULTS_DIR_NAME,
     STATE_PREPARING,
@@ -443,7 +441,7 @@ def group_key(*, task: Task, now: datetime) -> str | None:
         if finished is None or now - finished > timedelta(days=TASKBOARD_DONE_WINDOW_DAYS):
             return None
         return GROUP_DONE_THIS_WEEK
-    if step in STEPS_BEFORE_GO and task.field(key=FIELD_BACKLOG) == BACKLOG_YES:
+    if step in STEPS_BEFORE_GO and is_backlog_card(task=task):
         # Its card was written ahead of time. Go is there when he wants it; nothing waits.
         return GROUP_NOT_STARTED
     if step in (TASK_STEP_NEEDS_YOU, TASK_STEP_CARD_READY):

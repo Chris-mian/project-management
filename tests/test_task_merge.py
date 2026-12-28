@@ -83,19 +83,21 @@ def test_a_session_keeps_a_task_the_runner_was_carding_when_they_sync() -> None:
     base = _task(
         step="saved",
         updated_at=before,
-        extra="backlog: yes\nrun: background\nrunner_state: preparing\n",
+        extra="source: import\nbacklog: yes\nrun: background\nrunner_state: preparing\n",
         sections={"Card": ""},
     )
     laptop = _task(
         step="card_ready",
         updated_at="2026-12-28T10:01:00-05:00",
-        extra="backlog: taken\nrun: background\nrunner_state: preparing\n",
+        extra="source: import\nbacklog: yes\nrun: background\nrunner_state: preparing\n"
+        + "session_claim: c1\n",
         sections={"Card": "Goal: the session's"},
     )
     devbox = _task(
         step="card_ready",
         updated_at="2026-12-28T10:02:00-05:00",
-        extra="backlog: yes\nrun: background\nrunner_state:\nprepared_by: runner\n",
+        extra="source: import\nbacklog: yes\nrun: background\nrunner_state:\nprepared_by: runner\n"
+        + "runner_claim_seen:\n",
         sections={"Card": "Goal: the runner's"},
     )
     for ours, theirs in ((laptop, devbox), (devbox, laptop)):

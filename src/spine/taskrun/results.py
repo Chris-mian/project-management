@@ -13,21 +13,24 @@ from ..constants import (
     TASK_PRE_GO_STEPS,
     TASK_SECTION_CARD,
     TASK_SECTION_RESULT,
+    TASK_SIZE_BIG,
     TASK_STEP_CARD_READY,
     TASK_STEP_IN_REVIEW,
     TASK_STEP_NEEDS_YOU,
     TASK_UNSET,
 )
 from ..task import _apply_answer, _apply_ask
+from ..task.messages import MESSAGES_READ_FIELD
 from ..task.model import Task
 from ..task.store import TaskStore
+from .api import has_new_claim, is_session_held
 from .constants import (
-    BACKLOG_TAKEN,
     BACKLOG_YES,
     CARD_SIZES,
     FAILURE_DETAIL_MAX_CHARS,
     FIELD_BACKLOG,
     FIELD_PREPARED_BY,
+    FIELD_READ_BEFORE,
     FIELD_REPO,
     FIELD_RUN,
     FIELD_STATE,
@@ -40,6 +43,7 @@ from .state import Run
 
 CARD_FAILED_OPENING = "The card could not be prepared in the background:"
 CARD_FAILED_ANSWER = "a later try wrote the card"
+CARD_CLAIMED_ANSWER = "a session wrote the card"
 CARD_FAILED_QUESTION = CARD_FAILED_OPENING + " {detail} Reply on this task to have it tried again."
 WORK_FAILED_QUESTION = (
     "The background run stopped before it finished: {detail} "
@@ -129,20 +133,63 @@ def has_failed_card(*, task: Task) -> bool:
     )
 
 
-def _is_taken_back(*, task: Task, is_backlog_run: bool) -> bool:
-    """Whether a session took the task while the runner was writing its card. Starting a run
-    sets the mark to yes or clears it, so any other value was written since."""
-    mark = task.field(key=FIELD_BACKLOG)
-    return mark == BACKLOG_TAKEN or (is_backlog_run and mark != BACKLOG_YES)
+def _is_taken_back(*, task: Task) -> bool:
+    """Whether a session took the task while the runner was writing its card. A task Chris sent
+    is taken back only from a card run nobody asked for."""
+    is_unasked = has_new_claim(task=task) and task.field(key=FIELD_BACKLOG) == BACKLOG_YES
+    return is_unasked or is_session_held(task=task)
+
+
+def _dropped(*, task: Task, event: str) -> Task:
+    """The task as the session has it: no card from the run, and the messages it was given
+    unread again."""
+    read_before = task.field(key=FIELD_READ_BEFORE)
+    fields: dict[str, object] = {FIELD_READ_BEFORE: ""}
+    if read_before:
+        fields[MESSAGES_READ_FIELD] = read_before
+    return _cleared(task=task).with_fields(fields=fields).with_log_entry(event=event)
+
+
+def _with_failure_answered(*, task: Task, answer: str) -> Task:
+    """The failed card's question answered; a task that waited only on it is card ready."""
+    for number, (is_answered, question) in enumerate(task.questions(), start=1):
+        if not is_answered and question.startswith(CARD_FAILED_OPENING):
+            task = _apply_answer(task=task, number=number, answer=answer)
+    return task
+
+
+def is_failure_outdated(*, task: Task) -> bool:
+    """Whether a session's own card arrived beside the runner's question about failing to write
+    one: both were written before the two machines synced."""
+    return (
+        task.has_card
+        and not task.go_by
+        and task.step == TASK_STEP_NEEDS_YOU
+        and is_session_held(task=task)
+        and has_failed_card(task=task)
+    )
+
+
+def settle_outdated_failure(*, store: TaskStore, task_id: str) -> Task:
+    """Close that question and leave the card, and any reply, to the session."""
+
+    def change(task: Task) -> Task:
+        if not is_failure_outdated(task=task):
+            return task
+        task = _with_failure_answered(task=task, answer=CARD_CLAIMED_ANSWER)
+        is_waiting_for_go = task.size == TASK_SIZE_BIG or not task.owner
+        if not task.open_question_count and is_waiting_for_go:
+            task = task.with_fields(fields={"step": TASK_STEP_CARD_READY})
+        return _dropped(task=task, event="failed card closed: a session wrote one")
+
+    return store.edit(task_id=task_id, message="failed card closed", change=change)
 
 
 def _with_card(*, task: Task, output: RunOutput) -> Task:
     structured = output.structured
     if task.step == TASK_STEP_NEEDS_YOU and not task.go_by:
         # The try before this one failed and asked him about it. That is settled now.
-        for number, (is_answered, question) in enumerate(task.questions(), start=1):
-            if not is_answered and question.startswith(CARD_FAILED_OPENING):
-                task = _apply_answer(task=task, number=number, answer=CARD_FAILED_ANSWER)
+        task = _with_failure_answered(task=task, answer=CARD_FAILED_ANSWER)
         # He replied to get this card, so it waits on him like any he asked for.
         task = task.with_fields(fields={"step": TASK_STEP_CARD_READY, FIELD_BACKLOG: ""})
     fields: dict[str, object] = {
@@ -152,6 +199,7 @@ def _with_card(*, task: Task, output: RunOutput) -> Task:
         FIELD_PREPARED_BY: PREPARED_BY_RUNNER,
         FIELD_RUN: RUN_BACKGROUND,
         FIELD_STATE: "",
+        FIELD_READ_BEFORE: "",
     }
     title = " ".join(_text(structured=structured, key="title").split())[:TASK_MAX_TITLE_CHARS]
     if title:
@@ -178,17 +226,15 @@ def _failed(*, task: Task, question: str, detail: str, event: str) -> Task:
     )
 
 
-def settle_card(
-    *, store: TaskStore, task_id: str, output: RunOutput, is_backlog_run: bool = False
-) -> Task:
+def settle_card(*, store: TaskStore, task_id: str, output: RunOutput) -> Task:
     """File the prepared card, or say on the task why there is none."""
     problem = None if output.is_ok else output.detail
     if output.is_ok:
         problem = card_problem(structured=output.structured)
 
     def change(task: Task) -> Task:
-        if _is_taken_back(task=task, is_backlog_run=is_backlog_run):
-            return _cleared(task=task).with_log_entry(event="card dropped: a session has the task")
+        if _is_taken_back(task=task):
+            return _dropped(task=task, event="card dropped: a session has the task")
         if problem is not None:
             return _failed(
                 task=task,
@@ -253,18 +299,16 @@ def settle_failure(
     is_card: bool,
     detail: str,
     fields: dict[str, object] | None = None,
-    is_backlog_run: bool = False,
 ) -> Task:
     """Say on the task that its run could not start, or was stopped. `fields` are written in the
-    same edit, so the failure is never on file without them; they come with a run that never
-    started, which no session can have taken the task from."""
+    same edit, so the failure is never on file without them."""
     question = CARD_FAILED_QUESTION if is_card else WORK_FAILED_QUESTION
     event = f"background run failed: {detail}"
 
     def change(task: Task) -> Task:
-        if is_card and fields is None and _is_taken_back(task=task, is_backlog_run=is_backlog_run):
-            return _cleared(task=task).with_log_entry(event=event)
-        failed = _failed(task=task, question=question, detail=detail, event=event)
-        return failed.with_fields(fields=fields or {})
+        task = task.with_fields(fields=fields or {})
+        if is_card and _is_taken_back(task=task):
+            return _dropped(task=task, event=event)
+        return _failed(task=task, question=question, detail=detail, event=event)
 
     return store.edit(task_id=task_id, message="background run failed", change=change)

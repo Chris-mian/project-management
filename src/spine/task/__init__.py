@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -47,11 +48,8 @@ from ..constants import (
     TASK_WAIVED_MARK,
 )
 from ..taskrun.constants import (
-    BACKLOG_TAKEN,
-    BACKLOG_YES,
-    FIELD_BACKLOG,
+    FIELD_CLAIM,
     FIELD_STATE,
-    HANDED_OVER_SOURCES,
     STATE_WORKING,
 )
 from ..todo.dates import UnparseableDueDateError, parse_due
@@ -114,6 +112,7 @@ EXIT_UNREADABLE_TASK = 6
 EXIT_WRONG_STEP = 7
 EXIT_LOCKED = 8
 FIELD_SEPARATOR = "\t"
+CLAIM_ID_CHARS = 8
 ANSWERED_QUESTION_TEMPLATE = "- [x] {question} — answer: {answer}"
 UNANSWERED_QUESTION_PREFIX = "- [ ] "
 QUESTION_LINE_PATTERN = re.compile(r"^- \[[ xX]\] ")
@@ -218,20 +217,17 @@ def _handle_add(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _taken_by_session(*, task: Task) -> Task:
-    """The task marked as a session's, unless Chris sent it to the runner himself or a run is
-    working on it. A card the runner wrote does not make it the runner's."""
-    if task.source in HANDED_OVER_SOURCES:
-        is_marked = task.field(key=FIELD_BACKLOG) == BACKLOG_YES
-        return task.with_fields(fields={FIELD_BACKLOG: ""}) if is_marked else task
+def _claimed(*, task: Task) -> Task:
+    """The task with a new session claim, unless a run is working on it (see FIELD_CLAIM)."""
     if task.field(key=FIELD_STATE) == STATE_WORKING:
         return task
-    return task.with_fields(fields={FIELD_BACKLOG: BACKLOG_TAKEN})
+    claim = f"{now_stamp()} {uuid.uuid4().hex[:CLAIM_ID_CHARS]}"
+    return task.with_fields(fields={FIELD_CLAIM: claim})
 
 
 def _apply_start(*, task: Task, updates: dict[str, str], session_id: str) -> Task:
     """Owner and flags; step becomes working unless the task is big with no go yet."""
-    task = _taken_by_session(task=task).with_fields(fields=updates)
+    task = _claimed(task=task).with_fields(fields=updates)
     if not (task.size == TASK_SIZE_BIG and not task.go_by):
         task = task.with_fields(fields={"step": TASK_STEP_WORKING})
     return task.with_log_entry(event=f"started by session {session_id}")
@@ -270,7 +266,7 @@ def _read_card_text(*, args: argparse.Namespace) -> str:
 
 def _apply_card(*, task: Task, card: str, updates: dict[str, str]) -> Task:
     """Card text and flags; a big task not yet cleared moves to card_ready."""
-    task = _taken_by_session(task=task).with_section(name=TASK_SECTION_CARD, text=card)
+    task = _claimed(task=task).with_section(name=TASK_SECTION_CARD, text=card)
     task = task.with_fields(fields=updates)
     if task.size == TASK_SIZE_BIG and task.step in TASK_PRE_GO_STEPS:
         task = task.with_fields(fields={"step": TASK_STEP_CARD_READY})
