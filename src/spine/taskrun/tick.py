@@ -50,6 +50,7 @@ from .api import is_runner_carried
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     BACKLOG_QUIET_HOURS,
+    BACKLOG_TAKEN,
     BACKLOG_YES,
     CODE_KIND,
     DEFAULT_SANDBOX_READ,
@@ -167,10 +168,13 @@ class TickReport:
 
 def _is_backlog(*, task: Task, has_session: bool) -> bool:
     """Whether nobody handed this uncarded task to the runner: a session has or had it, or it
-    came from an old list. A message from Chris hands it over."""
-    if is_runner_carried(task=task) or unread(task=task):
+    came from an old list. A message from Chris hands over one no session has had; on the
+    others it may be meant for the session."""
+    if is_runner_carried(task=task):
         return False
-    return has_session or bool(task.owner) or task.source not in HANDED_OVER_SOURCES
+    if has_session or task.owner or task.field(key=FIELD_BACKLOG) == BACKLOG_TAKEN:
+        return True
+    return task.source not in HANDED_OVER_SOURCES and not unread(task=task)
 
 
 def _is_card_due(*, task: Task, config: RunnerConfig, has_session: bool, now: datetime) -> bool:

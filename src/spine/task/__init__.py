@@ -46,12 +46,13 @@ from ..constants import (
     TASK_UNSET,
     TASK_WAIVED_MARK,
 )
-from ..taskrun.api import is_runner_carried
 from ..taskrun.constants import (
     BACKLOG_TAKEN,
     BACKLOG_YES,
     FIELD_BACKLOG,
+    FIELD_STATE,
     HANDED_OVER_SOURCES,
+    STATE_WORKING,
 )
 from ..todo.dates import UnparseableDueDateError, parse_due
 from .merge import merge_task_texts
@@ -218,12 +219,12 @@ def _handle_add(args: argparse.Namespace) -> int:
 
 
 def _taken_by_session(*, task: Task) -> Task:
-    """The task marked as a session's, unless Chris handed it to the runner. A card the runner
-    wrote ahead of time does not make it the runner's."""
-    is_ahead_of_time = task.field(key=FIELD_BACKLOG) == BACKLOG_YES
+    """The task marked as a session's, unless Chris sent it to the runner himself or a run is
+    working on it. A card the runner wrote does not make it the runner's."""
     if task.source in HANDED_OVER_SOURCES:
-        return task.with_fields(fields={FIELD_BACKLOG: ""}) if is_ahead_of_time else task
-    if is_runner_carried(task=task) and not is_ahead_of_time:
+        is_marked = task.field(key=FIELD_BACKLOG) == BACKLOG_YES
+        return task.with_fields(fields={FIELD_BACKLOG: ""}) if is_marked else task
+    if task.field(key=FIELD_STATE) == STATE_WORKING:
         return task
     return task.with_fields(fields={FIELD_BACKLOG: BACKLOG_TAKEN})
 

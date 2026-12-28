@@ -22,6 +22,7 @@ from ..task import _apply_answer, _apply_ask
 from ..task.model import Task
 from ..task.store import TaskStore
 from .constants import (
+    BACKLOG_TAKEN,
     BACKLOG_YES,
     CARD_SIZES,
     FAILURE_DETAIL_MAX_CHARS,
@@ -129,8 +130,10 @@ def has_failed_card(*, task: Task) -> bool:
 
 
 def _is_taken_back(*, task: Task, is_backlog_run: bool) -> bool:
-    """Whether a session took the task while a card nobody asked for was being written."""
-    return is_backlog_run and task.field(key=FIELD_BACKLOG) != BACKLOG_YES
+    """Whether a session took the task while the runner was writing its card. Starting a run
+    sets the mark to yes or clears it, so any other value was written since."""
+    mark = task.field(key=FIELD_BACKLOG)
+    return mark == BACKLOG_TAKEN or (is_backlog_run and mark != BACKLOG_YES)
 
 
 def _with_card(*, task: Task, output: RunOutput) -> Task:
@@ -253,12 +256,13 @@ def settle_failure(
     is_backlog_run: bool = False,
 ) -> Task:
     """Say on the task that its run could not start, or was stopped. `fields` are written in the
-    same edit, so the failure is never on file without them."""
+    same edit, so the failure is never on file without them; they come with a run that never
+    started, which no session can have taken the task from."""
     question = CARD_FAILED_QUESTION if is_card else WORK_FAILED_QUESTION
     event = f"background run failed: {detail}"
 
     def change(task: Task) -> Task:
-        if _is_taken_back(task=task, is_backlog_run=is_backlog_run):
+        if is_card and fields is None and _is_taken_back(task=task, is_backlog_run=is_backlog_run):
             return _cleared(task=task).with_log_entry(event=event)
         failed = _failed(task=task, question=question, detail=detail, event=event)
         return failed.with_fields(fields=fields or {})

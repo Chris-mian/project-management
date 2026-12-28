@@ -200,6 +200,51 @@ def test_a_message_on_a_backlog_task_has_its_card_written_at_once() -> None:
     assert plan is not None and plan.messages == ("do this one",) and not plan.is_backlog
 
 
+@pytest.mark.parametrize("held_by", [{"owner": "laptop:s1"}, {"backlog": "taken"}])
+def test_a_message_on_a_task_a_session_holds_is_left_to_the_session(held_by: dict) -> None:
+    task_id = _add(source="session").task_id
+    TaskStore().update(task_id=task_id, **held_by)
+    _say(task_id=task_id, text="use the other shelf")
+    _age(task_id=task_id, hours=1)
+    held = _stored(task_id=task_id)
+    assert plan_for(task=held, config=_config(), has_session=False, now=NOW) is None
+
+
+def test_a_session_keeps_a_task_it_takes_during_or_after_a_rewrite(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _quiet_backlog(count=1)[0]
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    _say(task_id=task_id, text="other shelf")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().edit(
+        task_id=task_id,
+        message="card",
+        change=lambda task: _apply_card(task=task, card="Goal: mine", updates={"size": "big"}),
+    )
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    kept = _stored(task_id=task_id)
+    assert kept.card == "Goal: mine"
+    going = kept.with_fields(fields={"step": "go", "go_by": "dashboard 2026-12-10T11:00:00-08:00"})
+    assert plan_for(task=going, config=_config(), has_session=False, now=NOW) is None
+
+
+def test_a_card_that_cannot_start_on_an_old_session_task_asks_once(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    launcher.fail_with = "no model"
+    task_id = _add(source="session").task_id
+    TaskStore().update(task_id=task_id, backlog="taken")
+    _age(task_id=task_id, hours=25)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert _stored(task_id=task_id).step == "needs_you"
+
+
 def test_backlog_cards_start_last_and_do_not_wait_on_chris(
     isolated_env: Path, tmp_path: Path
 ) -> None:

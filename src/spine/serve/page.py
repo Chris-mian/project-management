@@ -493,7 +493,7 @@ function taskNeeds(t){
     action=cardAsks.length?'Say Go to start. Go takes the default in each answer below; '+
       'send a correction to change one.':'Say Go to start, or send a correction first.';
   else if(t.step==='saved')action=t.preparing?'Nothing: the card is being written now.':
-    'Nothing yet: the card gets written in the background. Send a message to have it sooner.';
+    'Nothing yet: the card gets written in the background.';
   else if(t.step==='suggested')action='Keep or discard.';
   else if(t.held_commit&&TASK_RESTING_STEPS.includes(t.step))
     action='Say Push to push commit '+t.held_commit+' and open the draft pull request.';
