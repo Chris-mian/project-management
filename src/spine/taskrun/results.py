@@ -166,12 +166,10 @@ def _dropped(*, task: Task, event: str) -> Task:
     """The task as the session has it: no card from the run, no question about one, and the
     messages the run was given unread again. After go a hard stop is about the work."""
     openings = (CARD_FAILED_OPENING,) if task.go_by else CARD_QUESTION_OPENINGS
-    closed = _with_answered(task=task, openings=openings, answer=CARD_CLAIMED_ANSWER)
-    if closed.open_question_count < task.open_question_count:
-        was_waiting = task.step == TASK_STEP_NEEDS_YOU
-        task = closed
-        if was_waiting and not task.open_question_count:
-            task = task.with_fields(fields={"step": _step_without_failure(task=task)})
+    was_waiting = task.step == TASK_STEP_NEEDS_YOU
+    task = _with_answered(task=task, openings=openings, answer=CARD_CLAIMED_ANSWER)
+    if was_waiting and not task.open_question_count:
+        task = task.with_fields(fields={"step": _step_without_failure(task=task)})
     read_before = task.field(key=FIELD_READ_BEFORE)
     fields: dict[str, object] = {FIELD_READ_BEFORE: ""}
     if read_before:
@@ -181,11 +179,19 @@ def _dropped(*, task: Task, event: str) -> Task:
 
 def has_leftovers(*, task: Task) -> bool:
     """Whether a session has claimed the task and something of the runner's card runs is still
-    on it: a question, or messages only the runner was given. However those runs ended, and
-    whichever side synced last, whoever goes on with the task is owed both."""
+    on it: a question, messages only the runner was given, or a wait for a card it no longer
+    writes, its question already answered. However those runs ended, and whichever side synced
+    last, whoever goes on with the task is owed all three."""
     if not has_new_claim(task=task) or task.field(key=FIELD_STATE):
         return False
-    return has_failed_card(task=task) or bool(task.field(key=FIELD_READ_BEFORE))
+    is_waiting_on_nothing = (
+        task.step == TASK_STEP_NEEDS_YOU and not task.go_by and not task.open_question_count
+    )
+    return (
+        is_waiting_on_nothing
+        or has_failed_card(task=task)
+        or bool(task.field(key=FIELD_READ_BEFORE))
+    )
 
 
 def settle_leftovers(*, store: TaskStore, task_id: str) -> Task:

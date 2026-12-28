@@ -20,7 +20,7 @@ from spine.task.store import SessionTasks, TaskStore, machine_name
 from spine.taskboard.board import waits_on_you
 from spine.taskrun.config import RunnerConfigError, load_config, parse_config
 from spine.taskrun.launch import ALWAYS_DENIED, LaunchError, LaunchSpec, build_command
-from spine.taskrun.results import CARD_FAILED_QUESTION, HARD_STOP_QUESTION
+from spine.taskrun.results import CARD_FAILED_QUESTION, HARD_STOP_QUESTION, settle_failure
 from spine.taskrun.state import Run, RunStore
 from spine.taskrun.tick import Runner, _repo_named_in, plan_for, tick_lock
 
@@ -658,6 +658,28 @@ def test_a_failure_answered_from_the_command_line_is_a_reply(
     assert launcher.started[2].task_id == second
 
 
+@pytest.mark.parametrize(("size", "step"), [("big", "card_ready"), ("small", "working")])
+def test_a_session_that_takes_a_task_after_its_failed_card_was_answered_is_not_stuck(
+    isolated_env: Path, tmp_path: Path, size: str, step: str
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    settle_failure(store=TaskStore(), task_id=task_id, is_card=True, detail="no model")
+    assert main(["task", "answer", "--id", task_id, "--n", "1", "--text", "use staging"]) == 0
+
+    def taken(task: Task) -> Task:
+        updates = {"size": size, "owner": "laptop:s1"}
+        return _apply_card(task=task, card="Goal: mine", updates=updates)
+
+    TaskStore().edit(task_id=task_id, message="card", change=taken)
+    assert _stored(task_id=task_id).step == "needs_you"
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert (task.step, task.card) == (step, "Goal: mine")
+    assert [message.text for message in unread(task=task)] == ["use staging"]
+    assert not launcher.started
+
+
 def test_a_run_still_going_when_a_session_card_gets_go_does_not_replace_it(
     isolated_env: Path, tmp_path: Path
 ) -> None:
@@ -743,6 +765,9 @@ def test_a_hard_stop_on_a_backlog_card_holds_back_the_rest(
         (("widgets.v2",), "widgets.v2"),
         (("It is widgets.",), "widgets"),
         (("use gears", "no, https://example.com/acme/widgets.git"), "widgets"),
+        (("It is https://example.com/acme/widgets.git.",), "widgets"),
+        (("https://example.com/acme/widgets.git-tools.git",), ""),
+        (("https://example.com/acme/widgets.github",), ""),
     ],
 )
 def test_the_latest_reply_that_names_a_repository_decides(
