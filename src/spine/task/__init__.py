@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -45,6 +46,12 @@ from ..constants import (
     TASK_STEPS,
     TASK_UNSET,
     TASK_WAIVED_MARK,
+)
+from ..taskrun.constants import (
+    FIELD_CLAIM,
+    FIELD_GO_CARD,
+    FIELD_STATE,
+    STATE_WORKING,
 )
 from ..todo.dates import UnparseableDueDateError, parse_due
 from .merge import merge_task_texts
@@ -106,6 +113,7 @@ EXIT_UNREADABLE_TASK = 6
 EXIT_WRONG_STEP = 7
 EXIT_LOCKED = 8
 FIELD_SEPARATOR = "\t"
+CLAIM_ID_CHARS = 8
 ANSWERED_QUESTION_TEMPLATE = "- [x] {question} — answer: {answer}"
 UNANSWERED_QUESTION_PREFIX = "- [ ] "
 QUESTION_LINE_PATTERN = re.compile(r"^- \[[ xX]\] ")
@@ -210,9 +218,17 @@ def _handle_add(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _claimed(*, task: Task) -> Task:
+    """The task with a new session claim, unless a run is working on it (see FIELD_CLAIM)."""
+    if task.field(key=FIELD_STATE) == STATE_WORKING:
+        return task
+    claim = f"{now_stamp()} {uuid.uuid4().hex[:CLAIM_ID_CHARS]}"
+    return task.with_fields(fields={FIELD_CLAIM: claim})
+
+
 def _apply_start(*, task: Task, updates: dict[str, str], session_id: str) -> Task:
     """Owner and flags; step becomes working unless the task is big with no go yet."""
-    task = task.with_fields(fields=updates)
+    task = _claimed(task=task).with_fields(fields=updates)
     if not (task.size == TASK_SIZE_BIG and not task.go_by):
         task = task.with_fields(fields={"step": TASK_STEP_WORKING})
     return task.with_log_entry(event=f"started by session {session_id}")
@@ -251,7 +267,8 @@ def _read_card_text(*, args: argparse.Namespace) -> str:
 
 def _apply_card(*, task: Task, card: str, updates: dict[str, str]) -> Task:
     """Card text and flags; a big task not yet cleared moves to card_ready."""
-    task = task.with_section(name=TASK_SECTION_CARD, text=card).with_fields(fields=updates)
+    task = _claimed(task=task).with_section(name=TASK_SECTION_CARD, text=card)
+    task = task.with_fields(fields=updates)
     if task.size == TASK_SIZE_BIG and task.step in TASK_PRE_GO_STEPS:
         task = task.with_fields(fields={"step": TASK_STEP_CARD_READY})
     return task.with_log_entry(event="card written")
@@ -271,7 +288,7 @@ def _handle_card(args: argparse.Namespace) -> int:
 
 
 def _apply_go(*, task: Task, by: str) -> Task:
-    task = task.with_fields(fields={"go_by": f"{by} {now_stamp()}"})
+    task = task.with_fields(fields={"go_by": f"{by} {now_stamp()}", FIELD_GO_CARD: task.card_mark})
     if task.step in TASK_PRE_GO_STEPS:
         task = task.with_fields(fields={"step": TASK_STEP_GO})
     return task.with_log_entry(event=f"go from {by}")
@@ -371,15 +388,31 @@ def _apply_answer(*, task: Task, number: int, answer: str) -> Task:
     return task.with_log_entry(event=f"answered question {number}")
 
 
+def _apply_owner_answer(*, task: Task, number: int, answer: str) -> Task:
+    """The question answered. When it is one the runner asks for a reply to, and can close
+    itself, the answer is also that reply, on file even if the runner closes the question on
+    another machine first. Before go the task then waits where it is, for a new card."""
+    from ..taskrun.results import CARD_QUESTION_OPENINGS
+
+    answered = _apply_answer(task=task, number=number, answer=answer)
+    _, question = task.questions()[number - 1]
+    if not question.startswith(CARD_QUESTION_OPENINGS):
+        return answered
+    if not task.go_by:
+        answered = answered.with_fields(fields={"step": task.step})
+    return add_message(task=answered, author=AUTHOR_YOU, text=answer)
+
+
 @_guarded
 def _handle_answer(args: argparse.Namespace) -> int:
     answer = " ".join(args.text.split())
     task = TaskStore().edit(
         task_id=args.id,
         message=f"answer {args.n}",
-        change=lambda task: _apply_answer(task=task, number=args.n, answer=answer),
+        change=lambda task: _apply_owner_answer(task=task, number=args.n, answer=answer),
     )
     _print_id_and_step(task=task)
+    _kick_runner()
     return EXIT_OK
 
 

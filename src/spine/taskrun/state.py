@@ -28,6 +28,8 @@ class Run:
     prompt_path: str
     worktree: str = ""
     branch: str = ""
+    # A card nobody asked for: see FIELD_BACKLOG.
+    is_backlog: bool = False
 
 
 def state_dir() -> Path:

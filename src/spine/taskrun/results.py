@@ -13,20 +13,31 @@ from ..constants import (
     TASK_PRE_GO_STEPS,
     TASK_SECTION_CARD,
     TASK_SECTION_RESULT,
+    TASK_SIZE_BIG,
     TASK_STEP_CARD_READY,
+    TASK_STEP_GO,
     TASK_STEP_IN_REVIEW,
+    TASK_STEP_NEEDS_YOU,
+    TASK_STEP_SAVED,
+    TASK_STEP_WORKING,
     TASK_UNSET,
 )
-from ..task import _apply_ask
+from ..task import _apply_answer, _apply_ask
+from ..task.messages import MESSAGES_READ_FIELD
 from ..task.model import Task
 from ..task.store import TaskStore
+from .api import has_new_claim, is_card_run_unwanted
 from .constants import (
     CARD_SIZES,
     FAILURE_DETAIL_MAX_CHARS,
+    FIELD_BACKLOG,
     FIELD_PREPARED_BY,
+    FIELD_READ_BEFORE,
     FIELD_REPO,
     FIELD_RUN,
+    FIELD_SESSION,
     FIELD_STATE,
+    GO_BY_SESSION,
     OUTCOME_DONE,
     OUTCOMES,
     PREPARED_BY_RUNNER,
@@ -34,10 +45,16 @@ from .constants import (
 )
 from .state import Run
 
-CARD_FAILED_QUESTION = (
-    "The card could not be prepared in the background: {detail} "
-    "Reply on this task to have it tried again."
+CARD_FAILED_OPENING = "The card could not be prepared in the background:"
+CARD_FAILED_ANSWER = "a later try wrote the card"
+CARD_CLAIMED_ANSWER = "a session has the card"
+CARD_FAILED_QUESTION = CARD_FAILED_OPENING + " {detail} Reply on this task to have it tried again."
+HARD_STOP_OPENING = "A hard stop kept the background run from doing this:"
+HARD_STOP_QUESTION = (
+    HARD_STOP_OPENING + " {what}. If it should happen, do it yourself, then reply on this task."
 )
+# What a card run may ask before go.
+CARD_QUESTION_OPENINGS = (CARD_FAILED_OPENING, HARD_STOP_OPENING)
 WORK_FAILED_QUESTION = (
     "The background run stopped before it finished: {detail} "
     "Reply on this task to have it continue."
@@ -118,8 +135,95 @@ def card_problem(*, structured: dict[str, object]) -> str | None:
     return None
 
 
+def _closable_openings(*, task: Task) -> tuple[str, ...]:
+    """How the questions start that go once a session has the task. After go a hard stop is
+    about the work."""
+    return (CARD_FAILED_OPENING,) if task.go_by else CARD_QUESTION_OPENINGS
+
+
+def has_failed_card(*, task: Task) -> bool:
+    """Whether the task still asks about a card that could not be written."""
+    return any(
+        not is_answered and question.startswith(CARD_FAILED_OPENING)
+        for is_answered, question in task.questions()
+    )
+
+
+def _with_answered(*, task: Task, openings: tuple[str, ...], answer: str) -> Task:
+    """Every open question that starts with one of `openings`, answered."""
+    for number, (is_answered, question) in enumerate(task.questions(), start=1):
+        if not is_answered and question.startswith(openings):
+            task = _apply_answer(task=task, number=number, answer=answer)
+    return task
+
+
+def _step_without_failure(*, task: Task) -> str:
+    """Where a task stands once the failed card it waited on no longer matters."""
+    if task.go_by:
+        # Approved on the board, and no work run has had it yet: still to be started.
+        is_to_start = not task.go_by.startswith(GO_BY_SESSION) and not task.field(key=FIELD_SESSION)
+        return TASK_STEP_GO if is_to_start else TASK_STEP_WORKING
+    if task.owner and task.size != TASK_SIZE_BIG:
+        return TASK_STEP_WORKING
+    return TASK_STEP_CARD_READY if task.has_card else TASK_STEP_SAVED
+
+
+def _dropped(*, task: Task, event: str) -> Task:
+    """The task as the session has it: no card from the run, no question about one, and the
+    messages the run was given unread again."""
+    openings = _closable_openings(task=task)
+    was_waiting = task.step == TASK_STEP_NEEDS_YOU
+    task = _with_answered(task=task, openings=openings, answer=CARD_CLAIMED_ANSWER)
+    if was_waiting and not task.open_question_count:
+        task = task.with_fields(fields={"step": _step_without_failure(task=task)})
+    read_before = task.field(key=FIELD_READ_BEFORE)
+    fields: dict[str, object] = {FIELD_READ_BEFORE: ""}
+    if read_before:
+        fields[MESSAGES_READ_FIELD] = read_before
+    return _cleared(task=task).with_fields(fields=fields).with_log_entry(event=event)
+
+
+def has_leftovers(*, task: Task) -> bool:
+    """Whether a session has claimed the task and something of the runner's card runs is still
+    on it: a question, messages only the runner was given, or a wait for a card it no longer
+    writes, its question already answered. However those runs ended, and whichever side synced
+    last, whoever goes on with the task is owed all three."""
+    if not has_new_claim(task=task) or task.field(key=FIELD_STATE):
+        return False
+    is_waiting_on_nothing = (
+        task.step == TASK_STEP_NEEDS_YOU and not task.go_by and not task.open_question_count
+    )
+    openings = _closable_openings(task=task)
+    return (
+        is_waiting_on_nothing
+        or bool(task.field(key=FIELD_READ_BEFORE))
+        or any(not done and question.startswith(openings) for done, question in task.questions())
+    )
+
+
+def settle_leftovers(*, store: TaskStore, task_id: str) -> Task:
+    """Close the runner's questions about the card and give its messages back, once."""
+
+    def change(task: Task) -> Task:
+        if not has_leftovers(task=task):
+            return task
+        return _dropped(task=task, event="card run closed: a session has the task")
+
+    return store.edit(task_id=task_id, message="card run closed", change=change)
+
+
 def _with_card(*, task: Task, output: RunOutput) -> Task:
     structured = output.structured
+    if task.step == TASK_STEP_NEEDS_YOU and not task.go_by:
+        # The try before this one failed or hit a hard stop, and asked him about it. His reply
+        # and this card settle that.
+        task = _with_answered(
+            task=task,
+            openings=CARD_QUESTION_OPENINGS,
+            answer=CARD_FAILED_ANSWER,
+        )
+        # He replied to get this card, so it waits on him like any he asked for.
+        task = task.with_fields(fields={"step": TASK_STEP_CARD_READY, FIELD_BACKLOG: ""})
     fields: dict[str, object] = {
         "kind": _text(structured=structured, key="kind"),
         "size": _text(structured=structured, key="size"),
@@ -160,6 +264,8 @@ def settle_card(*, store: TaskStore, task_id: str, output: RunOutput) -> Task:
         problem = card_problem(structured=output.structured)
 
     def change(task: Task) -> Task:
+        if is_card_run_unwanted(task=task):
+            return _dropped(task=task, event="card dropped: a session has the task")
         if problem is not None:
             return _failed(
                 task=task,
@@ -217,13 +323,23 @@ def settle_work(*, store: TaskStore, task_id: str, output: RunOutput) -> Task:
     return store.edit(task_id=task_id, message="background result", change=change)
 
 
-def settle_failure(*, store: TaskStore, task_id: str, is_card: bool, detail: str) -> Task:
-    """Say on the task that its run could not start, or was stopped."""
+def settle_failure(
+    *,
+    store: TaskStore,
+    task_id: str,
+    is_card: bool,
+    detail: str,
+    fields: dict[str, object] | None = None,
+) -> Task:
+    """Say on the task that its run could not start, or was stopped. `fields` are written in the
+    same edit, so the failure is never on file without them."""
     question = CARD_FAILED_QUESTION if is_card else WORK_FAILED_QUESTION
-    return store.edit(
-        task_id=task_id,
-        message="background run failed",
-        change=lambda task: _failed(
-            task=task, question=question, detail=detail, event=f"background run failed: {detail}"
-        ),
-    )
+    event = f"background run failed: {detail}"
+
+    def change(task: Task) -> Task:
+        task = task.with_fields(fields=fields or {})
+        if is_card and is_card_run_unwanted(task=task):
+            return _dropped(task=task, event=event)
+        return _failed(task=task, question=question, detail=detail, event=event)
+
+    return store.edit(task_id=task_id, message="background run failed", change=change)

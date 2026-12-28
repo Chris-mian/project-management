@@ -26,7 +26,6 @@ from .api import (
     steer_payload,
     task_add_payload,
     task_go_payload,
-    task_prepare_payload,
     task_say_payload,
     task_state_payload,
     tasks_payload,
@@ -70,7 +69,6 @@ TASK_ADD_PATH = "/api/task/add"
 TASK_GO_PATH = "/api/task/go"
 TASK_STATE_PATH = "/api/task/state"
 TASK_SAY_PATH = "/api/task/say"
-TASK_PREPARE_PATH = "/api/task/prepare"
 REVIEWS_PAGE_PATH = "/reviews"
 REVIEWS_PATH = "/api/reviews"
 REVIEW_DECISION_PATH = "/api/review/comment/decision"
@@ -106,7 +104,6 @@ MUTATING_PATHS = frozenset(
         TASK_GO_PATH,
         TASK_STATE_PATH,
         TASK_SAY_PATH,
-        TASK_PREPARE_PATH,
     }
     | REVIEW_MUTATING_PATHS
 )
@@ -122,6 +119,7 @@ TITLE_PARAM = "title"
 DUE_PARAM = "due"
 PRIORITY_PARAM = "priority"
 UPDATED_AT_PARAM = "updated_at"
+CARD_MARK_PARAM = "card_mark"
 TEXT_PARAM = "text"
 DECISION_PARAM = "decision"
 EVENT_PARAM = "event"
@@ -356,6 +354,7 @@ def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
         return task_go_payload(
             task_id=_first(params=params, name=ID_PARAM),
             updated_at=_first(params=params, name=UPDATED_AT_PARAM),
+            card_mark=_first(params=params, name=CARD_MARK_PARAM),
         )
     if path == TASK_STATE_PATH:
         return task_state_payload(
@@ -367,8 +366,6 @@ def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
             task_id=_first(params=params, name=ID_PARAM),
             text=_first(params=params, name=TEXT_PARAM),
         )
-    if path == TASK_PREPARE_PATH:
-        return task_prepare_payload(task_id=_first(params=params, name=ID_PARAM))
     if path == DECIDE_PATH:
         return decide_payload(
             proposal_id=_first(params=params, name=ID_PARAM),

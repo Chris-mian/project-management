@@ -26,9 +26,31 @@ FIELD_REPO = "repo"
 FIELD_PREPARED_BY = "prepared_by"
 PREPARED_BY_RUNNER = "runner"
 
-# A task from one of these gets its card prepared without anyone asking.
-AUTO_CARD_SOURCES = frozenset({"t", "later", "dashboard", "missed", "slack"})
-SWEEP_SOURCE = "sweep"
+# Set on a backlog task (saved by a session or moved in from an old list) when its card is
+# prepared: the card is there to read, but nobody asked for it, so it does not wait on Chris.
+FIELD_BACKLOG = "backlog"
+BACKLOG_YES = "yes"
+# Who has a task is two fields with one writer each, so a late sync of the two machines keeps
+# both. A session that starts or cards a task writes a new claim; a run writes the claim it saw
+# when it started. A claim the runner has not seen was made since: the session has the task,
+# until Go is pressed on one the owner had sent, which hands it to the runner.
+FIELD_CLAIM = "session_claim"
+FIELD_CLAIM_SEEN = "runner_claim_seen"
+# The mark of the card a go was given for. A sync can bring another card in under that go.
+FIELD_GO_CARD = "go_card"
+# `messages_read` as it was before the runner's card runs. A session that takes the task is
+# given those messages again: the runner's card, which had them, may not be the one that stays.
+FIELD_READ_BEFORE = "runner_read_before"
+# `go_by` starts with one of these when the go came from Chris's words inside a session, which
+# then does the work: `hook` when he said go, `request` when his message asked for the work.
+GO_BY_SESSION = ("hook", "request")
+
+# A task from one of these was handed over by Chris: its card is prepared at once. Every other
+# saved task gets one too, after the ones handed over and once no session is touching it.
+HANDED_OVER_SOURCES = frozenset({"t", "later", "dashboard", "missed", "slack", "sweep"})
+# A day, so the runner never writes a card while a session is still planning the same task: the
+# two machines see each other's edits only minutes later.
+BACKLOG_QUIET_HOURS = 24
 CODE_KIND = "code"
 CARD_SIZES = ("small", "big")
 

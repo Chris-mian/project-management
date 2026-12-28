@@ -18,7 +18,6 @@ from spine.serve.api import (
     ERROR_FIELD,
     task_add_payload,
     task_go_payload,
-    task_prepare_payload,
     task_say_payload,
     task_state_payload,
     tasks_payload,
@@ -345,20 +344,35 @@ def test_cli_prints_the_board_and_json_matches_the_api(
 def test_go_from_the_dashboard_records_the_go_and_moves_the_step() -> None:
     TaskStore().add(title="Big thing", request="r", source="later")
     shown = TaskStore().update(task_id="T1", step="card_ready")
-    payload = task_go_payload(task_id="T1", updated_at=shown.updated_at)
+    payload = task_go_payload(task_id="T1", updated_at=shown.updated_at, card_mark=shown.card_mark)
     assert payload == {"ok": True, "task_id": "T1", "step": "go"}
     task = _stored(task_id="T1")
     assert task.go_by.startswith("dashboard ")
     assert "go from dashboard" in task.section(name="Log")
 
 
+def test_go_is_refused_for_a_card_that_synced_in_under_the_time_shown() -> None:
+    store = TaskStore()
+    store.add(title="Big thing", request="r", source="later")
+    shown = store.set_section(task_id="T1", section="Card", text="Goal: staging")
+    path = store.path_for(task_id="T1")
+    text = path.read_text(encoding="utf-8").replace("Goal: staging", "Goal: production")
+    path.write_text(text, encoding="utf-8")
+    assert _stored(task_id="T1").updated_at == shown.updated_at
+    for mark in (shown.card_mark, ""):
+        payload = task_go_payload(task_id="T1", updated_at=shown.updated_at, card_mark=mark)
+        assert payload == {ERROR_FIELD: "T1: the card changed, reload"}
+    assert _stored(task_id="T1").go_by == ""
+
+
 def test_go_is_refused_when_the_card_changed_after_the_page_loaded() -> None:
     TaskStore().add(title="Big thing", request="r", source="later")
     TaskStore().update(task_id="T1", step="card_ready")
     seen = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat(timespec="seconds")
-    payload = task_go_payload(task_id="T1", updated_at=seen)
+    mark = _stored(task_id="T1").card_mark
+    payload = task_go_payload(task_id="T1", updated_at=seen, card_mark=mark)
     assert payload == {ERROR_FIELD: "T1: the card changed, reload"}
-    assert ERROR_FIELD in task_go_payload(task_id="T1", updated_at="")
+    assert ERROR_FIELD in task_go_payload(task_id="T1", updated_at="", card_mark=mark)
     task = _stored(task_id="T1")
     assert (task.step, task.go_by) == ("card_ready", "")
 
@@ -396,7 +410,7 @@ def test_reopen_moves_a_done_task_back_to_saved() -> None:
 
 def test_bad_requests_are_errors_not_crashes() -> None:
     assert ERROR_FIELD in task_add_payload(title="   ")
-    assert ERROR_FIELD in task_go_payload(task_id="T404", updated_at="")
+    assert ERROR_FIELD in task_go_payload(task_id="T404", updated_at="", card_mark="")
     assert ERROR_FIELD in task_state_payload(task_id="T404", action="done")
     assert ERROR_FIELD in task_state_payload(task_id="T1", action="incinerate")
 
@@ -478,7 +492,12 @@ def test_routes_add_go_and_list_tasks(running_server: ThreadingHTTPServer) -> No
     with urlopen(_url(server=running_server, path="/api/tasks")) as response:
         board = json.loads(response.read().decode("utf-8"))
     not_started = next(group for group in board["groups"] if group["key"] == "not_started")
-    shown = {"id": added["task_id"], "updated_at": not_started["tasks"][0]["updated_at"]}
+    row = not_started["tasks"][0]
+    shown = {
+        "id": added["task_id"],
+        "updated_at": row["updated_at"],
+        "card_mark": row["card_mark"],
+    }
     went = _post(server=running_server, path="/api/task/go", fields=shown)
     assert went["step"] == "go"
     with urlopen(_url(server=running_server, path="/api/tasks")) as response:
@@ -495,7 +514,7 @@ def test_routes_add_go_and_list_tasks(running_server: ThreadingHTTPServer) -> No
 
 @pytest.mark.parametrize(
     "path",
-    ["/api/task/add", "/api/task/go", "/api/task/state", "/api/task/say", "/api/task/prepare"],
+    ["/api/task/add", "/api/task/go", "/api/task/state", "/api/task/say"],
 )
 def test_task_writes_over_get_are_refused(running_server: ThreadingHTTPServer, path: str) -> None:
     with pytest.raises(HTTPError) as refused:
@@ -541,7 +560,7 @@ def test_a_row_carries_its_messages_and_unread_count() -> None:
     assert quiet.group(key="working").rows[0].as_dict()["messages"] == []
 
 
-def test_say_and_prepare_write_and_kick_the_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_say_writes_and_kicks_the_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     kicks: list[str] = []
     monkeypatch.setattr("spine.taskrun.api.kick", lambda: kicks.append("kick"))
     added = task_add_payload(title="Widgets")
@@ -550,33 +569,27 @@ def test_say_and_prepare_write_and_kick_the_runner(monkeypatch: pytest.MonkeyPat
     assert payload == {"ok": True, "task_id": "T1", "step": "saved"}
     assert "you: use the backend_api" in _stored(task_id="T1").section(name="Messages")
     assert kicks == ["kick"] * 2
-    assert task_prepare_payload(task_id="T1") == {"ok": True, "task_id": "T1", "step": "saved"}
-    assert _stored(task_id="T1").field(key="runner_state") == "queued"
-    assert kicks == ["kick"] * 3
     shown = TaskStore().update(task_id="T1", step="card_ready")
-    assert task_go_payload(task_id="T1", updated_at=shown.updated_at)["step"] == "go"
-    assert kicks == ["kick"] * 4
+    went = task_go_payload(task_id="T1", updated_at=shown.updated_at, card_mark=shown.card_mark)
+    assert went["step"] == "go"
+    assert kicks == ["kick"] * 3
     refused = [
         task_say_payload(task_id="", text="x"),
         task_say_payload(task_id="T1", text="   "),
         task_say_payload(task_id="T404", text="x"),
-        task_prepare_payload(task_id=" "),
-        task_prepare_payload(task_id="T404"),
         task_add_payload(title=" "),
-        task_go_payload(task_id="T1", updated_at=""),
+        task_go_payload(task_id="T1", updated_at="", card_mark=""),
     ]
     assert refused[:2] == [{ERROR_FIELD: "name a task"}, {ERROR_FIELD: "type a message"}]
     assert refused[2] == {ERROR_FIELD: "no task 'T404'"}
     assert all(ERROR_FIELD in payload for payload in refused)
-    assert kicks == ["kick"] * 4, "a refused write must not start the runner"
+    assert kicks == ["kick"] * 3, "a refused write must not start the runner"
 
 
-def test_routes_say_and_prepare(running_server: ThreadingHTTPServer) -> None:
+def test_route_say(running_server: ThreadingHTTPServer) -> None:
     _post(server=running_server, path="/api/task/add", fields={"title": "Widgets"})
     said = _post(server=running_server, path="/api/task/say", fields={"id": "T1", "text": "hi"})
     assert said == {"ok": True, "task_id": "T1", "step": "saved"}
-    prepared = _post(server=running_server, path="/api/task/prepare", fields={"id": "T1"})
-    assert prepared["ok"] is True
     with urlopen(_url(server=running_server, path="/api/tasks")) as response:
         board = json.loads(response.read().decode("utf-8"))
     row = next(group for group in board["groups"] if group["key"] == "not_started")["tasks"][0]
@@ -586,16 +599,31 @@ def test_routes_say_and_prepare(running_server: ThreadingHTTPServer) -> None:
     assert empty == {ERROR_FIELD: "type a message"}
 
 
-def test_the_page_has_the_thread_the_reply_box_and_prepare_card() -> None:
+def test_the_page_has_the_thread_and_the_reply_box_and_no_prepare_button() -> None:
     page = render_page()
     assert "taskFold('messages ('" in page
     assert "send more to this task: a correction, an answer, extra context" in page
     assert "taskAct('/api/task/say',{id:t.id,text:text})" in page
     assert "if(TASK_CLOSED_STEPS.includes(t.step))return null;" in page
     assert "taskDrafts" in page and "data-reply-for" in page
-    assert "t.step==='saved'&&!t.card" in page
-    assert "taskAct('/api/task/prepare',{id:t.id})" in page
-    assert "'Prepare card'" in page
+    assert "Prepare card" not in page and "/api/task/prepare" not in page
+    assert "if(t.preparing)return ['Preparing card','work'];" in page
+
+
+def test_a_row_says_when_its_card_is_being_written() -> None:
+    task = _task(task_id="T1", step="saved")
+    busy = _task(task_id="T2", step="saved").with_fields(fields={"runner_state": "preparing"})
+    queued = _task(task_id="T3", step="saved").with_fields(fields={"runner_state": "queued"})
+    rows = build_board(tasks=[task, busy, queued], now=NOW).group(key="not_started").rows
+    shown = {row.task_id: row.as_dict()["preparing"] for row in rows}
+    assert shown == {"T1": False, "T2": True, "T3": False}
+
+
+@pytest.mark.parametrize("step", ["saved", "card_ready"])
+def test_a_card_written_ahead_of_time_stays_under_not_started(step: str) -> None:
+    task = _task(task_id="T1", step=step, card="Goal: x").with_fields(fields={"backlog": "yes"})
+    assert group_key(task=task, now=NOW) == "not_started"
+    assert group_key(task=task.with_fields(fields={"backlog": ""}), now=NOW) == "needs_you"
 
 
 @pytest.mark.parametrize(

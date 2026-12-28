@@ -97,7 +97,7 @@ button:hover{opacity:.92}
 .subgh{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);
   padding:10px 0 3px 4px}
 .subgh b{color:var(--ink);font-weight:600}
-.row{display:grid;grid-template-columns:84px 44px minmax(0,1fr) auto auto auto 112px 130px auto;
+.row{display:grid;grid-template-columns:84px 44px minmax(0,1fr) auto auto auto 112px 130px minmax(72px,auto);
   align-items:center;gap:10px;padding:7px 8px;border-bottom:1px solid var(--rowrule);
   background:var(--surface);font-size:13.5px;cursor:pointer}
 .row:hover{background:var(--hover)}
@@ -138,6 +138,9 @@ button:hover{opacity:.92}
 .acts{display:flex;gap:4px}
 .acts button{padding:2px 8px;font-size:12px;font-weight:500;background:var(--surface);
   color:var(--muted);border:1px solid var(--rule)}
+/* On a row a miss opens the task instead, so the button is a full-size target. */
+.row .acts{justify-content:flex-end}
+.row .acts button{padding:6px 14px;font-size:12.5px}
 .acts button:hover{color:var(--ink);border-color:var(--accent)}
 .acts button.main{color:var(--ink);border-color:var(--accent);font-weight:600}
 .sev{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;padding:.1em .45em;border-radius:3px}
@@ -406,10 +409,9 @@ const taskSetState=(t,action)=>()=>taskAct('/api/task/state',{id:t.id,action:act
 // opened to find them. The first one is the step the task is waiting for.
 function taskMainActions(t){
   const acts=el('span','acts'),add=(label,run)=>acts.append(taskButton(label,run));
-  // updated_at lets the server refuse a Go when the card changed after this page loaded.
+  // updated_at and card_mark let the server refuse a Go when the card is not the one shown.
   if(t.step==='card_ready'||(t.step==='saved'&&t.card))
-    add('Go',()=>taskAct('/api/task/go',{id:t.id,updated_at:t.updated_at}));
-  if(t.step==='saved'&&!t.card)add('Prepare card',()=>taskAct('/api/task/prepare',{id:t.id}));
+    add('Go',()=>taskAct('/api/task/go',{id:t.id,updated_at:t.updated_at,card_mark:t.card_mark}));
   if(t.step==='suggested'){add('Keep',taskSetState(t,'keep'));add('Discard',taskSetState(t,'discard'))}
   if(t.held_commit&&TASK_RESTING_STEPS.includes(t.step)){
     add('Push',()=>taskAct('/api/task/say',{id:t.id,text:'push'}));
@@ -490,7 +492,8 @@ function taskNeeds(t){
   if(t.step==='card_ready'||(t.step==='saved'&&t.card))
     action=cardAsks.length?'Say Go to start. Go takes the default in each answer below; '+
       'send a correction to change one.':'Say Go to start, or send a correction first.';
-  else if(t.step==='saved')action='Prepare a card, or drop it.';
+  else if(t.step==='saved')action=t.preparing?'Nothing: the card is being written now.':
+    'Nothing yet: the card gets written in the background.';
   else if(t.step==='suggested')action='Keep or discard.';
   else if(t.held_commit&&TASK_RESTING_STEPS.includes(t.step))
     action='Say Push to push commit '+t.held_commit+' and open the draft pull request.';
@@ -560,12 +563,13 @@ function taskFacts(t){
 
 // Whose move it is, in two or three words; the full status sentence is the tooltip.
 function taskState(t){
+  if(t.preparing)return ['Preparing card','work'];
   if(t.waiting_on_you)return [t.step==='in_review'?'Ready to accept':'Waiting on you','you'];
   if(TASK_WORKING_STEPS.includes(t.step))return ['Agent working','work'];
   if(TASK_RESTING_STEPS.includes(t.step))return ['You replied','work'];
   if(t.step==='suggested')return ['Suggested','idea'];
   if(t.step==='done')return ['Done','work'];
-  return ['Not started',''];
+  return [t.card?'Ready to start':'Not started',''];
 }
 
 function linkChips(t){

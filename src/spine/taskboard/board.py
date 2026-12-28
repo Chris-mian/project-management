@@ -34,12 +34,10 @@ from ..model import Project
 from ..paths import tasks_dir, visible_files
 from ..task.messages import messages, unread
 from ..task.model import Task
-from ..taskrun.api import held_commit
+from ..taskrun.api import held_commit, is_backlog_card, is_runner_carried
 from ..taskrun.constants import (
-    FIELD_RUN,
     FIELD_STATE,
     RESULTS_DIR_NAME,
-    RUN_BACKGROUND,
     STATE_PREPARING,
     STATE_QUEUED,
     STATE_WORKING,
@@ -49,6 +47,8 @@ from ..taskrun.constants import (
 TASKBOARD_DONE_WINDOW_DAYS = 7
 TASKBOARD_CLAUSE_MAX_CHARS = 80
 TASKBOARD_OWNER_SEPARATOR = ":"
+
+STEPS_BEFORE_GO = (TASK_STEP_SAVED, TASK_STEP_CARD_READY)
 
 GROUP_NEEDS_YOU = "needs_you"
 GROUP_WORKING = "working"
@@ -120,6 +120,7 @@ class BoardRow:
     age: str
     stale: bool
     card: str
+    card_mark: str
     result: str
     missing: str
     questions: tuple[str, ...]
@@ -145,6 +146,8 @@ class BoardRow:
     area: str = ""
     # The next move is Chris's: see `waits_on_you`.
     waiting_on_you: bool = False
+    # The background runner is writing the card right now.
+    preparing: bool = False
     # One line on what the task is for: the card's Goal, else the request's first line.
     about: str = ""
     # The card's Problem, else `about`: the first thing the panel shows.
@@ -167,6 +170,7 @@ class BoardRow:
             "age": self.age,
             "stale": self.stale,
             "card": self.card,
+            "card_mark": self.card_mark,
             "about": self.about,
             "result": self.result,
             "missing": self.missing,
@@ -190,6 +194,7 @@ class BoardRow:
             "due": self.due,
             "area": self.area,
             "waiting_on_you": self.waiting_on_you,
+            "preparing": self.preparing,
             "problem": self.problem,
             "card_questions": list(self.card_questions),
         }
@@ -438,6 +443,9 @@ def group_key(*, task: Task, now: datetime) -> str | None:
         if finished is None or now - finished > timedelta(days=TASKBOARD_DONE_WINDOW_DAYS):
             return None
         return GROUP_DONE_THIS_WEEK
+    if step in STEPS_BEFORE_GO and is_backlog_card(task=task):
+        # Its card was written ahead of time. Go is there when he wants it; nothing waits.
+        return GROUP_NOT_STARTED
     if step in (TASK_STEP_NEEDS_YOU, TASK_STEP_CARD_READY):
         return GROUP_NEEDS_YOU
     if step in ACTIVE_STEPS and task.open_question_count:
@@ -472,7 +480,7 @@ def _runner_clause(*, task: Task) -> str:
     clause = RUNNER_STATE_CLAUSES.get(task.field(key=FIELD_STATE), "")
     if not clause:
         # Between a message and the run it starts, say so, so a reply never looks ignored.
-        if task.field(key=FIELD_RUN) == RUN_BACKGROUND and unread(task=task):
+        if is_runner_carried(task=task) and unread(task=task):
             return MESSAGE_RECEIVED_CLAUSE
         return ""
     result = _first_line(text=task.section(name=TASK_SECTION_RESULT))
@@ -518,8 +526,7 @@ def status_clause(*, task: Task, held_commit: str = "") -> str:
         missing = _first_line(text=task.section(name=TASK_SECTION_MISSING))
         return _shorten(text=CLAUSE_SEPARATOR.join(filter(None, (NO_QUESTION_CLAUSE, missing))))
     if step == TASK_STEP_GO:
-        in_background = task.field(key=FIELD_RUN) == RUN_BACKGROUND
-        return BACKGROUND_GO_CLAUSE if in_background else SESSION_GO_CLAUSE
+        return BACKGROUND_GO_CLAUSE if is_runner_carried(task=task) else SESSION_GO_CLAUSE
     if step == TASK_STEP_WORKING:
         parts = []
         items = checklist(card=task.card)
@@ -534,7 +541,7 @@ def status_clause(*, task: Task, held_commit: str = "") -> str:
     if step == TASK_STEP_SUGGESTED:
         return f"suggested from {task.source or 'unknown'}, keep or discard"
     if step == TASK_STEP_SAVED:
-        return "card on file, say go" if task.has_card else "saved, no card yet"
+        return "card on file, say go" if task.has_card else "saved, card not written yet"
     if step == TASK_STEP_DONE:
         return "done"
     return f"unknown step {step!r}"
@@ -591,6 +598,7 @@ def build_row(*, task: Task, now: datetime, project_area: str = "") -> BoardRow:
         age=age_text(then=updated, now=now),
         stale=stale,
         card=task.section(name=TASK_SECTION_CARD),
+        card_mark=task.card_mark,
         result=task.section(name=TASK_SECTION_RESULT),
         missing=_missing(task=task),
         questions=_open_questions(task=task),
@@ -611,6 +619,7 @@ def build_row(*, task: Task, now: datetime, project_area: str = "") -> BoardRow:
         due=task.due,
         area=task.area or project_area,
         waiting_on_you=waits_on_you(task=task, now=now),
+        preparing=task.field(key=FIELD_STATE) == STATE_PREPARING,
         about=about_line(task=task),
         problem=problem_text(task=task),
         card_questions=card_questions(card=task.section(name=TASK_SECTION_CARD)),
