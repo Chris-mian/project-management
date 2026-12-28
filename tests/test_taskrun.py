@@ -582,7 +582,7 @@ def test_a_dropped_card_run_asks_nothing_about_its_hard_stops(
     assert (task.step, task.open_question_count) == ("saved", 0)
 
 
-def test_a_late_failure_on_a_sent_task_leaves_it_ready_for_go(
+def test_a_late_failure_on_a_sent_task_leaves_it_with_the_session_working_on_it(
     isolated_env: Path, tmp_path: Path
 ) -> None:
     launcher = FakeLauncher()
@@ -597,7 +597,49 @@ def test_a_late_failure_on_a_sent_task_leaves_it_ready_for_go(
 
     TaskStore().edit(task_id=task_id, message="sync", change=after_sync)
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
-    assert _stored(task_id=task_id).step == "card_ready"
+    task = _stored(task_id=task_id)
+    assert (task.step, task.open_question_count) == ("working", 0) and not launcher.started
+
+
+@pytest.mark.parametrize("is_synced_late", [True, False])
+def test_a_session_card_on_a_sent_task_and_its_correction_outlast_a_card_run(
+    isolated_env: Path, tmp_path: Path, is_synced_late: bool
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    TaskStore().update(task_id=task_id, owner="laptop:s1")
+    _say(task_id=task_id, text="use staging")
+    _age(task_id=task_id, hours=25)
+    base = TaskStore().path_for(task_id=task_id).read_text(encoding="utf-8")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    if is_synced_late:
+        launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+        _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    _age(task_id=task_id, hours=1)
+    laptop = _session_card(parse_task(text=base)).with_fields(
+        fields={"updated_at": NOW.isoformat(timespec="seconds")}
+    )
+    _synced(task_id=task_id, base=base, laptop=laptop)
+    if not is_synced_late:
+        launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    for _pass in range(3):
+        _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert (task.card, task.step) == ("Goal: mine", "card_ready")
+    assert [message.text for message in unread(task=task)] == ["use staging"]
+    assert len(launcher.started) == 1
+    # Go on the board hands it to the runner.
+    TaskStore().update(task_id=task_id, step="go", go_by=f"dashboard {SINCE}", kind="doc")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert launcher.started[1].policy.phase == PHASE_WORK
+
+
+def test_go_on_a_sent_task_starts_it_even_if_the_runner_never_had_it() -> None:
+    task = _session_card(_add()).with_fields(
+        fields={"step": "go", "go_by": f"dashboard {SINCE}", "owner": "laptop:s1"}
+    )
+    plan = plan_for(task=task, config=_config(), has_session=False, now=NOW)
+    assert plan is not None and plan.phase == PHASE_WORK
 
 
 @pytest.mark.parametrize("backlog", ["", "yes"])

@@ -37,9 +37,15 @@ def has_new_claim(*, task: Task) -> bool:
     return bool(claim) and claim != task.field(key=FIELD_CLAIM_SEEN)
 
 
+def _is_handed_back(*, task: Task) -> bool:
+    """Whether the owner gave go outside a session on a task they sent, which is for the runner."""
+    is_board_go = bool(task.go_by) and not task.go_by.startswith(GO_BY_SESSION)
+    return is_board_go and task.source in HANDED_OVER_SOURCES
+
+
 def is_session_held(*, task: Task) -> bool:
-    """Whether a session has the task. One Chris sent to the runner stays the runner's."""
-    return has_new_claim(task=task) and task.source not in HANDED_OVER_SOURCES
+    """Whether a session has the task: it claimed it last, and it was not handed back."""
+    return has_new_claim(task=task) and not _is_handed_back(task=task)
 
 
 def is_backlog_card(*, task: Task) -> bool:
@@ -48,12 +54,13 @@ def is_backlog_card(*, task: Task) -> bool:
 
 
 def is_runner_carried(*, task: Task) -> bool:
-    """Whether the runner, not a session, carries this task. One a session took, or was told to
+    """Whether the runner, not a session, carries this task. One a session has, or was told to
     go on, is that session's whatever runner fields remain, or both would work on it."""
     if task.go_by.startswith(GO_BY_SESSION) or is_session_held(task=task):
         return False
     return (
-        task.field(key=FIELD_RUN) == RUN_BACKGROUND
+        _is_handed_back(task=task)
+        or task.field(key=FIELD_RUN) == RUN_BACKGROUND
         or task.field(key=FIELD_PREPARED_BY) == PREPARED_BY_RUNNER
     )
 

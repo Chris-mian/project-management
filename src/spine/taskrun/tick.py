@@ -46,7 +46,7 @@ from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_nam
 from ..task.sync import sync
 from ..taskboard.board import parse_stamp
 from ..tasksweep.constants import DEFAULT_CLAUDE_PROJECTS_DIR
-from .api import has_new_claim, is_backlog_card, is_runner_carried
+from .api import has_new_claim, is_backlog_card, is_runner_carried, is_session_held
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     BACKLOG_QUIET_HOURS,
@@ -91,7 +91,6 @@ from .results import (
     RunOutput,
     has_failed_card,
     has_leftovers,
-    is_taken_back,
     read_output,
     settle_card,
     settle_failure,
@@ -172,11 +171,9 @@ def _is_backlog(*, task: Task, has_session: bool) -> bool:
     """Whether nobody handed this uncarded task to the runner: a session has or had it, or it
     came from an old list. A message from Chris hands over one no session has had; on the
     others it may be meant for the session."""
-    if has_new_claim(task=task):
-        return True
     if is_runner_carried(task=task):
         return False
-    if has_session or task.owner:
+    if has_session or task.owner or has_new_claim(task=task):
         return True
     return task.source not in HANDED_OVER_SOURCES and not unread(task=task)
 
@@ -212,14 +209,12 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
     pending = tuple(message.text for message in unread(task=task))
     has_new_reply = bool(pending) and owner_message_count(task=task) > _failed_at(task=task)
     ours = is_runner_carried(task=task)
-    # A session may be writing the card of a task it just took, even one Chris sent.
-    is_ours_to_card = ours and not has_new_claim(task=task)
     if (
         task.step == TASK_STEP_NEEDS_YOU
         and has_new_reply
         and not has_leftovers(task=task)
         and (
-            (is_ours_to_card and not (task.has_card and task.go_by))
+            (ours and not (task.has_card and task.go_by))
             or (has_failed_card(task=task) and not task.go_by)
         )
     ):
@@ -238,10 +233,7 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
         if (
             task.step == TASK_STEP_SAVED
             and not task.go_by.startswith(GO_BY_SESSION)
-            and (
-                is_ours_to_card
-                or _is_card_due(task=task, config=config, has_session=has_session, now=now)
-            )
+            and (ours or _is_card_due(task=task, config=config, has_session=has_session, now=now))
         ):
             return Plan(
                 task=task,
@@ -540,7 +532,7 @@ class Runner:
         def change(current: Task) -> Task:
             if current.step in TASK_CLOSED_STEPS:
                 return current.with_log_entry(event="hard stops arrived after the task closed")
-            if is_card and is_taken_back(task=current):
+            if is_card and is_session_held(task=current):
                 return current.with_log_entry(event="hard stops of a dropped card run")
             for what in stopped:
                 current = _apply_ask(task=current, question=HARD_STOP_QUESTION.format(what=what))

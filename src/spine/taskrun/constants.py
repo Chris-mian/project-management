@@ -32,7 +32,8 @@ FIELD_BACKLOG = "backlog"
 BACKLOG_YES = "yes"
 # Who has a task is two fields with one writer each, so a late sync of the two machines keeps
 # both. A session that starts or cards a task writes a new claim; a run writes the claim it saw
-# when it started. A claim the runner has not seen was made since: the session has the task.
+# when it started. A claim the runner has not seen was made since: the session has the task,
+# until Go is pressed on one the owner had sent, which hands it to the runner.
 FIELD_CLAIM = "session_claim"
 FIELD_CLAIM_SEEN = "runner_claim_seen"
 # `messages_read` as it was before the runner's card runs. A session that takes the task is

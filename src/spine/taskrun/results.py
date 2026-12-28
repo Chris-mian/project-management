@@ -26,9 +26,8 @@ from ..task import _apply_answer, _apply_ask
 from ..task.messages import MESSAGES_READ_FIELD
 from ..task.model import Task
 from ..task.store import TaskStore
-from .api import has_new_claim, is_runner_carried, is_session_held
+from .api import has_new_claim, is_session_held
 from .constants import (
-    BACKLOG_YES,
     CARD_SIZES,
     FAILURE_DETAIL_MAX_CHARS,
     FIELD_BACKLOG,
@@ -144,13 +143,6 @@ def has_failed_card(*, task: Task) -> bool:
     )
 
 
-def is_taken_back(*, task: Task) -> bool:
-    """Whether a session took the task while the runner was writing its card. A task Chris sent
-    is taken back only from a card run nobody asked for."""
-    is_unasked = has_new_claim(task=task) and task.field(key=FIELD_BACKLOG) == BACKLOG_YES
-    return is_unasked or is_session_held(task=task)
-
-
 def _with_answered(*, task: Task, openings: tuple[str, ...], answer: str) -> Task:
     """Every open question that starts with one of `openings`, answered."""
     for number, (is_answered, question) in enumerate(task.questions(), start=1):
@@ -165,7 +157,7 @@ def _step_without_failure(*, task: Task) -> str:
         # Approved on the board, and no work run has had it yet: still to be started.
         is_to_start = not task.go_by.startswith(GO_BY_SESSION) and not task.field(key=FIELD_SESSION)
         return TASK_STEP_GO if is_to_start else TASK_STEP_WORKING
-    if task.owner and task.size != TASK_SIZE_BIG and not is_runner_carried(task=task):
+    if task.owner and task.size != TASK_SIZE_BIG:
         return TASK_STEP_WORKING
     return TASK_STEP_CARD_READY if task.has_card else TASK_STEP_SAVED
 
@@ -188,15 +180,12 @@ def _dropped(*, task: Task, event: str) -> Task:
 
 
 def has_leftovers(*, task: Task) -> bool:
-    """Whether a session has taken the task and something of the runner's card runs is still on
-    it: a question, or messages only the runner was given. However those runs ended, and
-    whichever side synced last, the session is owed both."""
+    """Whether a session has claimed the task and something of the runner's card runs is still
+    on it: a question, or messages only the runner was given. However those runs ended, and
+    whichever side synced last, whoever goes on with the task is owed both."""
     if not has_new_claim(task=task) or task.field(key=FIELD_STATE):
         return False
-    if is_session_held(task=task):
-        return has_failed_card(task=task) or bool(task.field(key=FIELD_READ_BEFORE))
-    # Chris sent this one, so the runner still has it: only a card it need not write is closed.
-    return task.has_card and has_failed_card(task=task)
+    return has_failed_card(task=task) or bool(task.field(key=FIELD_READ_BEFORE))
 
 
 def settle_leftovers(*, store: TaskStore, task_id: str) -> Task:
@@ -262,7 +251,7 @@ def settle_card(*, store: TaskStore, task_id: str, output: RunOutput) -> Task:
         problem = card_problem(structured=output.structured)
 
     def change(task: Task) -> Task:
-        if is_taken_back(task=task):
+        if is_session_held(task=task):
             return _dropped(task=task, event="card dropped: a session has the task")
         if problem is not None:
             return _failed(
@@ -336,7 +325,7 @@ def settle_failure(
 
     def change(task: Task) -> Task:
         task = task.with_fields(fields=fields or {})
-        if is_card and is_taken_back(task=task):
+        if is_card and is_session_held(task=task):
             return _dropped(task=task, event=event)
         return _failed(task=task, question=question, detail=detail, event=event)
 
