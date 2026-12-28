@@ -120,6 +120,14 @@ def card_problem(*, structured: dict[str, object]) -> str | None:
     return None
 
 
+def has_failed_card(*, task: Task) -> bool:
+    """Whether the task still asks about a card that could not be written."""
+    return any(
+        not is_answered and question.startswith(CARD_FAILED_OPENING)
+        for is_answered, question in task.questions()
+    )
+
+
 def _is_taken_back(*, task: Task, is_backlog_run: bool) -> bool:
     """Whether a session took the task while a card nobody asked for was being written."""
     return is_backlog_run and task.field(key=FIELD_BACKLOG) != BACKLOG_YES
@@ -132,7 +140,8 @@ def _with_card(*, task: Task, output: RunOutput) -> Task:
         for number, (is_answered, question) in enumerate(task.questions(), start=1):
             if not is_answered and question.startswith(CARD_FAILED_OPENING):
                 task = _apply_answer(task=task, number=number, answer=CARD_FAILED_ANSWER)
-        task = task.with_fields(fields={"step": TASK_STEP_CARD_READY})
+        # He replied to get this card, so it waits on him like any he asked for.
+        task = task.with_fields(fields={"step": TASK_STEP_CARD_READY, FIELD_BACKLOG: ""})
     fields: dict[str, object] = {
         "kind": _text(structured=structured, key="kind"),
         "size": _text(structured=structured, key="size"),

@@ -46,7 +46,8 @@ from ..constants import (
     TASK_UNSET,
     TASK_WAIVED_MARK,
 )
-from ..taskrun.constants import BACKLOG_TAKEN_BACK, BACKLOG_YES, FIELD_BACKLOG
+from ..taskrun.api import is_runner_carried
+from ..taskrun.constants import BACKLOG_TAKEN, BACKLOG_YES, FIELD_BACKLOG
 from ..todo.dates import UnparseableDueDateError, parse_due
 from .merge import merge_task_texts
 from .messages import AUTHOR_YOU, Message, add_message, mark_read, unread
@@ -211,16 +212,17 @@ def _handle_add(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _taken_back(*, task: Task) -> Task:
-    """A backlog task the runner carded ahead of time, once a session picks it up."""
-    if task.field(key=FIELD_BACKLOG) != BACKLOG_YES:
+def _taken_by_session(*, task: Task) -> Task:
+    """The task marked as a session's, unless Chris handed it to the runner. A card the runner
+    wrote ahead of time does not make it the runner's."""
+    if is_runner_carried(task=task) and task.field(key=FIELD_BACKLOG) != BACKLOG_YES:
         return task
-    return task.with_fields(fields=dict(BACKLOG_TAKEN_BACK))
+    return task.with_fields(fields={FIELD_BACKLOG: BACKLOG_TAKEN})
 
 
 def _apply_start(*, task: Task, updates: dict[str, str], session_id: str) -> Task:
     """Owner and flags; step becomes working unless the task is big with no go yet."""
-    task = _taken_back(task=task).with_fields(fields=updates)
+    task = _taken_by_session(task=task).with_fields(fields=updates)
     if not (task.size == TASK_SIZE_BIG and not task.go_by):
         task = task.with_fields(fields={"step": TASK_STEP_WORKING})
     return task.with_log_entry(event=f"started by session {session_id}")
@@ -259,7 +261,7 @@ def _read_card_text(*, args: argparse.Namespace) -> str:
 
 def _apply_card(*, task: Task, card: str, updates: dict[str, str]) -> Task:
     """Card text and flags; a big task not yet cleared moves to card_ready."""
-    task = _taken_back(task=task).with_section(name=TASK_SECTION_CARD, text=card)
+    task = _taken_by_session(task=task).with_section(name=TASK_SECTION_CARD, text=card)
     task = task.with_fields(fields=updates)
     if task.size == TASK_SIZE_BIG and task.step in TASK_PRE_GO_STEPS:
         task = task.with_fields(fields={"step": TASK_STEP_CARD_READY})

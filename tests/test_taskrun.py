@@ -165,10 +165,10 @@ def _age(*, task_id: str, hours: float) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-@pytest.mark.parametrize("since", ["", "2099-01-01T00:00:00-08:00"])
-def test_no_card_is_prepared_before_the_runner_is_switched_on(since: str) -> None:
-    task = _add()
-    assert plan_for(task=task, config=_config(since=since), has_session=False, now=NOW) is None
+@pytest.mark.parametrize(("since", "starts"), [("", True), ("2099-01-01T00:00:00-08:00", False)])
+def test_cards_wait_for_the_switch_on_time_when_there_is_one(since: str, starts: bool) -> None:
+    plan = plan_for(task=_add(), config=_config(since=since), has_session=False, now=NOW)
+    assert (plan is not None) is starts
 
 
 @pytest.mark.parametrize(
@@ -247,6 +247,58 @@ def test_an_outage_asks_about_one_backlog_card_not_all(isolated_env: Path, tmp_p
     assert [spec.task_id for spec in launcher.started] == [old[0], sent]
 
 
+def _say(*, task_id: str, text: str) -> None:
+    TaskStore().edit(
+        task_id=task_id,
+        message="say",
+        change=lambda current: add_message(task=current, author="you", text=text),
+    )
+
+
+def test_the_backlog_stays_held_back_while_the_failed_card_is_tried_again(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    first, second = _quiet_backlog(count=2)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=first, structured=None)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    _say(task_id=first, text="try again")
+    launcher.fail_with = "no model"
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert _stored(task_id=second).step == "saved"
+    launcher.fail_with = None
+    _say(task_id=first, text="and again")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.task_id for spec in launcher.started] == [first, first]
+    launcher.finish(runs=RunStore(), task_id=first, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert waits_on_you(task=_stored(task_id=first), now=NOW)
+    assert [spec.task_id for spec in launcher.started] == [first, first, second]
+
+
+def test_a_failed_rewrite_of_a_card_is_tried_again_on_a_reply(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    for text, structured in (
+        ("other shelf", _card_output()),
+        ("again", None),
+        ("", _card_output()),
+    ):
+        launcher.finish(runs=RunStore(), task_id=task_id, structured=structured)
+        _runner(launcher=launcher, tmp_path=tmp_path).tick()
+        if text:
+            _say(task_id=task_id, text=text)
+            _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD] * 3
+    task = _stored(task_id=task_id)
+    assert task.step == "card_ready" and task.open_question_count == 0
+
+
 def test_a_backlog_card_that_cannot_start_holds_back_the_rest(
     isolated_env: Path, tmp_path: Path
 ) -> None:
@@ -267,11 +319,7 @@ def test_a_card_written_on_a_second_try_still_needs_go(isolated_env: Path, tmp_p
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
 
     def say(text: str) -> None:
-        TaskStore().edit(
-            task_id=task_id,
-            message="say",
-            change=lambda current: add_message(task=current, author="you", text=text),
-        )
+        _say(task_id=task_id, text=text)
         _runner(launcher=launcher, tmp_path=tmp_path).tick()
 
     say("try again")

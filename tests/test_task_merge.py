@@ -8,6 +8,7 @@ from pathlib import Path
 
 from spine.task.merge import merge_task_texts
 from spine.task.model import parse_task
+from spine.taskrun.api import is_runner_carried
 
 DUPLICATE = "- [ ] The run stopped: /w/t65 already exists"
 
@@ -75,6 +76,34 @@ def test_the_merge_does_not_depend_on_which_side_is_ours() -> None:
     assert one.fields == two.fields
     for name in ("Result so far", "Needs you", "Log"):
         assert one.section(name=name) == two.section(name=name)
+
+
+def test_a_card_the_runner_was_writing_does_not_replace_the_sessions() -> None:
+    before = "2026-12-28T10:00:00-05:00"
+    base = _task(
+        step="saved",
+        updated_at=before,
+        extra="backlog: yes\nrun: background\nrunner_state: preparing\n",
+        sections={"Card": ""},
+    )
+    laptop = _task(
+        step="card_ready",
+        updated_at="2026-12-28T10:01:00-05:00",
+        extra="backlog: taken\nrun: background\nrunner_state: preparing\n",
+        sections={"Card": "Goal: the session's"},
+    )
+    devbox = _task(
+        step="card_ready",
+        updated_at="2026-12-28T10:02:00-05:00",
+        extra="backlog: yes\nrun: background\nrunner_state:\nprepared_by: runner\n",
+        sections={"Card": "Goal: the runner's"},
+    )
+    for ours, theirs in ((laptop, devbox), (devbox, laptop)):
+        merged = merge_task_texts(base=base, ours=ours, theirs=theirs)
+        assert merged is not None
+        task = parse_task(text=merged)
+        assert task.card == "Goal: the session's" and task.field(key="runner_state") == ""
+        assert not is_runner_carried(task=task)
 
 
 def test_a_question_answered_on_one_side_stays_answered() -> None:

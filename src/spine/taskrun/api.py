@@ -12,10 +12,31 @@ import subprocess
 import sys
 
 from ..paths import spine_home
+from ..task.model import Task
+from .constants import (
+    BACKLOG_TAKEN,
+    FIELD_BACKLOG,
+    FIELD_PREPARED_BY,
+    FIELD_RUN,
+    GO_BY_SESSION,
+    PREPARED_BY_RUNNER,
+    RUN_BACKGROUND,
+)
 
 SHORT_HASH_CHARS = 12
 KICK_DISABLED_ENV_VAR = "SPINE_TASKRUN_KICK"
 KICK_DISABLED_VALUE = "off"
+
+
+def is_runner_carried(*, task: Task) -> bool:
+    """Whether the runner, not a session, carries this task. One a session took, or was told to
+    go on, is that session's whatever runner fields remain, or both would work on it."""
+    if task.go_by.startswith(GO_BY_SESSION) or task.field(key=FIELD_BACKLOG) == BACKLOG_TAKEN:
+        return False
+    return (
+        task.field(key=FIELD_RUN) == RUN_BACKGROUND
+        or task.field(key=FIELD_PREPARED_BY) == PREPARED_BY_RUNNER
+    )
 
 
 def kick_command() -> list[str]:

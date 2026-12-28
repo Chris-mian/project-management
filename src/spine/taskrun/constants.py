@@ -30,8 +30,9 @@ PREPARED_BY_RUNNER = "runner"
 # prepared: the card is there to read, but nobody asked for it, so it does not wait on Chris.
 FIELD_BACKLOG = "backlog"
 BACKLOG_YES = "yes"
-# What to clear when a session starts or cards a backlog task: the session has it from then on.
-BACKLOG_TAKEN_BACK = {FIELD_BACKLOG: "", FIELD_RUN: "", FIELD_PREPARED_BY: ""}
+# Set when a session starts or cards a task the runner was not handed. It says so outright, as
+# a cleared field would lose to what the runner writes before the two machines sync.
+BACKLOG_TAKEN = "taken"
 # `go_by` starts with one of these when the go came from Chris's words inside a session, which
 # then does the work: `hook` when he said go, `request` when his message asked for the work.
 GO_BY_SESSION = ("hook", "request")

@@ -46,6 +46,7 @@ from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_nam
 from ..task.sync import sync
 from ..taskboard.board import parse_stamp
 from ..tasksweep.constants import DEFAULT_CLAUDE_PROJECTS_DIR
+from .api import is_runner_carried
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     BACKLOG_QUIET_MINUTES,
@@ -54,7 +55,6 @@ from .constants import (
     DEFAULT_SANDBOX_READ,
     FIELD_BACKLOG,
     FIELD_MACHINE,
-    FIELD_PREPARED_BY,
     FIELD_REPO,
     FIELD_RUN,
     FIELD_SESSION,
@@ -66,7 +66,6 @@ from .constants import (
     HELD_FILE_NAME,
     HELD_TIP_KEY,
     OUTCOME_DONE,
-    PREPARED_BY_RUNNER,
     RESULTS_DIR_NAME,
     RUN_BACKGROUND,
     STATE_PREPARING,
@@ -84,7 +83,14 @@ from .launch import (
 )
 from .prompts import CARD_SCHEMA, WORK_SCHEMA, card_prompt, resume_prompt, work_prompt
 from .publish import Published, Publisher, PublishRequest, branch_tip
-from .results import RunOutput, read_output, settle_card, settle_failure, settle_work
+from .results import (
+    RunOutput,
+    has_failed_card,
+    read_output,
+    settle_card,
+    settle_failure,
+    settle_work,
+)
 from .state import Run, RunStore
 from .worktree import (
     WorktreeError,
@@ -159,21 +165,10 @@ class TickReport:
         self.lines.append(text)
 
 
-def _is_ours(*, task: Task) -> bool:
-    """Whether the runner, not a live session, carries this task. A go said inside a session
-    makes it that session's, or both would work on it."""
-    if task.go_by.startswith(GO_BY_SESSION):
-        return False
-    return (
-        task.field(key=FIELD_RUN) == RUN_BACKGROUND
-        or task.field(key=FIELD_PREPARED_BY) == PREPARED_BY_RUNNER
-    )
-
-
 def _is_backlog(*, task: Task, has_session: bool) -> bool:
     """Whether nobody handed this uncarded task to the runner: a session has or had it, or it
     came from an old list. A message from Chris hands it over."""
-    if _is_ours(task=task) or unread(task=task):
+    if is_runner_carried(task=task) or unread(task=task):
         return False
     return has_session or bool(task.owner) or task.source not in HANDED_OVER_SOURCES
 
@@ -182,7 +177,7 @@ def _is_card_due(*, task: Task, config: RunnerConfig, has_session: bool, now: da
     """Whether an uncarded saved task should get its card now. All of them do; a backlog task
     waits until nothing has touched it for a while, as a session may be writing its card."""
     since = parse_stamp(text=config.since)
-    if since is None or now < since:
+    if since is not None and now < since:
         return False
     if not _is_backlog(task=task, has_session=has_session):
         return True
@@ -212,7 +207,7 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
         return None
     pending = tuple(message.text for message in unread(task=task))
     has_new_reply = bool(pending) and owner_message_count(task=task) > _failed_at(task=task)
-    ours = _is_ours(task=task)
+    ours = is_runner_carried(task=task)
     if not task.has_card:
         if (
             task.step == TASK_STEP_SAVED
@@ -225,16 +220,25 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
                 messages=pending,
                 is_backlog=_is_backlog(task=task, has_session=has_session),
             )
-        # A reply on a task whose card failed asks for another try.
+        # A reply on a task whose card failed asks for another try. The rest of the backlog
+        # stays held back until that try has worked.
         if task.step == TASK_STEP_NEEDS_YOU and ours and has_new_reply:
-            return Plan(task=task, phase=PHASE_CARD, messages=pending)
+            return Plan(
+                task=task,
+                phase=PHASE_CARD,
+                messages=pending,
+                is_backlog=_is_failed_backlog_card(task=task),
+            )
         return None
     if not ours:
         return None
     if task.step in STEPS_BEFORE_GO:
         return Plan(task=task, phase=PHASE_CARD, messages=pending) if has_new_reply else None
     if not task.go_by:
-        # Work never starts without a go on file, whatever step the task says it is at.
+        # Work never starts without a go on file, whatever step the task says it is at. A reply
+        # after a failed rewrite of the card asks for that rewrite again.
+        if task.step == TASK_STEP_NEEDS_YOU and has_new_reply and has_failed_card(task=task):
+            return Plan(task=task, phase=PHASE_CARD, messages=pending)
         return None
     if task.step == TASK_STEP_GO:
         return Plan(task=task, phase=PHASE_WORK, messages=pending)
@@ -593,12 +597,13 @@ class Runner:
                 plans.append(plan)
         # What Chris handed over goes first. Backlog cards are written one at a time and a failed
         # one holds back the rest, so an outage asks him one question and not one per task.
-        backlog = [plan for plan in plans if plan.is_backlog][:1]
+        failed = [plan for plan in plans if _is_failed_backlog_card(task=plan.task)]
+        backlog = [plan for plan in plans if plan.is_backlog and plan not in failed][:1]
         if any(run.is_backlog for run in self.runs.all()) or any(
             _is_failed_backlog_card(task=task) for task in open_tasks
         ):
             backlog = []
-        for plan in [*(plan for plan in plans if not plan.is_backlog), *backlog]:
+        for plan in [*(plan for plan in plans if not plan.is_backlog), *failed, *backlog]:
             if room <= 0:
                 return
             if not self._guard_holds(report=report):
