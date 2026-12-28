@@ -589,6 +589,8 @@ def test_a_folder_above_credentials_is_refused_even_when_it_is_not_there(
     card = _card_policy(cwd=worktree)
     assert not _bash(command=f"rg oauth {empty_home}/.CONFIG", policy=card)
     assert _bash(command=f"rg oauth {empty_home}/notes", policy=card)
+    (empty_home / ".CONFIG").write_text("plain file", encoding="utf-8")
+    assert _bash(command=f"cat {empty_home}/.CONFIG", policy=card)
 
 
 def test_upper_case_spellings_of_closed_folders_are_refused(worktree: Path) -> None:

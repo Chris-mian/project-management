@@ -981,20 +981,22 @@ def _folder_read_problem(*, tokens: list[str], context: _Context) -> str | None:
 
     Any folder counts, with or without a recursive flag: some commands, and the wrappers a
     user's own hooks put in front of them, search subfolders without being asked.
-    A folder above credentials counts even when this spelling of it does not exist, so the answer
-    is the same whether or not the disk tells upper from lower case.
+    A name with nothing behind it counts too, so the answer is the same whether or not the disk
+    tells upper from lower case.
     """
-    searched = [
-        path
-        for token in _positionals(tokens=tokens[1:])
-        for path in _expanded(word=token, cwd=context.cwd)
-        if _lexical(raw=path, cwd=context.cwd).is_dir() or _holds_secrets(raw=path, cwd=context.cwd)
-    ]
-    if not searched and tokens[0] in RECURSIVE_READERS:
-        searched = ["."]
-    for path in searched:
-        if _holds_secrets(raw=path, cwd=context.cwd):
-            return f"search all of {path}: credentials are kept under it; name a narrower folder"
+    refusal = "search all of {path}: credentials are kept under it; name a narrower folder"
+    names_folder = False
+    for token in _positionals(tokens=tokens[1:]):
+        for path in _expanded(word=token, cwd=context.cwd):
+            place = _lexical(raw=path, cwd=context.cwd)
+            is_folder = place.is_dir()
+            names_folder = names_folder or is_folder
+            may_be_folder = is_folder or not os.path.exists(place)
+            if may_be_folder and _holds_secrets(raw=path, cwd=context.cwd):
+                return refusal.format(path=path)
+    is_default_search = not names_folder and tokens[0] in RECURSIVE_READERS
+    if is_default_search and _holds_secrets(raw=".", cwd=context.cwd):
+        return refusal.format(path=".")
     return None
 
 
