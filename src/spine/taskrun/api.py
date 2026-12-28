@@ -11,7 +11,6 @@ import shutil
 import subprocess
 import sys
 
-from ..constants import TASK_STEP_NEEDS_YOU, TASK_STEP_WORKING
 from ..paths import spine_home
 from ..task.model import Task
 from .constants import (
@@ -64,13 +63,6 @@ def is_runner_carried(*, task: Task) -> bool:
         or task.field(key=FIELD_RUN) == RUN_BACKGROUND
         or task.field(key=FIELD_PREPARED_BY) == PREPARED_BY_RUNNER
     )
-
-
-def is_stopped_before_go(*, task: Task) -> bool:
-    """Whether a task no one has approved waits past its card: something was asked about it, or
-    was answered from the command line, which leaves it at working with nobody on it."""
-    is_unattended = task.step == TASK_STEP_WORKING and not task.owner
-    return not task.go_by and (task.step == TASK_STEP_NEEDS_YOU or is_unattended)
 
 
 def kick_command() -> list[str]:

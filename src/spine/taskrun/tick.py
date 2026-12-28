@@ -47,7 +47,7 @@ from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_nam
 from ..task.sync import sync
 from ..taskboard.board import parse_stamp
 from ..tasksweep.constants import DEFAULT_CLAUDE_PROJECTS_DIR
-from .api import has_new_claim, is_backlog_card, is_runner_carried, is_stopped_before_go
+from .api import has_new_claim, is_backlog_card, is_runner_carried
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     BACKLOG_QUIET_HOURS,
@@ -202,7 +202,9 @@ def _repo_named_in(*, texts: tuple[str, ...], config: RunnerConfig) -> str:
         named = [
             repo.key
             for repo in config.repos
-            if re.search(rf"(?<![\w.-]){re.escape(repo.key)}(?![\w-]|\.\w)", text, re.IGNORECASE)
+            if re.search(
+                rf"(?<![\w.-]){re.escape(repo.key)}(?![\w-]|\.(?!git\b)\w)", text, re.IGNORECASE
+            )
         ]
         if named:
             return named[0] if len(named) == 1 else ""
@@ -225,7 +227,7 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
     has_new_reply = bool(pending) and owner_message_count(task=task) > _failed_at(task=task)
     ours = is_runner_carried(task=task)
     if (
-        (task.step == TASK_STEP_NEEDS_YOU or is_stopped_before_go(task=task))
+        task.step == TASK_STEP_NEEDS_YOU
         and has_new_reply
         and not has_leftovers(task=task)
         and (

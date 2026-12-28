@@ -387,15 +387,28 @@ def _apply_answer(*, task: Task, number: int, answer: str) -> Task:
     return task.with_log_entry(event=f"answered question {number}")
 
 
+def _apply_owner_answer(*, task: Task, number: int, answer: str) -> Task:
+    """The question answered. Before go, a question the runner asked is about the card, so the
+    answer is also a reply: the task waits where it is and the card is written again."""
+    from ..taskrun.api import is_runner_carried
+
+    answered = _apply_answer(task=task, number=number, answer=answer)
+    if task.go_by or not is_runner_carried(task=task):
+        return answered
+    waiting = answered.with_fields(fields={"step": task.step})
+    return add_message(task=waiting, author=AUTHOR_YOU, text=answer)
+
+
 @_guarded
 def _handle_answer(args: argparse.Namespace) -> int:
     answer = " ".join(args.text.split())
     task = TaskStore().edit(
         task_id=args.id,
         message=f"answer {args.n}",
-        change=lambda task: _apply_answer(task=task, number=args.n, answer=answer),
+        change=lambda task: _apply_owner_answer(task=task, number=args.n, answer=answer),
     )
     _print_id_and_step(task=task)
+    _kick_runner()
     return EXIT_OK
 
 
