@@ -47,7 +47,7 @@ from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_nam
 from ..task.sync import sync
 from ..taskboard.board import parse_stamp
 from ..tasksweep.constants import DEFAULT_CLAUDE_PROJECTS_DIR
-from .api import has_new_claim, is_backlog_card, is_runner_carried
+from .api import has_new_claim, is_backlog_card, is_card_run_unwanted, is_runner_carried
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     BACKLOG_QUIET_HOURS,
@@ -198,14 +198,14 @@ def _is_failed_backlog_card(*, task: Task) -> bool:
 
 def _repo_named_in(*, texts: tuple[str, ...], config: RunnerConfig) -> str:
     """The repository the latest text to name any names, or empty when it names several. A name
-    counts only whole, but for the `.git` that ends a repository's address, and not as the
-    owner of another repository."""
+    counts only whole, but for the `.git` that ends a repository's address, and not with more
+    of an address after it: it may be the owner of another repository."""
     for text in reversed(texts):
         named = [
             repo.key
             for repo in config.repos
             if re.search(
-                rf"(?<![\w.-]){re.escape(repo.key)}(?:\.git)?(?!\.*[\w-]|/[.-]*\w)",
+                rf"(?<![\w.-]){re.escape(repo.key)}(?:\.git)?(?!\.*[\w-]|/\S)",
                 text,
                 re.IGNORECASE,
             )
@@ -559,7 +559,7 @@ class Runner:
         def change(current: Task) -> Task:
             if current.step in TASK_CLOSED_STEPS:
                 return current.with_log_entry(event="hard stops arrived after the task closed")
-            if is_card and has_new_claim(task=current):
+            if is_card and is_card_run_unwanted(task=current):
                 return current.with_log_entry(event="hard stops of a dropped card run")
             for what in stopped:
                 current = _apply_ask(task=current, question=HARD_STOP_QUESTION.format(what=what))
@@ -672,6 +672,9 @@ class Runner:
         plan = plan if is_card else self._with_repo(plan=plan)
         try:
             spec = self._card_spec(plan=plan) if is_card else self._work_spec(plan=plan)
+            if not self._is_still_planned(plan=plan):
+                report.note(text=f"{task_id}: changed while its run was made ready, not started")
+                return False
             run = self.launcher.start(
                 spec=spec, runs=self.runs, claude_binary=self.config.claude_binary
             )
@@ -699,6 +702,16 @@ class Runner:
         )
         report.note(text=f"{task_id}: {plan.phase} run started")
         return True
+
+    def _is_still_planned(self, *, plan: Plan) -> bool:
+        """Whether the task as it is on file now still asks for this run. Making a worktree takes
+        a while, and a session may have been told to go meanwhile."""
+        task = self.store.get(task_id=plan.task.task_id)
+        if task is None:
+            return False
+        has_session = bool(self.sessions.sessions_for(task_id=task.task_id))
+        current = plan_for(task=task, config=self.config, has_session=has_session, now=self.now)
+        return current is not None and current.phase == plan.phase
 
     def _with_repo(self, *, plan: Plan) -> Plan:
         """The plan with the repository a reply names, for code work whose card has none: a card

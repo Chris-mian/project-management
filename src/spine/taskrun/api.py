@@ -43,6 +43,12 @@ def _is_handed_back(*, task: Task) -> bool:
     return is_board_go and task.source in HANDED_OVER_SOURCES
 
 
+def is_card_run_unwanted(*, task: Task) -> bool:
+    """Whether a session took the task while a card run was on it: it started or carded the
+    task, or was told to go on with the card there is."""
+    return has_new_claim(task=task) or task.go_by.startswith(GO_BY_SESSION)
+
+
 def is_session_held(*, task: Task) -> bool:
     """Whether a session has the task: it claimed it last, and it was not handed back."""
     return has_new_claim(task=task) and not _is_handed_back(task=task)

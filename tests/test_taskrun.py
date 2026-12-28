@@ -766,6 +766,69 @@ def test_a_hard_stop_answered_after_go_is_kept_when_a_retry_closes_it_first(
     assert launcher.started[2].policy.phase == PHASE_WORK
 
 
+def test_a_session_told_to_go_while_the_run_is_made_ready_has_the_task_alone(
+    isolated_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launcher = FakeLauncher()
+    config = _config(repo_path=tmp_path / "widgets")
+    task_id = _add().task_id
+    fields = {"step": "go", "go_by": f"dashboard {SINCE}", "kind": "code", "repo": "widgets"}
+    TaskStore().edit(
+        task_id=task_id,
+        message="go",
+        change=lambda task: _session_card(task).with_fields(fields=fields),
+    )
+
+    def slow_worktree(**_: object) -> tuple[Path, str]:
+        TaskStore().update(task_id=task_id, step="working", go_by=f"hook {SINCE}")
+        return tmp_path / "tree", "task/box"
+
+    monkeypatch.setattr("spine.taskrun.tick.ensure_worktree", slow_worktree)
+    monkeypatch.setattr("spine.taskrun.tick.git_internals", lambda **_: ())
+    _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert not launcher.started
+    assert (task.step, task.open_question_count) == ("working", 0)
+
+
+@pytest.mark.parametrize("is_card_ok", [True, False])
+def test_a_card_a_session_was_told_to_go_on_is_not_replaced_by_a_rewrite(
+    isolated_env: Path, tmp_path: Path, is_card_ok: bool
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    approved = _stored(task_id=task_id).card
+    _say(task_id=task_id, text="use staging")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().update(task_id=task_id, step="working", go_by=f"hook {SINCE}")
+    rewrite = {**_card_output(), "card": "Goal: another"} if is_card_ok else None
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=rewrite)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert (task.card, task.step, task.open_question_count) == (approved, "working", 0)
+    assert [message.text for message in unread(task=task)] == ["use staging"]
+    assert len(launcher.started) == 2
+
+
+def test_a_hard_stop_from_an_older_version_goes_once_a_session_has_the_task(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    task_id = _add().task_id
+    question = HARD_STOP_QUESTION.format(what="a query")
+
+    def upgraded(task: Task) -> Task:
+        asked = _apply_ask(task=task, question=question).with_fields(fields={"run": "background"})
+        return _session_card(asked)
+
+    TaskStore().edit(task_id=task_id, message="card", change=upgraded)
+    _runner(launcher=FakeLauncher(), tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert (task.card, task.step, task.open_question_count) == ("Goal: mine", "card_ready", 0)
+
+
 def test_a_run_still_going_when_a_session_card_gets_go_does_not_replace_it(
     isolated_env: Path, tmp_path: Path
 ) -> None:
@@ -857,6 +920,7 @@ def test_a_hard_stop_on_a_backlog_card_holds_back_the_rest(
         (("https://example.com/acme/widgets.-tools.git",), ""),
         (("https://example.com/widgets/tools.git",), ""),
         (("https://example.com/widgets/.tools.git",), ""),
+        (("https://example.com/widgets/%67ears.git",), ""),
         (("https://example.com/acme/widgets/",), "widgets"),
     ],
 )

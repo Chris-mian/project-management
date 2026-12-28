@@ -26,7 +26,7 @@ from ..task import _apply_answer, _apply_ask
 from ..task.messages import MESSAGES_READ_FIELD
 from ..task.model import Task
 from ..task.store import TaskStore
-from .api import has_new_claim
+from .api import has_new_claim, is_card_run_unwanted
 from .constants import (
     CARD_SIZES,
     FAILURE_DETAIL_MAX_CHARS,
@@ -135,6 +135,12 @@ def card_problem(*, structured: dict[str, object]) -> str | None:
     return None
 
 
+def _closable_openings(*, task: Task) -> tuple[str, ...]:
+    """How the questions start that go once a session has the task. After go a hard stop is
+    about the work."""
+    return (CARD_FAILED_OPENING,) if task.go_by else CARD_QUESTION_OPENINGS
+
+
 def has_failed_card(*, task: Task) -> bool:
     """Whether the task still asks about a card that could not be written."""
     return any(
@@ -164,8 +170,8 @@ def _step_without_failure(*, task: Task) -> str:
 
 def _dropped(*, task: Task, event: str) -> Task:
     """The task as the session has it: no card from the run, no question about one, and the
-    messages the run was given unread again. After go a hard stop is about the work."""
-    openings = (CARD_FAILED_OPENING,) if task.go_by else CARD_QUESTION_OPENINGS
+    messages the run was given unread again."""
+    openings = _closable_openings(task=task)
     was_waiting = task.step == TASK_STEP_NEEDS_YOU
     task = _with_answered(task=task, openings=openings, answer=CARD_CLAIMED_ANSWER)
     if was_waiting and not task.open_question_count:
@@ -187,10 +193,11 @@ def has_leftovers(*, task: Task) -> bool:
     is_waiting_on_nothing = (
         task.step == TASK_STEP_NEEDS_YOU and not task.go_by and not task.open_question_count
     )
+    openings = _closable_openings(task=task)
     return (
         is_waiting_on_nothing
-        or has_failed_card(task=task)
         or bool(task.field(key=FIELD_READ_BEFORE))
+        or any(not done and question.startswith(openings) for done, question in task.questions())
     )
 
 
@@ -257,7 +264,7 @@ def settle_card(*, store: TaskStore, task_id: str, output: RunOutput) -> Task:
         problem = card_problem(structured=output.structured)
 
     def change(task: Task) -> Task:
-        if has_new_claim(task=task):
+        if is_card_run_unwanted(task=task):
             return _dropped(task=task, event="card dropped: a session has the task")
         if problem is not None:
             return _failed(
@@ -331,7 +338,7 @@ def settle_failure(
 
     def change(task: Task) -> Task:
         task = task.with_fields(fields=fields or {})
-        if is_card and has_new_claim(task=task):
+        if is_card and is_card_run_unwanted(task=task):
             return _dropped(task=task, event=event)
         return _failed(task=task, question=question, detail=detail, event=event)
 
