@@ -388,14 +388,14 @@ def _apply_answer(*, task: Task, number: int, answer: str) -> Task:
 
 
 def _apply_owner_answer(*, task: Task, number: int, answer: str) -> Task:
-    """The question answered. When the runner asked it about the card, the answer is also a
-    reply, on file even if the runner closes the question on another machine first. Before go
-    the task then waits where it is, for the card to be written again."""
-    from ..taskrun.results import card_question_openings
+    """The question answered. When it is one the runner asks for a reply to, and can close
+    itself, the answer is also that reply, on file even if the runner closes the question on
+    another machine first. Before go the task then waits where it is, for a new card."""
+    from ..taskrun.results import CARD_QUESTION_OPENINGS
 
     answered = _apply_answer(task=task, number=number, answer=answer)
     _, question = task.questions()[number - 1]
-    if not question.startswith(card_question_openings(task=task)):
+    if not question.startswith(CARD_QUESTION_OPENINGS):
         return answered
     if not task.go_by:
         answered = answered.with_fields(fields={"step": task.step})

@@ -135,12 +135,6 @@ def card_problem(*, structured: dict[str, object]) -> str | None:
     return None
 
 
-def card_question_openings(*, task: Task) -> tuple[str, ...]:
-    """How the runner's questions about this task's card start. After go a hard stop is about
-    the work."""
-    return (CARD_FAILED_OPENING,) if task.go_by else CARD_QUESTION_OPENINGS
-
-
 def has_failed_card(*, task: Task) -> bool:
     """Whether the task still asks about a card that could not be written."""
     return any(
@@ -170,8 +164,8 @@ def _step_without_failure(*, task: Task) -> str:
 
 def _dropped(*, task: Task, event: str) -> Task:
     """The task as the session has it: no card from the run, no question about one, and the
-    messages the run was given unread again."""
-    openings = card_question_openings(task=task)
+    messages the run was given unread again. After go a hard stop is about the work."""
+    openings = (CARD_FAILED_OPENING,) if task.go_by else CARD_QUESTION_OPENINGS
     was_waiting = task.step == TASK_STEP_NEEDS_YOU
     task = _with_answered(task=task, openings=openings, answer=CARD_CLAIMED_ANSWER)
     if was_waiting and not task.open_question_count:

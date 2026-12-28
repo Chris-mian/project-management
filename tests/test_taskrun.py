@@ -730,6 +730,42 @@ def test_an_answer_given_while_a_session_takes_the_task_is_kept(
     assert not launcher.started
 
 
+def test_a_hard_stop_answered_after_go_is_kept_when_a_retry_closes_it_first(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    question = HARD_STOP_QUESTION.format(what="a query")
+    TaskStore().edit(
+        task_id=task_id,
+        message="hard stop",
+        change=lambda task: _apply_ask(task=task, question=question).with_fields(
+            fields={"run": "background"}
+        ),
+    )
+    _say(task_id=task_id, text="try again")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    path = TaskStore().path_for(task_id=task_id)
+    base = path.read_text(encoding="utf-8")
+    assert main(["task", "go", "--id", task_id, "--by", "cli"]) == 0
+    assert main(["task", "answer", "--id", task_id, "--n", "1", "--text", "use staging"]) == 0
+    laptop = _stored(task_id=task_id)
+    path.write_text(base, encoding="utf-8")
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    merged = _synced(task_id=task_id, base=base, laptop=laptop)
+    assert [message.text for message in unread(task=merged)] == ["use staging"]
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    # The go was given before there was a card. The answer goes into it, and it waits for one.
+    assert "use staging" in launcher.started[1].prompt
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert _stored(task_id=task_id).step == "card_ready" and len(launcher.started) == 2
+    assert main(["task", "go", "--id", task_id, "--by", "cli"]) == 0
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert launcher.started[2].policy.phase == PHASE_WORK
+
+
 def test_a_run_still_going_when_a_session_card_gets_go_does_not_replace_it(
     isolated_env: Path, tmp_path: Path
 ) -> None:
@@ -820,6 +856,7 @@ def test_a_hard_stop_on_a_backlog_card_holds_back_the_rest(
         (("https://example.com/acme/widgets.github",), ""),
         (("https://example.com/acme/widgets.-tools.git",), ""),
         (("https://example.com/widgets/tools.git",), ""),
+        (("https://example.com/widgets/.tools.git",), ""),
         (("https://example.com/acme/widgets/",), "widgets"),
     ],
 )
