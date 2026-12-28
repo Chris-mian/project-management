@@ -6,7 +6,6 @@ minute and again whenever a task or message arrives.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import json
 import os
@@ -14,7 +13,7 @@ import shutil
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -62,6 +61,7 @@ from .constants import (
     FIELD_START_FAILED_AT,
     FIELD_STARTED,
     FIELD_STATE,
+    GO_BY_SESSION,
     HANDED_OVER_SOURCES,
     HELD_FILE_NAME,
     HELD_TIP_KEY,
@@ -160,7 +160,10 @@ class TickReport:
 
 
 def _is_ours(*, task: Task) -> bool:
-    """Whether the runner, not a live session, carries this task."""
+    """Whether the runner, not a live session, carries this task. A go said inside a session
+    makes it that session's, or both would work on it."""
+    if task.go_by.startswith(GO_BY_SESSION):
+        return False
     return (
         task.field(key=FIELD_RUN) == RUN_BACKGROUND
         or task.field(key=FIELD_PREPARED_BY) == PREPARED_BY_RUNNER
@@ -211,8 +214,10 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
     has_new_reply = bool(pending) and owner_message_count(task=task) > _failed_at(task=task)
     ours = _is_ours(task=task)
     if not task.has_card:
-        if task.step == TASK_STEP_SAVED and (
-            ours or _is_card_due(task=task, config=config, has_session=has_session, now=now)
+        if (
+            task.step == TASK_STEP_SAVED
+            and not task.go_by.startswith(GO_BY_SESSION)
+            and (ours or _is_card_due(task=task, config=config, has_session=has_session, now=now))
         ):
             return Plan(
                 task=task,
@@ -228,8 +233,11 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
         return None
     if task.step in STEPS_BEFORE_GO:
         return Plan(task=task, phase=PHASE_CARD, messages=pending) if has_new_reply else None
+    if not task.go_by:
+        # Work never starts without a go on file, whatever step the task says it is at.
+        return None
     if task.step == TASK_STEP_GO:
-        return Plan(task=task, phase=PHASE_WORK, messages=pending) if task.go_by else None
+        return Plan(task=task, phase=PHASE_WORK, messages=pending)
     if task.step in STEPS_AFTER_GO and has_new_reply:
         return Plan(task=task, phase=PHASE_WORK, messages=pending, is_resume=True)
     return None
@@ -363,7 +371,12 @@ class Runner:
                     continue
                 self.launcher.stop(run=run)
                 detail = OVERDUE_DETAIL.format(minutes=self._limit_minutes(run=run))
-                self._fail(task_id=run.task_id, is_card=run.phase == PHASE_CARD, detail=detail)
+                self._fail(
+                    task_id=run.task_id,
+                    is_card=run.phase == PHASE_CARD,
+                    detail=detail,
+                    is_backlog_run=run.is_backlog,
+                )
                 report.note(text=f"{run.task_id}: stopped, {detail}")
             else:
                 self._settle(run=run, report=report)
@@ -474,9 +487,16 @@ class Runner:
         output = read_output(run=run)
         if run.phase == PHASE_WORK:
             output = self._publish(run=run, output=output)
-        settle = settle_card if run.phase == PHASE_CARD else settle_work
         try:
-            task = settle(store=self.store, task_id=run.task_id, output=output)
+            if run.phase == PHASE_CARD:
+                task = settle_card(
+                    store=self.store,
+                    task_id=run.task_id,
+                    output=output,
+                    is_backlog_run=run.is_backlog,
+                )
+            else:
+                task = settle_work(store=self.store, task_id=run.task_id, output=output)
         except TaskNotFoundError:
             report.note(text=f"{run.task_id}: its task file is gone; result dropped")
             return
@@ -509,11 +529,26 @@ class Runner:
         log_path.unlink(missing_ok=True)
         return task
 
-    def _fail(self, *, task_id: str, is_card: bool, detail: str) -> None:
+    def _fail(
+        self,
+        *,
+        task_id: str,
+        is_card: bool,
+        detail: str,
+        fields: dict[str, object] | None = None,
+        is_backlog_run: bool = False,
+    ) -> None:
         """Say on the task why its run ended without a result, and ask about any hard stops
         it hit first (a run stopped for running too long may have)."""
         try:
-            settle_failure(store=self.store, task_id=task_id, is_card=is_card, detail=detail)
+            settle_failure(
+                store=self.store,
+                task_id=task_id,
+                is_card=is_card,
+                detail=detail,
+                fields=fields,
+                is_backlog_run=is_backlog_run,
+            )
         except TaskNotFoundError:
             return
         self._ask_about_hard_stops(task_id=task_id)
@@ -556,10 +591,12 @@ class Runner:
             plan = plan_for(task=task, config=self.config, has_session=has_session, now=self.now)
             if plan is not None:
                 plans.append(plan)
-        # What Chris handed over goes first. One failed backlog card holds back the rest, so an
-        # outage asks him one question and not one per task.
-        backlog = [plan for plan in plans if plan.is_backlog]
-        if any(_is_failed_backlog_card(task=task) for task in open_tasks):
+        # What Chris handed over goes first. Backlog cards are written one at a time and a failed
+        # one holds back the rest, so an outage asks him one question and not one per task.
+        backlog = [plan for plan in plans if plan.is_backlog][:1]
+        if any(run.is_backlog for run in self.runs.all()) or any(
+            _is_failed_backlog_card(task=task) for task in open_tasks
+        ):
             backlog = []
         for plan in [*(plan for plan in plans if not plan.is_backlog), *backlog]:
             if room <= 0:
@@ -568,8 +605,6 @@ class Runner:
                 return
             if self._start(plan=plan, report=report):
                 room -= 1
-            elif plan.is_backlog:
-                return
 
     def _guard_holds(self, *, report: TickReport) -> bool:
         """Whether runs may start: the guard has been shown to stop a run from writing."""
@@ -590,23 +625,20 @@ class Runner:
                 spec=spec, runs=self.runs, claude_binary=self.config.claude_binary
             )
         except (LaunchError, WorktreeError) as problem:
-            self._fail(task_id=task_id, is_card=is_card, detail=str(problem))
             # Remember how many replies this try had: only a later reply asks for another try,
             # and every unread reply still goes to the next run that starts.
-            asked_by = owner_message_count(task=plan.task)
-            with contextlib.suppress(TaskNotFoundError):
-                self.store.edit(
-                    task_id=task_id,
-                    message="start failed",
-                    change=lambda task: task.with_fields(
-                        fields={
-                            FIELD_START_FAILED_AT: str(asked_by),
-                            FIELD_BACKLOG: BACKLOG_YES if plan.is_backlog else "",
-                        }
-                    ),
-                )
+            self._fail(
+                task_id=task_id,
+                is_card=is_card,
+                detail=str(problem),
+                fields={
+                    FIELD_START_FAILED_AT: str(owner_message_count(task=plan.task)),
+                    FIELD_BACKLOG: BACKLOG_YES if plan.is_backlog else "",
+                },
+            )
             report.note(text=f"{task_id}: could not start: {problem}")
             return False
+        run = replace(run, is_backlog=plan.is_backlog)
         self.runs.save(run=run)
         self.store.edit(
             task_id=task_id,

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from spine.guard.worker import PHASE_CARD, PHASE_WORK
+from spine.task import _apply_card
 from spine.task.messages import add_message, unread
 from spine.task.model import Task
 from spine.task.store import SessionTasks, TaskStore, machine_name
@@ -222,20 +223,97 @@ def test_backlog_cards_start_last_and_do_not_wait_on_chris(
     assert _stored(task_id=old[0]).field(key="backlog") == ""
 
 
-def test_one_failed_backlog_card_holds_back_the_rest(isolated_env: Path, tmp_path: Path) -> None:
-    launcher = FakeLauncher()
-    old = [_add(source="import", title=f"Old {number}").task_id for number in range(4)]
-    for task_id in old:
+def _quiet_backlog(*, count: int) -> list[str]:
+    ids = [_add(source="session", title=f"Old {number}").task_id for number in range(count)]
+    for task_id in ids:
         _age(task_id=task_id, hours=2)
+    return ids
+
+
+def test_an_outage_asks_about_one_backlog_card_not_all(isolated_env: Path, tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    old = _quiet_backlog(count=4)
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.task_id for spec in launcher.started] == old[:1], "one at a time"
     launcher.finish(runs=RunStore(), task_id=old[0], structured=None)
-    launcher.finish(runs=RunStore(), task_id=old[1], structured=_card_output())
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
-    assert waits_on_you(task=_stored(task_id=old[0]), now=NOW)
-    assert [spec.task_id for spec in launcher.started] == old[:2]
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    waiting = [
+        task.task_id for task in TaskStore().open_tasks() if waits_on_you(task=task, now=NOW)
+    ]
+    assert waiting == old[:1] and len(launcher.started) == 1
     sent = _add().task_id
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
-    assert [spec.task_id for spec in launcher.started] == [*old[:2], sent]
+    assert [spec.task_id for spec in launcher.started] == [old[0], sent]
+
+
+def test_a_backlog_card_that_cannot_start_holds_back_the_rest(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    launcher.fail_with = "no model"
+    old = _quiet_backlog(count=3)
+    for _pass in range(3):
+        _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [_stored(task_id=task_id).step for task_id in old] == ["needs_you", "saved", "saved"]
+    assert _stored(task_id=old[0]).field(key="backlog") == "yes"
+
+
+def test_a_card_written_on_a_second_try_still_needs_go(isolated_env: Path, tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    task_id = _quiet_backlog(count=1)[0]
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=None)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+
+    def say(text: str) -> None:
+        TaskStore().edit(
+            task_id=task_id,
+            message="say",
+            change=lambda current: add_message(task=current, author="you", text=text),
+        )
+        _runner(launcher=launcher, tmp_path=tmp_path).tick()
+
+    say("try again")
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    carded = _stored(task_id=task_id)
+    assert carded.step == "card_ready" and carded.open_question_count == 0
+    say("use the other shelf")
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD] * 3
+
+
+@pytest.mark.parametrize("step", ["go", "working", "needs_you", "in_review"])
+@pytest.mark.parametrize("go_by", ["", "hook 2026-12-10T10:00:00-08:00"])
+def test_no_work_starts_without_a_go_or_on_a_go_said_in_a_session(step: str, go_by: str) -> None:
+    task = _add().with_section(name="Card", text=CARD_TEXT)
+    task = task.with_fields(
+        fields={"step": step, "go_by": go_by, "run": "background", "prepared_by": "runner"}
+    )
+    task = add_message(task=task, author="you", text="also the lid")
+    assert plan_for(task=task, config=_config(), has_session=False, now=NOW) is None
+
+
+@pytest.mark.parametrize("is_card_ok", [True, False])
+def test_a_session_that_takes_a_backlog_task_keeps_it(
+    isolated_env: Path, tmp_path: Path, is_card_ok: bool
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _quiet_backlog(count=1)[0]
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().edit(
+        task_id=task_id,
+        message="card",
+        change=lambda task: _apply_card(task=task, card="Goal: mine", updates={"size": "big"}),
+    )
+    output = _card_output() if is_card_ok else None
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=output)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    kept = _stored(task_id=task_id)
+    assert (kept.card, kept.step) == ("Goal: mine", "card_ready")
+    assert kept.field(key="runner_state") == "" and kept.open_question_count == 0
+    going = kept.with_fields(fields={"step": "go", "go_by": "dashboard 2026-12-10T11:00:00-08:00"})
+    assert plan_for(task=going, config=_config(), has_session=False, now=NOW) is None
 
 
 def test_a_card_made_in_a_live_session_is_never_worked_by_the_runner() -> None:

@@ -30,6 +30,10 @@ PREPARED_BY_RUNNER = "runner"
 # prepared: the card is there to read, but nobody asked for it, so it does not wait on Chris.
 FIELD_BACKLOG = "backlog"
 BACKLOG_YES = "yes"
+# What to clear when a session starts or cards a backlog task: the session has it from then on.
+BACKLOG_TAKEN_BACK = {FIELD_BACKLOG: "", FIELD_RUN: "", FIELD_PREPARED_BY: ""}
+# `go_by` starts with this when Chris said go inside a session, which then does the work.
+GO_BY_SESSION = "hook"
 
 # A task from one of these was handed over by Chris: its card is prepared at once. Every other
 # saved task gets one too, after the ones handed over and once no session is touching it.

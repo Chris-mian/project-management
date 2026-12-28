@@ -40,6 +40,7 @@ from ..taskrun.constants import (
     FIELD_BACKLOG,
     FIELD_RUN,
     FIELD_STATE,
+    GO_BY_SESSION,
     RESULTS_DIR_NAME,
     RUN_BACKGROUND,
     STATE_PREPARING,
@@ -477,12 +478,17 @@ RESULT_READY_CLAUSE = "result ready: Done to accept, or reply to send it back"
 HELD_CLAUSE = "finished, waiting for Push"
 
 
+def _is_background(*, task: Task) -> bool:
+    """Whether the runner carries the task; a go said inside a session makes it the session's."""
+    return task.field(key=FIELD_RUN) == RUN_BACKGROUND and not task.go_by.startswith(GO_BY_SESSION)
+
+
 def _runner_clause(*, task: Task) -> str:
     """What the background runner is doing with the task right now, or empty."""
     clause = RUNNER_STATE_CLAUSES.get(task.field(key=FIELD_STATE), "")
     if not clause:
         # Between a message and the run it starts, say so, so a reply never looks ignored.
-        if task.field(key=FIELD_RUN) == RUN_BACKGROUND and unread(task=task):
+        if _is_background(task=task) and unread(task=task):
             return MESSAGE_RECEIVED_CLAUSE
         return ""
     result = _first_line(text=task.section(name=TASK_SECTION_RESULT))
@@ -528,8 +534,7 @@ def status_clause(*, task: Task, held_commit: str = "") -> str:
         missing = _first_line(text=task.section(name=TASK_SECTION_MISSING))
         return _shorten(text=CLAUSE_SEPARATOR.join(filter(None, (NO_QUESTION_CLAUSE, missing))))
     if step == TASK_STEP_GO:
-        in_background = task.field(key=FIELD_RUN) == RUN_BACKGROUND
-        return BACKGROUND_GO_CLAUSE if in_background else SESSION_GO_CLAUSE
+        return BACKGROUND_GO_CLAUSE if _is_background(task=task) else SESSION_GO_CLAUSE
     if step == TASK_STEP_WORKING:
         parts = []
         items = checklist(card=task.card)
