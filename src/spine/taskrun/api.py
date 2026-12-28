@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 
 from ..paths import spine_home
 from ..task.model import Task
@@ -37,10 +38,22 @@ def has_new_claim(*, task: Task) -> bool:
     return bool(claim) and claim != task.field(key=FIELD_CLAIM_SEEN)
 
 
+def _is_claimed_after_go(*, task: Task) -> bool:
+    """Whether the session's claim is newer than the go. A stamp that cannot be read is not."""
+    claimed_at = task.field(key=FIELD_CLAIM).partition(" ")[0]
+    go_at = task.go_by.partition(" ")[2]
+    try:
+        return datetime.fromisoformat(claimed_at) > datetime.fromisoformat(go_at)
+    except (ValueError, TypeError):
+        return False
+
+
 def _is_handed_back(*, task: Task) -> bool:
-    """Whether the owner gave go outside a session on a task they sent, which is for the runner."""
+    """Whether the owner gave go outside a session on a task they sent, which is for the runner,
+    and no session took it after that."""
     is_board_go = bool(task.go_by) and not task.go_by.startswith(GO_BY_SESSION)
-    return is_board_go and task.source in HANDED_OVER_SOURCES
+    is_sent = task.source in HANDED_OVER_SOURCES
+    return is_board_go and is_sent and not _is_claimed_after_go(task=task)
 
 
 def is_card_run_unwanted(*, task: Task) -> bool:

@@ -204,12 +204,15 @@ def _is_failed_backlog_card(*, task: Task) -> bool:
 
 
 def _is_go_outdated(*, task: Task) -> bool:
-    """Whether the first work run would start now, on another card than the go was given for."""
+    """Whether work is due for the first time, on another card than the go was given for."""
     approved = task.field(key=FIELD_GO_CARD)
     if approved in ("", task.card_mark) or task.field(key=FIELD_SESSION):
         return False
-    is_due = task.step == TASK_STEP_GO or (task.step in STEPS_AFTER_GO and bool(unread(task=task)))
-    return is_due and is_runner_carried(task=task)
+    if task.step == TASK_STEP_GO:
+        # A session that wrote the other card after the go has the task, and it still needs one.
+        return not task.go_by.startswith(GO_BY_SESSION)
+    is_asked = task.step in STEPS_AFTER_GO and bool(unread(task=task))
+    return is_asked and is_runner_carried(task=task)
 
 
 def _names_in(*, text: str, known: set[str]) -> set[str]:

@@ -15,7 +15,7 @@ from spine.guard.worker import PHASE_CARD, PHASE_WORK
 from spine.task import _apply_ask, _apply_card, _apply_start
 from spine.task.merge import merge_task_texts
 from spine.task.messages import add_message, unread
-from spine.task.model import Task, parse_task, render_task
+from spine.task.model import Task, now_stamp, parse_task, render_task
 from spine.task.store import SessionTasks, TaskStore, machine_name
 from spine.taskboard.board import waits_on_you
 from spine.taskrun.config import RunnerConfigError, load_config, parse_config
@@ -409,7 +409,7 @@ def test_a_failed_rewrite_that_meets_a_session_card_closes_and_leaves_the_reply(
     assert (kept.card, kept.step, kept.open_question_count) == ("Goal: mine", "card_ready", 0)
     assert [message.text for message in unread(task=kept)] == ["other shelf", "and the lid"]
     assert len(launcher.started) == 2
-    going = kept.with_fields(fields={"step": "go", "go_by": f"dashboard {SINCE}"})
+    going = kept.with_fields(fields={"step": "go", "go_by": f"dashboard {now_stamp()}"})
     assert plan_for(task=going, config=_config(), has_session=False, now=NOW) is None
 
 
@@ -459,7 +459,7 @@ def test_a_session_that_resumes_a_sent_task_gets_a_day_to_card_it(
     assert len(launcher.started) == 1 and not _stored(task_id=task_id).has_card
     TaskStore().edit(task_id=task_id, message="card", change=_session_card)
     going = _stored(task_id=task_id).with_fields(
-        fields={"step": "go", "go_by": f"dashboard {SINCE}"}
+        fields={"step": "go", "go_by": f"dashboard {now_stamp()}"}
     )
     plan = plan_for(task=going, config=_config(), has_session=False, now=NOW)
     assert plan is not None and plan.phase == PHASE_WORK, "the board's Go still starts it"
@@ -526,7 +526,7 @@ def test_a_board_go_survives_a_late_failure_of_the_first_card(
         task_id=task.task_id,
         message="sync",
         change=lambda current: _apply_ask(task=current, question=question).with_fields(
-            fields={"run": "background", "go_by": f"dashboard {SINCE}", "kind": "doc"}
+            fields={"run": "background", "go_by": f"dashboard {now_stamp()}", "kind": "doc"}
         ),
     )
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
@@ -630,7 +630,7 @@ def test_a_session_card_on_a_sent_task_and_its_correction_outlast_a_card_run(
     assert [message.text for message in unread(task=task)] == ["use staging"]
     assert len(launcher.started) == 1
     # Go on the board hands it to the runner.
-    TaskStore().update(task_id=task_id, step="go", go_by=f"dashboard {SINCE}", kind="doc")
+    TaskStore().update(task_id=task_id, step="go", go_by=f"dashboard {now_stamp()}", kind="doc")
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert launcher.started[1].policy.phase == PHASE_WORK
 
@@ -772,7 +772,7 @@ def test_a_session_told_to_go_while_the_run_is_made_ready_has_the_task_alone(
     launcher = FakeLauncher()
     config = _config(repo_path=tmp_path / "widgets")
     task_id = _add().task_id
-    fields = {"step": "go", "go_by": f"dashboard {SINCE}", "kind": "code", "repo": "widgets"}
+    fields = {"step": "go", "go_by": f"dashboard {now_stamp()}", "kind": "code", "repo": "widgets"}
     TaskStore().edit(
         task_id=task_id,
         message="go",
@@ -854,6 +854,52 @@ def test_a_go_for_another_card_than_the_one_on_file_is_asked_for_again(
     assert "Goal: production" in launcher.started[0].prompt
 
 
+def test_a_session_that_takes_the_task_after_a_board_go_has_it_alone(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    TaskStore().edit(task_id=task_id, message="card", change=_session_card)
+    path = TaskStore().path_for(task_id=task_id)
+    base = path.read_text(encoding="utf-8")
+    earlier = (NOW - timedelta(minutes=5)).isoformat(timespec="seconds")
+    later = (NOW - timedelta(minutes=3)).isoformat(timespec="seconds")
+    laptop = parse_task(text=base).with_fields(
+        fields={
+            "step": "working",
+            "go_by": f"hook {later}",
+            "session_claim": f"{later} s2",
+            "updated_at": later,
+        }
+    )
+    TaskStore().update(task_id=task_id, step="go", go_by=f"dashboard {earlier}", kind="doc")
+    _say(task_id=task_id, text="use staging")
+    merged = _synced(task_id=task_id, base=base, laptop=laptop)
+    assert merged.go_by.startswith("dashboard")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert not launcher.started
+
+
+def test_a_card_a_session_writes_after_a_board_go_asks_for_go_again(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    TaskStore().edit(task_id=task_id, message="card", change=_session_card)
+    assert main(["task", "go", "--id", task_id, "--by", "dashboard"]) == 0
+    claim = (datetime.now().astimezone() + timedelta(minutes=1)).isoformat(timespec="seconds")
+    TaskStore().edit(
+        task_id=task_id,
+        message="card",
+        change=lambda task: _apply_card(task=task, card="Goal: other", updates={}).with_fields(
+            fields={"session_claim": f"{claim} s2"}
+        ),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert (task.step, task.go_by) == ("card_ready", "") and not launcher.started
+
+
 def test_a_reply_after_a_failed_start_does_not_start_on_another_card(
     isolated_env: Path, tmp_path: Path
 ) -> None:
@@ -884,7 +930,7 @@ def test_a_reply_that_comes_in_while_the_run_is_made_ready_is_planned_with(
     launcher = FakeLauncher()
     config = _config(repo_path=tmp_path / "widgets")
     task_id = _add().task_id
-    fields = {"step": "go", "go_by": f"dashboard {SINCE}", "kind": "code", "repo": "widgets"}
+    fields = {"step": "go", "go_by": f"dashboard {now_stamp()}", "kind": "code", "repo": "widgets"}
     TaskStore().edit(
         task_id=task_id,
         message="go",
@@ -915,7 +961,7 @@ def test_a_run_still_going_when_a_session_card_gets_go_does_not_replace_it(
         task_id=task_id,
         message="sync",
         change=lambda task: _session_card(task).with_fields(
-            fields={"step": "go", "go_by": f"dashboard {SINCE}", "kind": "doc"}
+            fields={"step": "go", "go_by": f"dashboard {now_stamp()}", "kind": "doc"}
         ),
     )
     launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
@@ -939,7 +985,7 @@ def test_a_reply_that_names_the_repository_starts_a_session_written_code_card(
         task_id=task_id,
         message="go",
         change=lambda task: _session_card(task).with_fields(
-            fields={"step": "go", "go_by": f"dashboard {SINCE}", "kind": "code"}
+            fields={"step": "go", "go_by": f"dashboard {now_stamp()}", "kind": "code"}
         ),
     )
     _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
@@ -1020,7 +1066,7 @@ def test_the_latest_reply_that_names_a_repository_decides(
 
 def test_go_on_a_sent_task_starts_it_even_if_the_runner_never_had_it() -> None:
     task = _session_card(_add()).with_fields(
-        fields={"step": "go", "go_by": f"dashboard {SINCE}", "owner": "laptop:s1"}
+        fields={"step": "go", "go_by": f"dashboard {now_stamp()}", "owner": "laptop:s1"}
     )
     plan = plan_for(task=task, config=_config(), has_session=False, now=NOW)
     assert plan is not None and plan.phase == PHASE_WORK
@@ -1032,7 +1078,7 @@ def test_a_session_card_on_a_task_chris_sent_leaves_it_the_runners(backlog: str)
     task = _apply_card(task=task, card="Goal: x", updates={"size": "big"})
     # The runner's own fields arrive with the next sync.
     task = task.with_fields(
-        fields={"run": "background", "step": "go", "go_by": f"dashboard {SINCE}"}
+        fields={"run": "background", "step": "go", "go_by": f"dashboard {now_stamp()}"}
     )
     plan = plan_for(task=task, config=_config(), has_session=False, now=NOW)
     assert plan is not None and plan.phase == PHASE_WORK
