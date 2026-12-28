@@ -592,8 +592,10 @@ def test_the_page_has_the_thread_and_the_reply_box_and_no_prepare_button() -> No
 def test_a_row_says_when_its_card_is_being_written() -> None:
     task = _task(task_id="T1", step="saved")
     busy = _task(task_id="T2", step="saved").with_fields(fields={"runner_state": "preparing"})
-    rows = build_board(tasks=[task, busy], now=NOW).group(key="not_started").rows
-    assert {row.task_id: row.as_dict()["preparing"] for row in rows} == {"T1": False, "T2": True}
+    queued = _task(task_id="T3", step="saved").with_fields(fields={"runner_state": "queued"})
+    rows = build_board(tasks=[task, busy, queued], now=NOW).group(key="not_started").rows
+    shown = {row.task_id: row.as_dict()["preparing"] for row in rows}
+    assert shown == {"T1": False, "T2": True, "T3": False}
 
 
 @pytest.mark.parametrize("step", ["saved", "card_ready"])

@@ -43,7 +43,7 @@ from .state import Run
 
 CARD_FAILED_OPENING = "The card could not be prepared in the background:"
 CARD_FAILED_ANSWER = "a later try wrote the card"
-CARD_CLAIMED_ANSWER = "a session wrote the card"
+CARD_CLAIMED_ANSWER = "a session has the card"
 CARD_FAILED_QUESTION = CARD_FAILED_OPENING + " {detail} Reply on this task to have it tried again."
 WORK_FAILED_QUESTION = (
     "The background run stopped before it finished: {detail} "
@@ -159,28 +159,24 @@ def _with_failure_answered(*, task: Task, answer: str) -> Task:
 
 
 def is_failure_outdated(*, task: Task) -> bool:
-    """Whether a session's own card arrived beside the runner's question about failing to write
-    one: both were written before the two machines synced."""
-    return (
-        task.has_card
-        and not task.go_by
-        and task.step == TASK_STEP_NEEDS_YOU
-        and is_session_held(task=task)
-        and has_failed_card(task=task)
-    )
+    """Whether a session has taken a carded task the runner still asks about failing to card.
+    A late sync can bring the two together at any step."""
+    return task.has_card and has_new_claim(task=task) and has_failed_card(task=task)
 
 
 def settle_outdated_failure(*, store: TaskStore, task_id: str) -> Task:
-    """Close that question and leave the card, and any reply, to the session."""
+    """Close that question and keep the card. The messages the failed run was given are unread
+    again, for whoever has the task."""
 
     def change(task: Task) -> Task:
         if not is_failure_outdated(task=task):
             return task
+        was_waiting = task.step == TASK_STEP_NEEDS_YOU
         task = _with_failure_answered(task=task, answer=CARD_CLAIMED_ANSWER)
-        is_waiting_for_go = task.size == TASK_SIZE_BIG or not task.owner
-        if not task.open_question_count and is_waiting_for_go:
+        needs_go = not task.go_by and (task.size == TASK_SIZE_BIG or not task.owner)
+        if was_waiting and needs_go and not task.open_question_count:
             task = task.with_fields(fields={"step": TASK_STEP_CARD_READY})
-        return _dropped(task=task, event="failed card closed: a session wrote one")
+        return _dropped(task=task, event="failed card closed: a session has the card")
 
     return store.edit(task_id=task_id, message="failed card closed", change=change)
 

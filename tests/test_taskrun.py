@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 
 from spine.guard.worker import PHASE_CARD, PHASE_WORK
-from spine.task import _apply_ask, _apply_card
+from spine.task import _apply_ask, _apply_card, _apply_start
 from spine.task.merge import merge_task_texts
 from spine.task.messages import add_message, unread
-from spine.task.model import Task, render_task
+from spine.task.model import Task, parse_task, render_task
 from spine.task.store import SessionTasks, TaskStore, machine_name
 from spine.taskboard.board import waits_on_you
 from spine.taskrun.config import RunnerConfigError, load_config, parse_config
@@ -409,6 +409,58 @@ def test_a_failed_rewrite_that_meets_a_session_card_closes_and_leaves_the_reply(
     assert len(launcher.started) == 2
     going = kept.with_fields(fields={"step": "go", "go_by": f"dashboard {SINCE}"})
     assert plan_for(task=going, config=_config(), has_session=False, now=NOW) is None
+
+
+def test_a_failed_card_closes_when_a_later_session_card_leaves_the_task_card_ready(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add(source="import").task_id
+    _say(task_id=task_id, text="use staging data")
+    path = TaskStore().path_for(task_id=task_id)
+    base = path.read_text(encoding="utf-8")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=None)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    _age(task_id=task_id, hours=1)
+    laptop = _session_card(parse_task(text=base)).with_fields(
+        fields={"updated_at": NOW.isoformat(timespec="seconds")}
+    )
+    merged = _synced(task_id=task_id, base=base, laptop=laptop)
+    assert merged.step == "card_ready" and merged.open_question_count == 1
+    for _pass in range(2):
+        _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    kept = _stored(task_id=task_id)
+    assert (kept.card, kept.step, kept.open_question_count) == ("Goal: mine", "card_ready", 0)
+    assert [message.text for message in unread(task=kept)] == ["use staging data"]
+    assert len(launcher.started) == 1
+
+
+def test_a_session_that_resumes_a_sent_task_gets_a_day_to_card_it(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    TaskStore().update(task_id=task_id, owner="laptop:s1")
+    _age(task_id=task_id, hours=25)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().edit(
+        task_id=task_id,
+        message="start",
+        change=lambda task: _apply_start(task=task, updates={"size": "big"}, session_id="s1"),
+    )
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    for _pass in range(2):
+        _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    _age(task_id=task_id, hours=1)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert len(launcher.started) == 1 and not _stored(task_id=task_id).has_card
+    TaskStore().edit(task_id=task_id, message="card", change=_session_card)
+    going = _stored(task_id=task_id).with_fields(
+        fields={"step": "go", "go_by": f"dashboard {SINCE}"}
+    )
+    plan = plan_for(task=going, config=_config(), has_session=False, now=NOW)
+    assert plan is not None and plan.phase == PHASE_WORK, "the board's Go still starts it"
 
 
 def test_a_reply_retries_a_failed_card_on_a_task_a_session_started_without_one() -> None:

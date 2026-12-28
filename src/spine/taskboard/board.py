@@ -616,7 +616,7 @@ def build_row(*, task: Task, now: datetime, project_area: str = "") -> BoardRow:
         due=task.due,
         area=task.area or project_area,
         waiting_on_you=waits_on_you(task=task, now=now),
-        preparing=task.field(key=FIELD_STATE) in (STATE_QUEUED, STATE_PREPARING),
+        preparing=task.field(key=FIELD_STATE) == STATE_PREPARING,
         about=about_line(task=task),
         problem=problem_text(task=task),
         card_questions=card_questions(card=task.section(name=TASK_SECTION_CARD)),
