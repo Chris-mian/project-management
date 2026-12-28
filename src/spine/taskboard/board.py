@@ -120,6 +120,7 @@ class BoardRow:
     age: str
     stale: bool
     card: str
+    card_mark: str
     result: str
     missing: str
     questions: tuple[str, ...]
@@ -169,6 +170,7 @@ class BoardRow:
             "age": self.age,
             "stale": self.stale,
             "card": self.card,
+            "card_mark": self.card_mark,
             "about": self.about,
             "result": self.result,
             "missing": self.missing,
@@ -596,6 +598,7 @@ def build_row(*, task: Task, now: datetime, project_area: str = "") -> BoardRow:
         age=age_text(then=updated, now=now),
         stale=stale,
         card=task.section(name=TASK_SECTION_CARD),
+        card_mark=task.card_mark,
         result=task.section(name=TASK_SECTION_RESULT),
         missing=_missing(task=task),
         questions=_open_questions(task=task),

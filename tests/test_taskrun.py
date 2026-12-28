@@ -854,6 +854,30 @@ def test_a_go_for_another_card_than_the_one_on_file_is_asked_for_again(
     assert "Goal: production" in launcher.started[0].prompt
 
 
+def test_a_reply_after_a_failed_start_does_not_start_on_another_card(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    TaskStore().edit(task_id=task_id, message="card", change=_session_card)
+    TaskStore().update(task_id=task_id, kind="doc")
+    assert main(["task", "go", "--id", task_id, "--by", "dashboard"]) == 0
+    launcher.fail_with = "no model"
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert _stored(task_id=task_id).step == "needs_you"
+    launcher.fail_with = None
+    TaskStore().edit(
+        task_id=task_id,
+        message="sync",
+        change=lambda task: task.with_section(name="Card", text="Goal: production"),
+    )
+    _say(task_id=task_id, text="try again")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert not task.go_by
+    assert PHASE_WORK not in [spec.policy.phase for spec in launcher.started]
+
+
 def test_a_reply_that_comes_in_while_the_run_is_made_ready_is_planned_with(
     isolated_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -979,6 +1003,8 @@ def test_a_hard_stop_on_a_backlog_card_holds_back_the_rest(
         (("(https://example.com/acme/widgets.v2)",), "widgets.v2"),
         (("acme/widgets",), "widgets"),
         (("widgets/gears",), ""),
+        (("https://example.com/acme/widgets,https://example.com/acme/other",), ""),
+        (("widgets,gears",), ""),
         (("use gears, the file is src/widgets/box.py",), "gears"),
         (("**widgets**: it's widgets's bug",), "widgets"),
         (("https://example.com/acme/widgets/",), "widgets"),

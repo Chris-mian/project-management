@@ -267,15 +267,17 @@ def task_add_payload(*, title: str) -> dict[str, object]:
     return _kick_after(payload=_task_write(write=lambda: add_task(title=title.strip()), task_id=""))
 
 
-def task_go_payload(*, task_id: str, updated_at: str) -> dict[str, object]:
-    """Record a go from the dashboard for the card shown at `updated_at`."""
+def task_go_payload(*, task_id: str, updated_at: str, card_mark: str) -> dict[str, object]:
+    """Record a go from the dashboard for the card shown, `card_mark`, at `updated_at`."""
     if not task_id.strip():
         return {ERROR_FIELD: NO_TASK_NAMED_MESSAGE}
     from ..taskboard.actions import go_task
 
     return _kick_after(
         payload=_task_write(
-            write=lambda: go_task(task_id=task_id.strip(), seen_updated_at=updated_at),
+            write=lambda: go_task(
+                task_id=task_id.strip(), seen_updated_at=updated_at, seen_card=card_mark
+            ),
             task_id=task_id,
         )
     )

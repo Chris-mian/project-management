@@ -344,20 +344,35 @@ def test_cli_prints_the_board_and_json_matches_the_api(
 def test_go_from_the_dashboard_records_the_go_and_moves_the_step() -> None:
     TaskStore().add(title="Big thing", request="r", source="later")
     shown = TaskStore().update(task_id="T1", step="card_ready")
-    payload = task_go_payload(task_id="T1", updated_at=shown.updated_at)
+    payload = task_go_payload(task_id="T1", updated_at=shown.updated_at, card_mark=shown.card_mark)
     assert payload == {"ok": True, "task_id": "T1", "step": "go"}
     task = _stored(task_id="T1")
     assert task.go_by.startswith("dashboard ")
     assert "go from dashboard" in task.section(name="Log")
 
 
+def test_go_is_refused_for_a_card_that_synced_in_under_the_time_shown() -> None:
+    store = TaskStore()
+    store.add(title="Big thing", request="r", source="later")
+    shown = store.set_section(task_id="T1", section="Card", text="Goal: staging")
+    path = store.path_for(task_id="T1")
+    text = path.read_text(encoding="utf-8").replace("Goal: staging", "Goal: production")
+    path.write_text(text, encoding="utf-8")
+    assert _stored(task_id="T1").updated_at == shown.updated_at
+    for mark in (shown.card_mark, ""):
+        payload = task_go_payload(task_id="T1", updated_at=shown.updated_at, card_mark=mark)
+        assert payload == {ERROR_FIELD: "T1: the card changed, reload"}
+    assert _stored(task_id="T1").go_by == ""
+
+
 def test_go_is_refused_when_the_card_changed_after_the_page_loaded() -> None:
     TaskStore().add(title="Big thing", request="r", source="later")
     TaskStore().update(task_id="T1", step="card_ready")
     seen = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat(timespec="seconds")
-    payload = task_go_payload(task_id="T1", updated_at=seen)
+    mark = _stored(task_id="T1").card_mark
+    payload = task_go_payload(task_id="T1", updated_at=seen, card_mark=mark)
     assert payload == {ERROR_FIELD: "T1: the card changed, reload"}
-    assert ERROR_FIELD in task_go_payload(task_id="T1", updated_at="")
+    assert ERROR_FIELD in task_go_payload(task_id="T1", updated_at="", card_mark=mark)
     task = _stored(task_id="T1")
     assert (task.step, task.go_by) == ("card_ready", "")
 
@@ -395,7 +410,7 @@ def test_reopen_moves_a_done_task_back_to_saved() -> None:
 
 def test_bad_requests_are_errors_not_crashes() -> None:
     assert ERROR_FIELD in task_add_payload(title="   ")
-    assert ERROR_FIELD in task_go_payload(task_id="T404", updated_at="")
+    assert ERROR_FIELD in task_go_payload(task_id="T404", updated_at="", card_mark="")
     assert ERROR_FIELD in task_state_payload(task_id="T404", action="done")
     assert ERROR_FIELD in task_state_payload(task_id="T1", action="incinerate")
 
@@ -477,7 +492,12 @@ def test_routes_add_go_and_list_tasks(running_server: ThreadingHTTPServer) -> No
     with urlopen(_url(server=running_server, path="/api/tasks")) as response:
         board = json.loads(response.read().decode("utf-8"))
     not_started = next(group for group in board["groups"] if group["key"] == "not_started")
-    shown = {"id": added["task_id"], "updated_at": not_started["tasks"][0]["updated_at"]}
+    row = not_started["tasks"][0]
+    shown = {
+        "id": added["task_id"],
+        "updated_at": row["updated_at"],
+        "card_mark": row["card_mark"],
+    }
     went = _post(server=running_server, path="/api/task/go", fields=shown)
     assert went["step"] == "go"
     with urlopen(_url(server=running_server, path="/api/tasks")) as response:
@@ -550,14 +570,15 @@ def test_say_writes_and_kicks_the_runner(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "you: use the backend_api" in _stored(task_id="T1").section(name="Messages")
     assert kicks == ["kick"] * 2
     shown = TaskStore().update(task_id="T1", step="card_ready")
-    assert task_go_payload(task_id="T1", updated_at=shown.updated_at)["step"] == "go"
+    went = task_go_payload(task_id="T1", updated_at=shown.updated_at, card_mark=shown.card_mark)
+    assert went["step"] == "go"
     assert kicks == ["kick"] * 3
     refused = [
         task_say_payload(task_id="", text="x"),
         task_say_payload(task_id="T1", text="   "),
         task_say_payload(task_id="T404", text="x"),
         task_add_payload(title=" "),
-        task_go_payload(task_id="T1", updated_at=""),
+        task_go_payload(task_id="T1", updated_at="", card_mark=""),
     ]
     assert refused[:2] == [{ERROR_FIELD: "name a task"}, {ERROR_FIELD: "type a message"}]
     assert refused[2] == {ERROR_FIELD: "no task 'T404'"}

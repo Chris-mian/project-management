@@ -47,13 +47,7 @@ from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_nam
 from ..task.sync import sync
 from ..taskboard.board import parse_stamp
 from ..tasksweep.constants import DEFAULT_CLAUDE_PROJECTS_DIR
-from .api import (
-    has_new_claim,
-    is_backlog_card,
-    is_card_run_unwanted,
-    is_go_outdated,
-    is_runner_carried,
-)
+from .api import has_new_claim, is_backlog_card, is_card_run_unwanted, is_runner_carried
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     BACKLOG_QUIET_HOURS,
@@ -139,6 +133,7 @@ GO_OUTDATED_EVENT = "the go was for another card, so it is asked for again"
 NAME_PATTERN = re.compile(r"[\w.-]+")
 # A web or ssh address of a repository: host, owner, then the name.
 ADDRESS_PATTERN = re.compile(r"(?:\w+://[^/]+/|[\w.-]+@[\w.-]+:)[^/]+/(?P<name>[^/)>\]\"'`,;!?#]+)")
+WORD_BREAK = re.compile(r"[\s,;|]+")
 WORD_EDGES = ".,;:!?()[]{}<>\"'`*/"
 
 
@@ -208,11 +203,20 @@ def _is_failed_backlog_card(*, task: Task) -> bool:
     return is_backlog_card(task=task) and task.step == TASK_STEP_NEEDS_YOU and not task.go_by
 
 
+def _is_go_outdated(*, task: Task) -> bool:
+    """Whether the first work run would start now, on another card than the go was given for."""
+    approved = task.field(key=FIELD_GO_CARD)
+    if approved in ("", task.card_mark) or task.field(key=FIELD_SESSION):
+        return False
+    is_due = task.step == TASK_STEP_GO or (task.step in STEPS_AFTER_GO and bool(unread(task=task)))
+    return is_due and is_runner_carried(task=task)
+
+
 def _names_in(*, text: str, known: set[str]) -> set[str]:
     """What a text names as a repository, in lower case: every known name that stands on its own,
     and the repository of every address, known or not. The rest of an address names nothing."""
     names: set[str] = set()
-    for word in text.lower().split():
+    for word in WORD_BREAK.split(text.lower()):
         if "/" not in word:
             names |= {part.strip(".") for part in NAME_PATTERN.findall(word)} & known
             continue
@@ -294,9 +298,9 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
     if not task.go_by:
         # Work never starts without a go on file, whatever step the task says it is at.
         return None
+    if _is_go_outdated(task=task):
+        return None
     if task.step == TASK_STEP_GO:
-        if is_go_outdated(task=task):
-            return None
         return Plan(task=task, phase=PHASE_WORK, messages=pending)
     if task.step in STEPS_AFTER_GO and has_new_reply:
         return Plan(task=task, phase=PHASE_WORK, messages=pending, is_resume=True)
@@ -647,13 +651,13 @@ class Runner:
         """A go given for another card than the one now on file is asked for again."""
 
         def change(task: Task) -> Task:
-            if not is_go_outdated(task=task):
+            if not _is_go_outdated(task=task):
                 return task
             fields = {"step": TASK_STEP_CARD_READY, "go_by": "", FIELD_GO_CARD: ""}
             return task.with_fields(fields=fields).with_log_entry(event=GO_OUTDATED_EVENT)
 
         for task in self.store.open_tasks():
-            if is_go_outdated(task=task):
+            if _is_go_outdated(task=task):
                 self.store.edit(task_id=task.task_id, message=GO_OUTDATED_EVENT, change=change)
                 report.note(text=f"{task.task_id}: {GO_OUTDATED_EVENT}")
 

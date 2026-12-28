@@ -34,17 +34,19 @@ class CardChangedError(ValueError):
     """A dashboard Go for a card older than the one on file."""
 
 
-def _check_unchanged(*, task: Task, seen_updated_at: str) -> None:
-    """Refuse when the file is newer than the row the page showed, or the page sent no time."""
+def _check_unchanged(*, task: Task, seen_updated_at: str, seen_card: str) -> None:
+    """Refuse when the file is newer than the row the page showed, or holds another card: a sync
+    can bring one in under an older time. A page that sent neither is refused too."""
     seen = parse_stamp(text=seen_updated_at)
     on_file = parse_stamp(text=task.updated_at)
-    if seen is None or on_file is None or on_file > seen:
+    is_newer = seen is None or on_file is None or on_file > seen
+    if is_newer or seen_card != task.card_mark:
         raise CardChangedError(f"{task.task_id}: {CARD_CHANGED_MESSAGE}")
 
 
-def apply_go(*, task: Task, by: str, seen_updated_at: str) -> Task:
+def apply_go(*, task: Task, by: str, seen_updated_at: str, seen_card: str) -> Task:
     """The store's go change, refused when the card changed after the page loaded."""
-    _check_unchanged(task=task, seen_updated_at=seen_updated_at)
+    _check_unchanged(task=task, seen_updated_at=seen_updated_at, seen_card=seen_card)
     return store_apply_go(task=task, by=by)
 
 
@@ -75,17 +77,20 @@ def add_task(*, title: str, store: TaskStore | None = None) -> Task:
     return (store or TaskStore()).add(title=title, request=title, source=DASHBOARD_SOURCE)
 
 
-def go_task(*, task_id: str, seen_updated_at: str, store: TaskStore | None = None) -> Task:
-    """Record a go given on the dashboard for the card the page showed (its `updated_at`).
+def go_task(
+    *, task_id: str, seen_updated_at: str, seen_card: str, store: TaskStore | None = None
+) -> Task:
+    """Record a go given on the dashboard for the card the page showed (its `updated_at` and
+    `card_mark`).
 
     The check runs under the store's lock, so a write between the check and the go cannot slip
-    in. `updated_at` is stamped to the second, so a change in the same second goes unseen.
+    in. `updated_at` is stamped to the second; the mark tells a card changed in that second.
     """
     return (store or TaskStore()).edit(
         task_id=task_id,
         message=f"go from {DASHBOARD_GO_BY}",
         change=lambda task: apply_go(
-            task=task, by=DASHBOARD_GO_BY, seen_updated_at=seen_updated_at
+            task=task, by=DASHBOARD_GO_BY, seen_updated_at=seen_updated_at, seen_card=seen_card
         ),
     )
 

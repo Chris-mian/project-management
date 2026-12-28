@@ -409,9 +409,9 @@ const taskSetState=(t,action)=>()=>taskAct('/api/task/state',{id:t.id,action:act
 // opened to find them. The first one is the step the task is waiting for.
 function taskMainActions(t){
   const acts=el('span','acts'),add=(label,run)=>acts.append(taskButton(label,run));
-  // updated_at lets the server refuse a Go when the card changed after this page loaded.
+  // updated_at and card_mark let the server refuse a Go when the card is not the one shown.
   if(t.step==='card_ready'||(t.step==='saved'&&t.card))
-    add('Go',()=>taskAct('/api/task/go',{id:t.id,updated_at:t.updated_at}));
+    add('Go',()=>taskAct('/api/task/go',{id:t.id,updated_at:t.updated_at,card_mark:t.card_mark}));
   if(t.step==='suggested'){add('Keep',taskSetState(t,'keep'));add('Discard',taskSetState(t,'discard'))}
   if(t.held_commit&&TASK_RESTING_STEPS.includes(t.step)){
     add('Push',()=>taskAct('/api/task/say',{id:t.id,text:'push'}));

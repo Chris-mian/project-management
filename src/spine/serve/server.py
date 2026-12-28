@@ -119,6 +119,7 @@ TITLE_PARAM = "title"
 DUE_PARAM = "due"
 PRIORITY_PARAM = "priority"
 UPDATED_AT_PARAM = "updated_at"
+CARD_MARK_PARAM = "card_mark"
 TEXT_PARAM = "text"
 DECISION_PARAM = "decision"
 EVENT_PARAM = "event"
@@ -353,6 +354,7 @@ def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
         return task_go_payload(
             task_id=_first(params=params, name=ID_PARAM),
             updated_at=_first(params=params, name=UPDATED_AT_PARAM),
+            card_mark=_first(params=params, name=CARD_MARK_PARAM),
         )
     if path == TASK_STATE_PATH:
         return task_state_payload(
