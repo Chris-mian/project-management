@@ -97,7 +97,7 @@ button:hover{opacity:.92}
 .subgh{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);
   padding:10px 0 3px 4px}
 .subgh b{color:var(--ink);font-weight:600}
-.row{display:grid;grid-template-columns:84px 44px minmax(0,1fr) auto auto auto 112px 130px auto;
+.row{display:grid;grid-template-columns:84px 44px minmax(0,1fr) auto auto auto 112px 130px minmax(72px,auto);
   align-items:center;gap:10px;padding:7px 8px;border-bottom:1px solid var(--rowrule);
   background:var(--surface);font-size:13.5px;cursor:pointer}
 .row:hover{background:var(--hover)}
@@ -138,6 +138,9 @@ button:hover{opacity:.92}
 .acts{display:flex;gap:4px}
 .acts button{padding:2px 8px;font-size:12px;font-weight:500;background:var(--surface);
   color:var(--muted);border:1px solid var(--rule)}
+/* On a row a miss opens the task instead, so the button is a full-size target. */
+.row .acts{justify-content:flex-end}
+.row .acts button{padding:6px 14px;font-size:12.5px}
 .acts button:hover{color:var(--ink);border-color:var(--accent)}
 .acts button.main{color:var(--ink);border-color:var(--accent);font-weight:600}
 .sev{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;padding:.1em .45em;border-radius:3px}
