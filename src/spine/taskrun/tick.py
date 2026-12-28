@@ -197,15 +197,15 @@ def _is_failed_backlog_card(*, task: Task) -> bool:
 
 
 def _repo_named_in(*, texts: tuple[str, ...], config: RunnerConfig) -> str:
-    """The one repository the latest text to name just one names, or empty."""
+    """The repository the latest text to name any names, or empty when it names several."""
     for text in reversed(texts):
         named = [
             repo.key
             for repo in config.repos
             if re.search(rf"(?<![\w-]){re.escape(repo.key)}(?![\w-])", text, re.IGNORECASE)
         ]
-        if len(named) == 1:
-            return named[0]
+        if named:
+            return named[0] if len(named) == 1 else ""
     return ""
 
 
@@ -528,14 +528,20 @@ class Runner:
             report.note(text=f"{run.task_id}: its task file is gone; result dropped")
             return
         is_card = run.phase == PHASE_CARD
-        task = self._ask_about_hard_stops(task_id=run.task_id, is_card=is_card) or task
+        asked = self._ask_about_hard_stops(
+            task_id=run.task_id, is_card=is_card, is_backlog_run=run.is_backlog
+        )
+        task = asked or task
         self._sync_results(task_id=run.task_id)
         report.note(text=f"{run.task_id}: {run.phase} run filed, now {task.step}")
 
-    def _ask_about_hard_stops(self, *, task_id: str, is_card: bool) -> Task | None:
+    def _ask_about_hard_stops(
+        self, *, task_id: str, is_card: bool, is_backlog_run: bool = False
+    ) -> Task | None:
         """Under full trust, each hard stop a run hit becomes a question for the owner, so the
         task waits whatever the run itself reported. The log is cleared once that is filed. A
-        card run a session took the task from asks nothing."""
+        card run a session took the task from asks nothing, and a backlog card that hit one still
+        holds back the rest."""
         if not self.config.is_full_trust:
             return None
         log_path = self.runs.work_dir(task_id=task_id) / GUARD_LOG_FILE_NAME
@@ -551,6 +557,8 @@ class Runner:
                 return current.with_log_entry(event="hard stops of a dropped card run")
             for what in stopped:
                 current = _apply_ask(task=current, question=HARD_STOP_QUESTION.format(what=what))
+            if is_backlog_run:
+                current = current.with_fields(fields={FIELD_BACKLOG: BACKLOG_YES})
             return current.with_log_entry(event=f"background run hit {len(stopped)} hard stop(s)")
 
         try:
@@ -688,20 +696,13 @@ class Runner:
 
     def _with_repo(self, *, plan: Plan) -> Plan:
         """The plan with the repository a reply names, for code work whose card has none: a card
-        a session wrote says it only in words."""
+        a session wrote says it only in words. Starting the run puts it on file."""
         task = plan.task
         is_known = self.config.repo(key=task.field(key=FIELD_REPO)) is not None
         if task.kind != CODE_KIND or is_known:
             return plan
         key = _repo_named_in(texts=plan.messages, config=self.config)
-        if not key:
-            return plan
-        named = self.store.edit(
-            task_id=task.task_id,
-            message="repository named",
-            change=lambda current: current.with_fields(fields={FIELD_REPO: key}),
-        )
-        return replace(plan, task=named)
+        return replace(plan, task=task.with_fields(fields={FIELD_REPO: key})) if key else plan
 
     def _default_cwd(self) -> Path:
         return self.config.default_cwd or Path.home()
@@ -919,6 +920,8 @@ def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
         fields[FIELD_READ_BEFORE] = plan.task.field(key=FIELD_READ_BEFORE) or str(read_so_far)
     if not is_card:
         fields.update({"step": TASK_STEP_WORKING, FIELD_SESSION: run.session_id})
+        if plan.task.field(key=FIELD_REPO):
+            fields[FIELD_REPO] = plan.task.field(key=FIELD_REPO)
         if run.worktree:
             fields.update({"worktree": run.worktree, "branch": run.branch})
     task = task.with_fields(fields=fields)

@@ -21,7 +21,7 @@ from spine.taskrun.config import RunnerConfigError, load_config, parse_config
 from spine.taskrun.launch import ALWAYS_DENIED, LaunchError, LaunchSpec, build_command
 from spine.taskrun.results import CARD_FAILED_QUESTION, HARD_STOP_QUESTION
 from spine.taskrun.state import Run, RunStore
-from spine.taskrun.tick import Runner, plan_for, tick_lock
+from spine.taskrun.tick import Runner, _repo_named_in, plan_for, tick_lock
 
 SINCE = "2026-12-01T00:00:00-08:00"
 NOW = datetime.fromisoformat("2026-12-10T12:00:00-08:00")
@@ -693,14 +693,37 @@ def test_a_hard_stop_on_a_backlog_card_holds_back_the_rest(
     _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
     assert _stored(task_id=first).has_card and _stored(task_id=first).step == "needs_you"
     assert [spec.task_id for spec in launcher.started] == [first]
-    monkeypatch.setattr("spine.taskrun.tick.hard_stops_logged", lambda log_path: ())
     _say(task_id=first, text="use the snapshot")
     _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
-    assert [spec.task_id for spec in launcher.started] == [first, first]
+    launcher.finish(runs=RunStore(), task_id=first, structured=_card_output())
+    _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
+    assert [spec.task_id for spec in launcher.started] == [first, first], "stopped again"
+    monkeypatch.setattr("spine.taskrun.tick.hard_stops_logged", lambda log_path: ())
+    _say(task_id=first, text="the other snapshot")
+    _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
     launcher.finish(runs=RunStore(), task_id=first, structured=_card_output())
     _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
     assert _stored(task_id=first).step == "card_ready"
-    assert [spec.task_id for spec in launcher.started] == [first, first, second]
+    assert waits_on_you(task=_stored(task_id=first), now=NOW)
+    assert [spec.task_id for spec in launcher.started] == [first, first, first, second]
+
+
+@pytest.mark.parametrize(
+    ("replies", "named"),
+    [
+        (("use widgets",), "widgets"),
+        (("use widgets", "and hurry"), "widgets"),
+        (("use widgets", "use gears instead of widgets"), ""),
+        (("use widgets", "no, gears"), "gears"),
+        (("the widgets-old one",), ""),
+    ],
+)
+def test_the_latest_reply_that_names_a_repository_decides(
+    replies: tuple[str, ...], named: str
+) -> None:
+    repos = {"widgets": {"path": "/w"}, "gears": {"path": "/g"}}
+    config = parse_config(text=json.dumps({"repos": repos}))
+    assert _repo_named_in(texts=replies, config=config) == named
 
 
 def test_go_on_a_sent_task_starts_it_even_if_the_runner_never_had_it() -> None:
