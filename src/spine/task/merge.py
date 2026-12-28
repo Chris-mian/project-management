@@ -12,7 +12,6 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from ..constants import TASK_SECTION_FEEDBACK, TASK_SECTION_LOG, TASK_SECTION_NEEDS_YOU
-from ..taskrun.constants import BACKLOG_TAKEN, FIELD_BACKLOG
 from .messages import MESSAGES_SECTION
 from .model import QUESTION_PATTERN, UNANSWERED_MARK, Task, TaskParseError, parse_task, render_task
 
@@ -33,8 +32,7 @@ def merge_task_texts(*, base: str, ours: str, theirs: str) -> str | None:
     side. When both changed it: Log and Messages keep every line from both, in time order;
     Feedback keeps both sides' lines; Needs you keeps each question once, answered if either
     side answered it, and drops a question either side removed; anything else comes from the
-    side whose `updated_at` is later. A side where a session took the task counts as the later
-    one, so a card the runner was still writing does not replace the session's.
+    side whose `updated_at` is later.
     """
     try:
         mine = parse_task(text=ours, source="ours")
@@ -46,8 +44,6 @@ def merge_task_texts(*, base: str, ours: str, theirs: str) -> str | None:
     except TaskParseError:
         ancestor = None
     newer, older = (other, mine) if _is_later(first=other, second=mine) else (mine, other)
-    if _was_taken(task=older, ancestor=ancestor) and not _was_taken(task=newer, ancestor=ancestor):
-        newer, older = older, newer
     merged = newer.with_fields(fields=_merged_fields(ancestor=ancestor, newer=newer, older=older))
     for name in _section_order(newer=newer, older=older):
         text = _merged_section(
@@ -60,12 +56,6 @@ def merge_task_texts(*, base: str, ours: str, theirs: str) -> str | None:
         if text != merged.section(name=name) or name not in merged.section_names:
             merged = merged.with_section(name=name, text=text)
     return render_task(task=merged)
-
-
-def _was_taken(*, task: Task, ancestor: Task | None) -> bool:
-    """Whether a session took the task on this side since the two sides last agreed."""
-    before = ancestor.field(key=FIELD_BACKLOG) if ancestor is not None else ""
-    return task.field(key=FIELD_BACKLOG) == BACKLOG_TAKEN and before != BACKLOG_TAKEN
 
 
 def _stamp(*, text: str) -> datetime | None:

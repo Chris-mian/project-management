@@ -40,7 +40,9 @@ GO_BY_SESSION = ("hook", "request")
 # A task from one of these was handed over by Chris: its card is prepared at once. Every other
 # saved task gets one too, after the ones handed over and once no session is touching it.
 HANDED_OVER_SOURCES = frozenset({"t", "later", "dashboard", "missed", "slack", "sweep"})
-BACKLOG_QUIET_MINUTES = 60
+# A day, so the runner never writes a card while a session is still planning the same task: the
+# two machines see each other's edits only minutes later.
+BACKLOG_QUIET_HOURS = 24
 CODE_KIND = "code"
 CARD_SIZES = ("small", "big")
 

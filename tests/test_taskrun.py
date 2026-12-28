@@ -10,13 +10,14 @@ from pathlib import Path
 import pytest
 
 from spine.guard.worker import PHASE_CARD, PHASE_WORK
-from spine.task import _apply_card
+from spine.task import _apply_ask, _apply_card
 from spine.task.messages import add_message, unread
 from spine.task.model import Task
 from spine.task.store import SessionTasks, TaskStore, machine_name
 from spine.taskboard.board import waits_on_you
 from spine.taskrun.config import RunnerConfigError, load_config, parse_config
 from spine.taskrun.launch import ALWAYS_DENIED, LaunchError, LaunchSpec, build_command
+from spine.taskrun.results import CARD_FAILED_QUESTION
 from spine.taskrun.state import Run, RunStore
 from spine.taskrun.tick import Runner, plan_for, tick_lock
 
@@ -178,10 +179,10 @@ def test_a_task_nobody_handed_over_gets_its_card_once_it_is_quiet(
     source: str, has_session: bool
 ) -> None:
     task_id = _add(source=source).task_id
-    _age(task_id=task_id, hours=0.5)
+    _age(task_id=task_id, hours=20)
     touched = _stored(task_id=task_id)
     assert plan_for(task=touched, config=_config(), has_session=has_session, now=NOW) is None
-    _age(task_id=task_id, hours=2)
+    _age(task_id=task_id, hours=25)
     quiet = _stored(task_id=task_id)
     plan = plan_for(task=quiet, config=_config(), has_session=has_session, now=NOW)
     assert plan is not None and plan.phase == PHASE_CARD and plan.is_backlog
@@ -205,7 +206,7 @@ def test_backlog_cards_start_last_and_do_not_wait_on_chris(
     launcher = FakeLauncher()
     old = [_add(source="import", title=f"Old {number}").task_id for number in range(2)]
     for task_id in old:
-        _age(task_id=task_id, hours=2)
+        _age(task_id=task_id, hours=25)
     sent = _add().task_id
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert [spec.task_id for spec in launcher.started] == [sent, old[0]]
@@ -226,7 +227,7 @@ def test_backlog_cards_start_last_and_do_not_wait_on_chris(
 def _quiet_backlog(*, count: int) -> list[str]:
     ids = [_add(source="session", title=f"Old {number}").task_id for number in range(count)]
     for task_id in ids:
-        _age(task_id=task_id, hours=2)
+        _age(task_id=task_id, hours=25)
     return ids
 
 
@@ -295,8 +296,31 @@ def test_a_failed_rewrite_of_a_card_is_tried_again_on_a_reply(
             _say(task_id=task_id, text=text)
             _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD] * 3
+    assert "other shelf" in launcher.started[2].prompt, "the failed try had the correction"
     task = _stored(task_id=task_id)
     assert task.step == "card_ready" and task.open_question_count == 0
+    assert task.section(name="Feedback").count("other shelf") == 1
+
+
+def test_a_reply_revives_a_session_card_the_runner_left_a_failure_on() -> None:
+    task = _add(source="session").with_section(name="Card", text=CARD_TEXT)
+    task = task.with_fields(fields={"backlog": "taken", "run": "background"})
+    question = CARD_FAILED_QUESTION.format(detail="no model")
+    task = add_message(task=_apply_ask(task=task, question=question), author="you", text="again")
+    plan = plan_for(task=task, config=_config(), has_session=False, now=NOW)
+    assert plan is not None and plan.phase == PHASE_CARD
+
+
+@pytest.mark.parametrize("backlog", ["", "yes"])
+def test_a_session_card_on_a_task_chris_sent_leaves_it_the_runners(backlog: str) -> None:
+    task = _add().with_fields(fields={"backlog": backlog})
+    task = _apply_card(task=task, card="Goal: x", updates={"size": "big"})
+    # The runner's own fields arrive with the next sync.
+    task = task.with_fields(
+        fields={"run": "background", "step": "go", "go_by": f"dashboard {SINCE}"}
+    )
+    plan = plan_for(task=task, config=_config(), has_session=False, now=NOW)
+    assert plan is not None and plan.phase == PHASE_WORK
 
 
 def test_a_backlog_card_that_cannot_start_holds_back_the_rest(

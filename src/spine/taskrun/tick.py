@@ -49,7 +49,7 @@ from ..tasksweep.constants import DEFAULT_CLAUDE_PROJECTS_DIR
 from .api import is_runner_carried
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
-    BACKLOG_QUIET_MINUTES,
+    BACKLOG_QUIET_HOURS,
     BACKLOG_YES,
     CODE_KIND,
     DEFAULT_SANDBOX_READ,
@@ -182,7 +182,7 @@ def _is_card_due(*, task: Task, config: RunnerConfig, has_session: bool, now: da
     if not _is_backlog(task=task, has_session=has_session):
         return True
     touched = parse_stamp(text=task.updated_at)
-    return touched is not None and now - touched >= timedelta(minutes=BACKLOG_QUIET_MINUTES)
+    return touched is not None and now - touched >= timedelta(hours=BACKLOG_QUIET_HOURS)
 
 
 def _is_failed_backlog_card(*, task: Task) -> bool:
@@ -208,6 +208,21 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
     pending = tuple(message.text for message in unread(task=task))
     has_new_reply = bool(pending) and owner_message_count(task=task) > _failed_at(task=task)
     ours = is_runner_carried(task=task)
+    if (
+        task.step == TASK_STEP_NEEDS_YOU
+        and has_new_reply
+        and ((ours and not task.has_card) or (has_failed_card(task=task) and not task.go_by))
+    ):
+        # A reply on a task whose card failed asks for another try, whoever has the task. The
+        # failed try was given the earlier messages, so this one gets them all again.
+        return Plan(
+            task=task,
+            phase=PHASE_CARD,
+            messages=tuple(
+                message.text for message in messages(task=task) if message.author == AUTHOR_YOU
+            ),
+            is_backlog=_is_failed_backlog_card(task=task),
+        )
     if not task.has_card:
         if (
             task.step == TASK_STEP_SAVED
@@ -220,25 +235,13 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
                 messages=pending,
                 is_backlog=_is_backlog(task=task, has_session=has_session),
             )
-        # A reply on a task whose card failed asks for another try. The rest of the backlog
-        # stays held back until that try has worked.
-        if task.step == TASK_STEP_NEEDS_YOU and ours and has_new_reply:
-            return Plan(
-                task=task,
-                phase=PHASE_CARD,
-                messages=pending,
-                is_backlog=_is_failed_backlog_card(task=task),
-            )
         return None
     if not ours:
         return None
     if task.step in STEPS_BEFORE_GO:
         return Plan(task=task, phase=PHASE_CARD, messages=pending) if has_new_reply else None
     if not task.go_by:
-        # Work never starts without a go on file, whatever step the task says it is at. A reply
-        # after a failed rewrite of the card asks for that rewrite again.
-        if task.step == TASK_STEP_NEEDS_YOU and has_new_reply and has_failed_card(task=task):
-            return Plan(task=task, phase=PHASE_CARD, messages=pending)
+        # Work never starts without a go on file, whatever step the task says it is at.
         return None
     if task.step == TASK_STEP_GO:
         return Plan(task=task, phase=PHASE_WORK, messages=pending)
@@ -868,9 +871,9 @@ def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
     task = task.with_fields(fields=fields)
     if is_card and plan.task.has_card:
         # What he said about a card is what the next cards of this kind learn from.
-        for text in plan.messages:
+        for message in unread(task=plan.task):
             task = task.with_line_appended(
                 name=TASK_SECTION_FEEDBACK,
-                line=f"- {now_stamp()} {TASK_FEEDBACK_GENERAL_LINE}: {text}",
+                line=f"- {now_stamp()} {TASK_FEEDBACK_GENERAL_LINE}: {message.text}",
             )
     return task.with_log_entry(event=f"background {plan.phase} run started")

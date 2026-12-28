@@ -78,7 +78,7 @@ def test_the_merge_does_not_depend_on_which_side_is_ours() -> None:
         assert one.section(name=name) == two.section(name=name)
 
 
-def test_a_card_the_runner_was_writing_does_not_replace_the_sessions() -> None:
+def test_a_session_keeps_a_task_the_runner_was_carding_when_they_sync() -> None:
     before = "2026-12-28T10:00:00-05:00"
     base = _task(
         step="saved",
@@ -102,7 +102,6 @@ def test_a_card_the_runner_was_writing_does_not_replace_the_sessions() -> None:
         merged = merge_task_texts(base=base, ours=ours, theirs=theirs)
         assert merged is not None
         task = parse_task(text=merged)
-        assert task.card == "Goal: the session's" and task.field(key="runner_state") == ""
         assert not is_runner_carried(task=task)
 
 

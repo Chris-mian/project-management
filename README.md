@@ -130,7 +130,7 @@ prints what it would add.
 prepared without a session: `t <what you want>` or the board's add box. The card shows under
 "needs you"; nothing is changed until you say go. Tasks a session saved for later, and ones moved
 in from an old list, get a card too: one at a time, after the ones you sent, and once nothing
-has touched them for an hour. Those stay under "not started" with a `Go` button and do not count
+has touched them for a day. Those stay under "not started" with a `Go` button and do not count
 as waiting on you; a message on one has its card written, or rewritten, straight away. A go said
 inside a session is that session's to work on, not the runner's. After any other go the task runs in the background: a code task in its own worktree and branch, ending as a draft pull
 request; anything else (an investigation, a document, a review) ends as a written result. Either
