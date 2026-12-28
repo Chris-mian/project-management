@@ -981,12 +981,14 @@ def _folder_read_problem(*, tokens: list[str], context: _Context) -> str | None:
 
     Any folder counts, with or without a recursive flag: some commands, and the wrappers a
     user's own hooks put in front of them, search subfolders without being asked.
+    A folder above credentials counts even when this spelling of it does not exist, so the answer
+    is the same whether or not the disk tells upper from lower case.
     """
     searched = [
         path
         for token in _positionals(tokens=tokens[1:])
         for path in _expanded(word=token, cwd=context.cwd)
-        if _lexical(raw=path, cwd=context.cwd).is_dir()
+        if _lexical(raw=path, cwd=context.cwd).is_dir() or _holds_secrets(raw=path, cwd=context.cwd)
     ]
     if not searched and tokens[0] in RECURSIVE_READERS:
         searched = ["."]
