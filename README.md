@@ -145,7 +145,8 @@ spine taskrun status              # what is running on this machine
 ```
 
 A message before go redoes the card; one after go reaches the run that is working, or starts
-it again where it stopped.
+it again where it stopped. A go is for the card you saw: if another one syncs in before the run
+starts, the task asks for go again.
 
 A background run sits behind two walls that do not trust each other. `spine guard worker` is a
 hook on every tool call that refuses on any doubt: a card run only reads; a work run may edit

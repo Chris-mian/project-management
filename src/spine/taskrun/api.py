@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 
+from ..constants import TASK_STEP_GO
 from ..paths import spine_home
 from ..task.model import Task
 from .constants import (
@@ -18,6 +19,7 @@ from .constants import (
     FIELD_BACKLOG,
     FIELD_CLAIM,
     FIELD_CLAIM_SEEN,
+    FIELD_GO_CARD,
     FIELD_PREPARED_BY,
     FIELD_RUN,
     GO_BY_SESSION,
@@ -69,6 +71,13 @@ def is_runner_carried(*, task: Task) -> bool:
         or task.field(key=FIELD_RUN) == RUN_BACKGROUND
         or task.field(key=FIELD_PREPARED_BY) == PREPARED_BY_RUNNER
     )
+
+
+def is_go_outdated(*, task: Task) -> bool:
+    """Whether the go the runner is to start on was given for another card than the one here."""
+    approved = task.field(key=FIELD_GO_CARD)
+    is_to_start = task.step == TASK_STEP_GO and is_runner_carried(task=task)
+    return is_to_start and bool(approved) and approved != task.card_mark
 
 
 def kick_command() -> list[str]:

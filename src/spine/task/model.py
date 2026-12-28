@@ -6,6 +6,7 @@ renders back to the exact text it came from; a change rewrites only the lines it
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -44,6 +45,7 @@ KEY_PATTERN = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$")
 ID_PATTERN = re.compile(r"^([A-Za-z]+)(\d+)$")
 QUESTION_PATTERN = re.compile(r"^- \[( |x|X)\] (.*)$")
 UNANSWERED_MARK = " "
+CARD_MARK_CHARS = 12
 
 
 class TaskStep(StrEnum):
@@ -313,6 +315,11 @@ class Task:
     @property
     def card(self) -> str:
         return self.section(name=TASK_SECTION_CARD)
+
+    @property
+    def card_mark(self) -> str:
+        """A short mark of the card's text, for telling whether it is still the same card."""
+        return hashlib.sha256(self.card.strip().encode()).hexdigest()[:CARD_MARK_CHARS]
 
     @property
     def has_card(self) -> bool:

@@ -47,7 +47,13 @@ from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_nam
 from ..task.sync import sync
 from ..taskboard.board import parse_stamp
 from ..tasksweep.constants import DEFAULT_CLAUDE_PROJECTS_DIR
-from .api import has_new_claim, is_backlog_card, is_card_run_unwanted, is_runner_carried
+from .api import (
+    has_new_claim,
+    is_backlog_card,
+    is_card_run_unwanted,
+    is_go_outdated,
+    is_runner_carried,
+)
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     BACKLOG_QUIET_HOURS,
@@ -57,6 +63,7 @@ from .constants import (
     FIELD_BACKLOG,
     FIELD_CLAIM,
     FIELD_CLAIM_SEEN,
+    FIELD_GO_CARD,
     FIELD_MACHINE,
     FIELD_READ_BEFORE,
     FIELD_REPO,
@@ -128,6 +135,11 @@ SHORT_HASH_CHARS = 12
 NOTHING_TO_PUSH = "Nothing was pushed: the branch has no new commits."
 PUBLISH_FAILED = "The branch was not pushed: {reason}"
 REMOTE_PREFIX = "origin/"
+GO_OUTDATED_EVENT = "the go was for another card, so it is asked for again"
+NAME_PATTERN = re.compile(r"[\w.-]+")
+# A web or ssh address of a repository: host, owner, then the name.
+ADDRESS_PATTERN = re.compile(r"(?:\w+://[^/]+/|[\w.-]+@[\w.-]+:)[^/]+/(?P<name>[^/)>\]\"'`,;!?#]+)")
+WORD_EDGES = ".,;:!?()[]{}<>\"'`*/"
 
 
 def read_roots(*, config: RunnerConfig) -> tuple[str, ...]:
@@ -196,22 +208,34 @@ def _is_failed_backlog_card(*, task: Task) -> bool:
     return is_backlog_card(task=task) and task.step == TASK_STEP_NEEDS_YOU and not task.go_by
 
 
+def _names_in(*, text: str, known: set[str]) -> set[str]:
+    """What a text names as a repository, in lower case: every known name that stands on its own,
+    and the repository of every address, known or not. The rest of an address names nothing."""
+    names: set[str] = set()
+    for word in text.lower().split():
+        if "/" not in word:
+            names |= {part.strip(".") for part in NAME_PATTERN.findall(word)} & known
+            continue
+        address = ADDRESS_PATTERN.search(word)
+        if address is not None:
+            names.add(address["name"].rstrip(".").removesuffix(".git"))
+            continue
+        # `owner/name`, or two names with a slash between them.
+        owner, _, name = word.strip(WORD_EDGES).partition("/")
+        name = name.removesuffix(".git")
+        if name in known:
+            names |= {name} | ({owner} & known)
+    return names
+
+
 def _repo_named_in(*, texts: tuple[str, ...], config: RunnerConfig) -> str:
-    """The repository the latest text to name any names, or empty when it names several. A name
-    counts only whole, but for the `.git` that ends a repository's address, and not with more
-    of an address after it: it may be the owner of another repository."""
+    """The repository the latest text to name any names, or empty when it names several or one
+    this runner does not know."""
+    keys = {repo.key.lower(): repo.key for repo in config.repos}
     for text in reversed(texts):
-        named = [
-            repo.key
-            for repo in config.repos
-            if re.search(
-                rf"(?<![\w.-]){re.escape(repo.key)}(?:\.git)?(?!\.*[\w-]|/\S)",
-                text,
-                re.IGNORECASE,
-            )
-        ]
-        if named:
-            return named[0] if len(named) == 1 else ""
+        names = _names_in(text=text, known=set(keys))
+        if names:
+            return keys.get(names.pop(), "") if len(names) == 1 else ""
     return ""
 
 
@@ -271,6 +295,8 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
         # Work never starts without a go on file, whatever step the task says it is at.
         return None
     if task.step == TASK_STEP_GO:
+        if is_go_outdated(task=task):
+            return None
         return Plan(task=task, phase=PHASE_WORK, messages=pending)
     if task.step in STEPS_AFTER_GO and has_new_reply:
         return Plan(task=task, phase=PHASE_WORK, messages=pending, is_resume=True)
@@ -376,6 +402,7 @@ class Runner:
                 self._settle_finished(report=report)
                 self._recover_lost(report=report)
                 self._hand_over_leftovers(report=report)
+                self._ask_go_again(report=report)
                 self._start_waiting(report=report)
                 self._warm_guard()
                 if not again.exists():
@@ -616,6 +643,20 @@ class Runner:
                 settle_leftovers(store=self.store, task_id=task.task_id)
                 report.note(text=f"{task.task_id}: a session has it, card run closed")
 
+    def _ask_go_again(self, *, report: TickReport) -> None:
+        """A go given for another card than the one now on file is asked for again."""
+
+        def change(task: Task) -> Task:
+            if not is_go_outdated(task=task):
+                return task
+            fields = {"step": TASK_STEP_CARD_READY, "go_by": "", FIELD_GO_CARD: ""}
+            return task.with_fields(fields=fields).with_log_entry(event=GO_OUTDATED_EVENT)
+
+        for task in self.store.open_tasks():
+            if is_go_outdated(task=task):
+                self.store.edit(task_id=task.task_id, message=GO_OUTDATED_EVENT, change=change)
+                report.note(text=f"{task.task_id}: {GO_OUTDATED_EVENT}")
+
     def _results_dir(self, *, task_id: str) -> Path:
         return tasks_dir() / RESULTS_DIR_NAME / task_id
 
@@ -704,14 +745,20 @@ class Runner:
         return True
 
     def _is_still_planned(self, *, plan: Plan) -> bool:
-        """Whether the task as it is on file now still asks for this run. Making a worktree takes
-        a while, and a session may have been told to go meanwhile."""
+        """Whether the task as it is on file now still asks for this same run. Making a worktree
+        takes a while, and a go, a reply or another card may have come in meanwhile; the next
+        pass plans with those."""
         task = self.store.get(task_id=plan.task.task_id)
         if task is None:
             return False
         has_session = bool(self.sessions.sessions_for(task_id=task.task_id))
         current = plan_for(task=task, config=self.config, has_session=has_session, now=self.now)
-        return current is not None and current.phase == plan.phase
+        return (
+            current is not None
+            and current.phase == plan.phase
+            and current.messages == plan.messages
+            and current.task.card == plan.task.card
+        )
 
     def _with_repo(self, *, plan: Plan) -> Plan:
         """The plan with the repository a reply names, for code work whose card has none: a card

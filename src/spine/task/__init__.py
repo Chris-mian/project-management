@@ -49,6 +49,7 @@ from ..constants import (
 )
 from ..taskrun.constants import (
     FIELD_CLAIM,
+    FIELD_GO_CARD,
     FIELD_STATE,
     STATE_WORKING,
 )
@@ -287,7 +288,7 @@ def _handle_card(args: argparse.Namespace) -> int:
 
 
 def _apply_go(*, task: Task, by: str) -> Task:
-    task = task.with_fields(fields={"go_by": f"{by} {now_stamp()}"})
+    task = task.with_fields(fields={"go_by": f"{by} {now_stamp()}", FIELD_GO_CARD: task.card_mark})
     if task.step in TASK_PRE_GO_STEPS:
         task = task.with_fields(fields={"step": TASK_STEP_GO})
     return task.with_log_entry(event=f"go from {by}")

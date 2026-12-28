@@ -829,6 +829,58 @@ def test_a_hard_stop_from_an_older_version_goes_once_a_session_has_the_task(
     assert (task.card, task.step, task.open_question_count) == ("Goal: mine", "card_ready", 0)
 
 
+def test_a_go_for_another_card_than_the_one_on_file_is_asked_for_again(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    TaskStore().edit(task_id=task_id, message="card", change=_session_card)
+    TaskStore().update(task_id=task_id, kind="doc")
+    path = TaskStore().path_for(task_id=task_id)
+    base = path.read_text(encoding="utf-8")
+    laptop = _apply_card(task=_stored(task_id=task_id), card="Goal: production", updates={})
+    assert main(["task", "go", "--id", task_id, "--by", "dashboard"]) == 0
+    assert _synced(task_id=task_id, base=base, laptop=laptop).step == "go"
+    TaskStore().edit(
+        task_id=task_id,
+        message="sync",
+        change=lambda task: task.with_section(name="Card", text="Goal: production"),
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert (task.step, task.go_by) == ("card_ready", "") and not launcher.started
+    assert main(["task", "go", "--id", task_id, "--by", "dashboard"]) == 0
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert "Goal: production" in launcher.started[0].prompt
+
+
+def test_a_reply_that_comes_in_while_the_run_is_made_ready_is_planned_with(
+    isolated_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launcher = FakeLauncher()
+    config = _config(repo_path=tmp_path / "widgets")
+    task_id = _add().task_id
+    fields = {"step": "go", "go_by": f"dashboard {SINCE}", "kind": "code", "repo": "widgets"}
+    TaskStore().edit(
+        task_id=task_id,
+        message="go",
+        change=lambda task: _session_card(task).with_fields(fields=fields),
+    )
+    replies = ["use staging"]
+
+    def slow_worktree(**_: object) -> tuple[Path, str]:
+        if replies:
+            _say(task_id=task_id, text=replies.pop())
+        return tmp_path / "tree", "task/box"
+
+    monkeypatch.setattr("spine.taskrun.tick.ensure_worktree", slow_worktree)
+    monkeypatch.setattr("spine.taskrun.tick.git_internals", lambda **_: ())
+    _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
+    assert not launcher.started
+    _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
+    assert "use staging" in launcher.started[0].prompt
+
+
 def test_a_run_still_going_when_a_session_card_gets_go_does_not_replace_it(
     isolated_env: Path, tmp_path: Path
 ) -> None:
@@ -921,6 +973,14 @@ def test_a_hard_stop_on_a_backlog_card_holds_back_the_rest(
         (("https://example.com/widgets/tools.git",), ""),
         (("https://example.com/widgets/.tools.git",), ""),
         (("https://example.com/widgets/%67ears.git",), ""),
+        (("https://example.com/acme/gears/tree/widgets",), "gears"),
+        (("use gears", "no, https://example.com/acme/other.git"), ""),
+        (("git@example.com:acme/widgets.git, please",), "widgets"),
+        (("(https://example.com/acme/widgets.v2)",), "widgets.v2"),
+        (("acme/widgets",), "widgets"),
+        (("widgets/gears",), ""),
+        (("use gears, the file is src/widgets/box.py",), "gears"),
+        (("**widgets**: it's widgets's bug",), "widgets"),
         (("https://example.com/acme/widgets/",), "widgets"),
     ],
 )

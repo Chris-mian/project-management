@@ -36,6 +36,8 @@ BACKLOG_YES = "yes"
 # until Go is pressed on one the owner had sent, which hands it to the runner.
 FIELD_CLAIM = "session_claim"
 FIELD_CLAIM_SEEN = "runner_claim_seen"
+# The mark of the card a go was given for. A sync can bring another card in under that go.
+FIELD_GO_CARD = "go_card"
 # `messages_read` as it was before the runner's card runs. A session that takes the task is
 # given those messages again: the runner's card, which had them, may not be the one that stays.
 FIELD_READ_BEFORE = "runner_read_before"
