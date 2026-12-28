@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from spine.guard.worker import PHASE_CARD, PHASE_WORK
-from spine.task import _apply_ask, _apply_card, _apply_start
+from spine.task import _apply_answer, _apply_ask, _apply_card, _apply_start
 from spine.task.merge import merge_task_texts
 from spine.task.messages import add_message, unread
 from spine.task.model import Task, parse_task, render_task
@@ -634,6 +634,32 @@ def test_a_session_card_on_a_sent_task_and_its_correction_outlast_a_card_run(
     assert launcher.started[1].policy.phase == PHASE_WORK
 
 
+def test_a_failure_answered_from_the_command_line_still_leads_to_go(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    for text, structured in (("other shelf", _card_output()), ("", None)):
+        launcher.finish(runs=RunStore(), task_id=task_id, structured=structured)
+        _runner(launcher=launcher, tmp_path=tmp_path).tick()
+        if text:
+            _say(task_id=task_id, text=text)
+            _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().edit(
+        task_id=task_id,
+        message="answer",
+        change=lambda task: _apply_answer(task=task, number=1, answer="try again"),
+    )
+    assert _stored(task_id=task_id).step == "working"
+    _say(task_id=task_id, text="try again")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert _stored(task_id=task_id).step == "card_ready"
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD] * 3
+
+
 def test_a_run_still_going_when_a_session_card_gets_go_does_not_replace_it(
     isolated_env: Path, tmp_path: Path
 ) -> None:
@@ -716,12 +742,14 @@ def test_a_hard_stop_on_a_backlog_card_holds_back_the_rest(
         (("use widgets", "use gears instead of widgets"), ""),
         (("use widgets", "no, gears"), "gears"),
         (("the widgets-old one",), ""),
+        (("widgets.v2",), "widgets.v2"),
+        (("It is widgets.",), "widgets"),
     ],
 )
 def test_the_latest_reply_that_names_a_repository_decides(
     replies: tuple[str, ...], named: str
 ) -> None:
-    repos = {"widgets": {"path": "/w"}, "gears": {"path": "/g"}}
+    repos = {name: {"path": f"/{name}"} for name in ("widgets", "widgets.v2", "gears")}
     config = parse_config(text=json.dumps({"repos": repos}))
     assert _repo_named_in(texts=replies, config=config) == named
 
@@ -788,7 +816,7 @@ def test_no_work_starts_without_a_go_or_on_a_go_said_in_a_session(step: str, go_
     task = add_message(task=task, author="you", text="also the lid")
     plan = plan_for(task=task, config=_config(), has_session=False, now=NOW)
     # Before go, a reply to a question has the card written again. It never starts the work.
-    is_card_redone = step == "needs_you" and not go_by
+    is_card_redone = step in ("needs_you", "working") and not go_by
     assert (plan.phase if plan else None) == (PHASE_CARD if is_card_redone else None)
 
 

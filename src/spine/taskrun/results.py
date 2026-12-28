@@ -26,7 +26,7 @@ from ..task import _apply_answer, _apply_ask
 from ..task.messages import MESSAGES_READ_FIELD
 from ..task.model import Task
 from ..task.store import TaskStore
-from .api import has_new_claim
+from .api import has_new_claim, is_stopped_before_go
 from .constants import (
     CARD_SIZES,
     FAILURE_DETAIL_MAX_CHARS,
@@ -201,7 +201,7 @@ def settle_leftovers(*, store: TaskStore, task_id: str) -> Task:
 
 def _with_card(*, task: Task, output: RunOutput) -> Task:
     structured = output.structured
-    if task.step == TASK_STEP_NEEDS_YOU and not task.go_by:
+    if is_stopped_before_go(task=task):
         # The try before this one failed or hit a hard stop, and asked him about it. His reply
         # and this card settle that.
         task = _with_answered(
