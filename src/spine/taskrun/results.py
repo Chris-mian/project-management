@@ -26,7 +26,7 @@ from ..task import _apply_answer, _apply_ask
 from ..task.messages import MESSAGES_READ_FIELD
 from ..task.model import Task
 from ..task.store import TaskStore
-from .api import has_new_claim, is_session_held
+from .api import has_new_claim
 from .constants import (
     CARD_SIZES,
     FAILURE_DETAIL_MAX_CHARS,
@@ -251,7 +251,7 @@ def settle_card(*, store: TaskStore, task_id: str, output: RunOutput) -> Task:
         problem = card_problem(structured=output.structured)
 
     def change(task: Task) -> Task:
-        if is_session_held(task=task):
+        if has_new_claim(task=task):
             return _dropped(task=task, event="card dropped: a session has the task")
         if problem is not None:
             return _failed(
@@ -325,7 +325,7 @@ def settle_failure(
 
     def change(task: Task) -> Task:
         task = task.with_fields(fields=fields or {})
-        if is_card and is_session_held(task=task):
+        if is_card and has_new_claim(task=task):
             return _dropped(task=task, event=event)
         return _failed(task=task, question=question, detail=detail, event=event)
 

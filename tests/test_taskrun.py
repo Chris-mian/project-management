@@ -634,6 +634,75 @@ def test_a_session_card_on_a_sent_task_and_its_correction_outlast_a_card_run(
     assert launcher.started[1].policy.phase == PHASE_WORK
 
 
+def test_a_run_still_going_when_a_session_card_gets_go_does_not_replace_it(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    TaskStore().edit(
+        task_id=task_id,
+        message="sync",
+        change=lambda task: _session_card(task).with_fields(
+            fields={"step": "go", "go_by": f"dashboard {SINCE}", "kind": "doc"}
+        ),
+    )
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert (task.card, task.step) == ("Goal: mine", "working")
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_CARD, PHASE_WORK]
+
+
+def test_a_reply_that_names_the_repository_starts_a_session_written_code_card(
+    isolated_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launcher = FakeLauncher()
+    monkeypatch.setattr(
+        "spine.taskrun.tick.ensure_worktree", lambda **_: (tmp_path / "tree", "task/box")
+    )
+    monkeypatch.setattr("spine.taskrun.tick.git_internals", lambda **_: ())
+    config = _config(repo_path=tmp_path / "widgets")
+    task_id = _add().task_id
+    TaskStore().edit(
+        task_id=task_id,
+        message="go",
+        change=lambda task: _session_card(task).with_fields(
+            fields={"step": "go", "go_by": f"dashboard {SINCE}", "kind": "code"}
+        ),
+    )
+    _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
+    asked = _stored(task_id=task_id)
+    assert asked.step == "needs_you" and "widgets" in asked.questions()[0][1]
+    _say(task_id=task_id, text="it is in Widgets, thanks")
+    _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert (task.step, task.field(key="repo")) == ("working", "widgets")
+    assert [spec.policy.phase for spec in launcher.started] == [PHASE_WORK]
+
+
+def test_a_hard_stop_on_a_backlog_card_holds_back_the_rest(
+    isolated_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launcher = FakeLauncher()
+    config = replace(_config(), trust="full")
+    monkeypatch.setattr("spine.taskrun.tick.hard_stops_logged", lambda log_path: ("a query",))
+    first, second = _quiet_backlog(count=2)
+    _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=first, structured=_card_output())
+    _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
+    assert _stored(task_id=first).has_card and _stored(task_id=first).step == "needs_you"
+    assert [spec.task_id for spec in launcher.started] == [first]
+    monkeypatch.setattr("spine.taskrun.tick.hard_stops_logged", lambda log_path: ())
+    _say(task_id=first, text="use the snapshot")
+    _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
+    assert [spec.task_id for spec in launcher.started] == [first, first]
+    launcher.finish(runs=RunStore(), task_id=first, structured=_card_output())
+    _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
+    assert _stored(task_id=first).step == "card_ready"
+    assert [spec.task_id for spec in launcher.started] == [first, first, second]
+
+
 def test_go_on_a_sent_task_starts_it_even_if_the_runner_never_had_it() -> None:
     task = _session_card(_add()).with_fields(
         fields={"step": "go", "go_by": f"dashboard {SINCE}", "owner": "laptop:s1"}

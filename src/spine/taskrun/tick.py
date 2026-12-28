@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import shutil
 import uuid
 from collections.abc import Callable, Iterator
@@ -46,7 +47,7 @@ from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_nam
 from ..task.sync import sync
 from ..taskboard.board import parse_stamp
 from ..tasksweep.constants import DEFAULT_CLAUDE_PROJECTS_DIR
-from .api import has_new_claim, is_backlog_card, is_runner_carried, is_session_held
+from .api import has_new_claim, is_backlog_card, is_runner_carried
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     BACKLOG_QUIET_HOURS,
@@ -191,7 +192,21 @@ def _is_card_due(*, task: Task, config: RunnerConfig, has_session: bool, now: da
 
 
 def _is_failed_backlog_card(*, task: Task) -> bool:
-    return is_backlog_card(task=task) and task.step == TASK_STEP_NEEDS_YOU and not task.has_card
+    """Whether a backlog card waits on the owner: it failed, or its run hit a hard stop."""
+    return is_backlog_card(task=task) and task.step == TASK_STEP_NEEDS_YOU and not task.go_by
+
+
+def _repo_named_in(*, texts: tuple[str, ...], config: RunnerConfig) -> str:
+    """The one repository the latest text to name just one names, or empty."""
+    for text in reversed(texts):
+        named = [
+            repo.key
+            for repo in config.repos
+            if re.search(rf"(?<![\w-]){re.escape(repo.key)}(?![\w-])", text, re.IGNORECASE)
+        ]
+        if len(named) == 1:
+            return named[0]
+    return ""
 
 
 def _failed_at(*, task: Task) -> int:
@@ -532,7 +547,7 @@ class Runner:
         def change(current: Task) -> Task:
             if current.step in TASK_CLOSED_STEPS:
                 return current.with_log_entry(event="hard stops arrived after the task closed")
-            if is_card and is_session_held(task=current):
+            if is_card and has_new_claim(task=current):
                 return current.with_log_entry(event="hard stops of a dropped card run")
             for what in stopped:
                 current = _apply_ask(task=current, question=HARD_STOP_QUESTION.format(what=what))
@@ -640,6 +655,7 @@ class Runner:
     def _start(self, *, plan: Plan, report: TickReport) -> bool:
         task_id = plan.task.task_id
         is_card = plan.phase == PHASE_CARD
+        plan = plan if is_card else self._with_repo(plan=plan)
         try:
             spec = self._card_spec(plan=plan) if is_card else self._work_spec(plan=plan)
             run = self.launcher.start(
@@ -669,6 +685,23 @@ class Runner:
         )
         report.note(text=f"{task_id}: {plan.phase} run started")
         return True
+
+    def _with_repo(self, *, plan: Plan) -> Plan:
+        """The plan with the repository a reply names, for code work whose card has none: a card
+        a session wrote says it only in words."""
+        task = plan.task
+        is_known = self.config.repo(key=task.field(key=FIELD_REPO)) is not None
+        if task.kind != CODE_KIND or is_known:
+            return plan
+        key = _repo_named_in(texts=plan.messages, config=self.config)
+        if not key:
+            return plan
+        named = self.store.edit(
+            task_id=task.task_id,
+            message="repository named",
+            change=lambda current: current.with_fields(fields={FIELD_REPO: key}),
+        )
+        return replace(plan, task=named)
 
     def _default_cwd(self) -> Path:
         return self.config.default_cwd or Path.home()
@@ -756,9 +789,10 @@ class Runner:
         )
         if task.kind == CODE_KIND:
             if repo is None:
+                known = ", ".join(sorted(repo.key for repo in self.config.repos)) or "none yet"
                 raise LaunchError(
                     f"the card names no repository this runner knows ({repo_key or 'none'}). "
-                    "Reply with the repository, or add it to task-runner.json."
+                    f"Reply with one of these: {known}. Or add it to task-runner.json."
                 )
             cwd, branch = ensure_worktree(repo=repo, task=task, prefix=self.config.branch_prefix)
             worktree, base, bash_allow = str(cwd), repo.base, repo.bash_allow
