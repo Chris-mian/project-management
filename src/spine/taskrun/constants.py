@@ -35,8 +35,8 @@ BACKLOG_YES = "yes"
 # when it started. A claim the runner has not seen was made since: the session has the task.
 FIELD_CLAIM = "session_claim"
 FIELD_CLAIM_SEEN = "runner_claim_seen"
-# `messages_read` as it was before the card runs that have not produced a card yet. A run whose
-# card is dropped gives its messages back, so the session still gets them.
+# `messages_read` as it was before the runner's card runs. A session that takes the task is
+# given those messages again: the runner's card, which had them, may not be the one that stays.
 FIELD_READ_BEFORE = "runner_read_before"
 # `go_by` starts with one of these when the go came from Chris's words inside a session, which
 # then does the work: `hook` when he said go, `request` when his message asked for the work.

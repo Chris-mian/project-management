@@ -90,11 +90,12 @@ from .results import (
     HARD_STOP_QUESTION,
     RunOutput,
     has_failed_card,
-    is_failure_outdated,
+    has_leftovers,
+    is_taken_back,
     read_output,
     settle_card,
     settle_failure,
-    settle_outdated_failure,
+    settle_leftovers,
     settle_work,
 )
 from .state import Run, RunStore
@@ -216,7 +217,7 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
     if (
         task.step == TASK_STEP_NEEDS_YOU
         and has_new_reply
-        and not is_failure_outdated(task=task)
+        and not has_leftovers(task=task)
         and (
             (is_ours_to_card and not (task.has_card and task.go_by))
             or (has_failed_card(task=task) and not task.go_by)
@@ -361,7 +362,7 @@ class Runner:
                 again.unlink(missing_ok=True)
                 self._settle_finished(report=report)
                 self._recover_lost(report=report)
-                self._close_outdated_failures(report=report)
+                self._hand_over_leftovers(report=report)
                 self._start_waiting(report=report)
                 self._warm_guard()
                 if not again.exists():
@@ -519,13 +520,15 @@ class Runner:
         except TaskNotFoundError:
             report.note(text=f"{run.task_id}: its task file is gone; result dropped")
             return
-        task = self._ask_about_hard_stops(task_id=run.task_id) or task
+        is_card = run.phase == PHASE_CARD
+        task = self._ask_about_hard_stops(task_id=run.task_id, is_card=is_card) or task
         self._sync_results(task_id=run.task_id)
         report.note(text=f"{run.task_id}: {run.phase} run filed, now {task.step}")
 
-    def _ask_about_hard_stops(self, *, task_id: str) -> Task | None:
+    def _ask_about_hard_stops(self, *, task_id: str, is_card: bool) -> Task | None:
         """Under full trust, each hard stop a run hit becomes a question for the owner, so the
-        task waits whatever the run itself reported. The log is cleared once that is filed."""
+        task waits whatever the run itself reported. The log is cleared once that is filed. A
+        card run a session took the task from asks nothing."""
         if not self.config.is_full_trust:
             return None
         log_path = self.runs.work_dir(task_id=task_id) / GUARD_LOG_FILE_NAME
@@ -537,6 +540,8 @@ class Runner:
         def change(current: Task) -> Task:
             if current.step in TASK_CLOSED_STEPS:
                 return current.with_log_entry(event="hard stops arrived after the task closed")
+            if is_card and is_taken_back(task=current):
+                return current.with_log_entry(event="hard stops of a dropped card run")
             for what in stopped:
                 current = _apply_ask(task=current, question=HARD_STOP_QUESTION.format(what=what))
             return current.with_log_entry(event=f"background run hit {len(stopped)} hard stop(s)")
@@ -568,7 +573,7 @@ class Runner:
             )
         except TaskNotFoundError:
             return
-        self._ask_about_hard_stops(task_id=task_id)
+        self._ask_about_hard_stops(task_id=task_id, is_card=is_card)
 
     def _recover_lost(self, *, report: TickReport) -> None:
         """A task marked as running here with no run on file would otherwise wait forever."""
@@ -584,11 +589,11 @@ class Runner:
             )
             report.note(text=f"{task.task_id}: {RUN_GONE_DETAIL}")
 
-    def _close_outdated_failures(self, *, report: TickReport) -> None:
+    def _hand_over_leftovers(self, *, report: TickReport) -> None:
         for task in self.store.open_tasks():
-            if is_failure_outdated(task=task):
-                settle_outdated_failure(store=self.store, task_id=task.task_id)
-                report.note(text=f"{task.task_id}: a session wrote the card, failure closed")
+            if has_leftovers(task=task):
+                settle_leftovers(store=self.store, task_id=task.task_id)
+                report.note(text=f"{task.task_id}: a session has it, card run closed")
 
     def _results_dir(self, *, task_id: str) -> Path:
         return tasks_dir() / RESULTS_DIR_NAME / task_id

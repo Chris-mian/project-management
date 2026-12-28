@@ -26,7 +26,7 @@ from ..task import _apply_answer, _apply_ask
 from ..task.messages import MESSAGES_READ_FIELD
 from ..task.model import Task
 from ..task.store import TaskStore
-from .api import has_new_claim, is_session_held
+from .api import has_new_claim, is_runner_carried, is_session_held
 from .constants import (
     BACKLOG_YES,
     CARD_SIZES,
@@ -54,6 +54,8 @@ HARD_STOP_OPENING = "A hard stop kept the background run from doing this:"
 HARD_STOP_QUESTION = (
     HARD_STOP_OPENING + " {what}. If it should happen, do it yourself, then reply on this task."
 )
+# What a card run may ask before go.
+CARD_QUESTION_OPENINGS = (CARD_FAILED_OPENING, HARD_STOP_OPENING)
 WORK_FAILED_QUESTION = (
     "The background run stopped before it finished: {detail} "
     "Reply on this task to have it continue."
@@ -142,7 +144,7 @@ def has_failed_card(*, task: Task) -> bool:
     )
 
 
-def _is_taken_back(*, task: Task) -> bool:
+def is_taken_back(*, task: Task) -> bool:
     """Whether a session took the task while the runner was writing its card. A task Chris sent
     is taken back only from a card run nobody asked for."""
     is_unasked = has_new_claim(task=task) and task.field(key=FIELD_BACKLOG) == BACKLOG_YES
@@ -163,19 +165,19 @@ def _step_without_failure(*, task: Task) -> str:
         # Approved on the board, and no work run has had it yet: still to be started.
         is_to_start = not task.go_by.startswith(GO_BY_SESSION) and not task.field(key=FIELD_SESSION)
         return TASK_STEP_GO if is_to_start else TASK_STEP_WORKING
-    if task.owner and task.size != TASK_SIZE_BIG:
+    if task.owner and task.size != TASK_SIZE_BIG and not is_runner_carried(task=task):
         return TASK_STEP_WORKING
     return TASK_STEP_CARD_READY if task.has_card else TASK_STEP_SAVED
 
 
 def _dropped(*, task: Task, event: str) -> Task:
-    """The task as the session has it: no card from the run, no question about a failed one,
-    and the messages the run was given unread again."""
-    if has_failed_card(task=task):
+    """The task as the session has it: no card from the run, no question about one, and the
+    messages the run was given unread again. After go a hard stop is about the work."""
+    openings = (CARD_FAILED_OPENING,) if task.go_by else CARD_QUESTION_OPENINGS
+    closed = _with_answered(task=task, openings=openings, answer=CARD_CLAIMED_ANSWER)
+    if closed.open_question_count < task.open_question_count:
         was_waiting = task.step == TASK_STEP_NEEDS_YOU
-        task = _with_answered(
-            task=task, openings=(CARD_FAILED_OPENING,), answer=CARD_CLAIMED_ANSWER
-        )
+        task = closed
         if was_waiting and not task.open_question_count:
             task = task.with_fields(fields={"step": _step_without_failure(task=task)})
     read_before = task.field(key=FIELD_READ_BEFORE)
@@ -185,22 +187,27 @@ def _dropped(*, task: Task, event: str) -> Task:
     return _cleared(task=task).with_fields(fields=fields).with_log_entry(event=event)
 
 
-def is_failure_outdated(*, task: Task) -> bool:
-    """Whether a session has taken a carded task the runner still asks about failing to card.
-    A late sync can bring the two together at any step."""
-    return task.has_card and has_new_claim(task=task) and has_failed_card(task=task)
+def has_leftovers(*, task: Task) -> bool:
+    """Whether a session has taken the task and something of the runner's card runs is still on
+    it: a question, or messages only the runner was given. However those runs ended, and
+    whichever side synced last, the session is owed both."""
+    if not has_new_claim(task=task) or task.field(key=FIELD_STATE):
+        return False
+    if is_session_held(task=task):
+        return has_failed_card(task=task) or bool(task.field(key=FIELD_READ_BEFORE))
+    # Chris sent this one, so the runner still has it: only a card it need not write is closed.
+    return task.has_card and has_failed_card(task=task)
 
 
-def settle_outdated_failure(*, store: TaskStore, task_id: str) -> Task:
-    """Close that question and keep the card. The messages the failed run was given are unread
-    again, for whoever has the task."""
+def settle_leftovers(*, store: TaskStore, task_id: str) -> Task:
+    """Close the runner's questions about the card and give its messages back, once."""
 
     def change(task: Task) -> Task:
-        if not is_failure_outdated(task=task):
+        if not has_leftovers(task=task):
             return task
-        return _dropped(task=task, event="failed card closed: a session has the card")
+        return _dropped(task=task, event="card run closed: a session has the task")
 
-    return store.edit(task_id=task_id, message="failed card closed", change=change)
+    return store.edit(task_id=task_id, message="card run closed", change=change)
 
 
 def _with_card(*, task: Task, output: RunOutput) -> Task:
@@ -210,7 +217,7 @@ def _with_card(*, task: Task, output: RunOutput) -> Task:
         # and this card settle that.
         task = _with_answered(
             task=task,
-            openings=(CARD_FAILED_OPENING, HARD_STOP_OPENING),
+            openings=CARD_QUESTION_OPENINGS,
             answer=CARD_FAILED_ANSWER,
         )
         # He replied to get this card, so it waits on him like any he asked for.
@@ -222,7 +229,6 @@ def _with_card(*, task: Task, output: RunOutput) -> Task:
         FIELD_PREPARED_BY: PREPARED_BY_RUNNER,
         FIELD_RUN: RUN_BACKGROUND,
         FIELD_STATE: "",
-        FIELD_READ_BEFORE: "",
     }
     title = " ".join(_text(structured=structured, key="title").split())[:TASK_MAX_TITLE_CHARS]
     if title:
@@ -256,7 +262,7 @@ def settle_card(*, store: TaskStore, task_id: str, output: RunOutput) -> Task:
         problem = card_problem(structured=output.structured)
 
     def change(task: Task) -> Task:
-        if _is_taken_back(task=task):
+        if is_taken_back(task=task):
             return _dropped(task=task, event="card dropped: a session has the task")
         if problem is not None:
             return _failed(
@@ -330,7 +336,7 @@ def settle_failure(
 
     def change(task: Task) -> Task:
         task = task.with_fields(fields=fields or {})
-        if is_card and _is_taken_back(task=task):
+        if is_card and is_taken_back(task=task):
             return _dropped(task=task, event=event)
         return _failed(task=task, question=question, detail=detail, event=event)
 

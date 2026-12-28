@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -532,12 +533,71 @@ def test_a_board_go_survives_a_late_failure_of_the_first_card(
     assert _stored(task_id=task.task_id).open_question_count == 0
 
 
-def test_a_reply_retries_a_failed_card_on_a_task_a_session_started_without_one() -> None:
-    task = _add(source="session").with_fields(fields={"session_claim": "c1", "run": "background"})
+@pytest.mark.parametrize("asked", [CARD_FAILED_QUESTION.format(detail="no model"), ""])
+@pytest.mark.parametrize("has_card", [True, False])
+def test_a_session_gets_what_the_runner_left_however_its_runs_ended(
+    isolated_env: Path, tmp_path: Path, asked: str, has_card: bool
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add(source="import").task_id
+    _say(task_id=task_id, text="staging only")
+
+    def after_sync(task: Task) -> Task:
+        task = _session_card(task) if has_card else task
+        task = _apply_ask(task=task, question=asked) if asked else task
+        return task.with_fields(
+            fields={
+                "session_claim": "c1",
+                "run": "background",
+                "messages_read": "1",
+                "runner_read_before": "0",
+            }
+        )
+
+    TaskStore().edit(task_id=task_id, message="sync", change=after_sync)
+    for _pass in range(2):
+        _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert [message.text for message in unread(task=task)] == ["staging only"]
+    assert task.step == ("card_ready" if has_card else "saved")
+    assert task.open_question_count == 0 and not launcher.started
+
+
+def test_a_dropped_card_run_asks_nothing_about_its_hard_stops(
+    isolated_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launcher = FakeLauncher()
+    config = replace(_config(), trust="full")
+    monkeypatch.setattr("spine.taskrun.tick.hard_stops_logged", lambda log_path: ("a query",))
+    task_id = _quiet_backlog(count=1)[0]
+    _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
+    TaskStore().edit(
+        task_id=task_id,
+        message="start",
+        change=lambda task: _apply_start(task=task, updates={"size": "big"}, session_id="s1"),
+    )
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    _runner(launcher=launcher, config=config, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert (task.step, task.open_question_count) == ("saved", 0)
+
+
+def test_a_late_failure_on_a_sent_task_leaves_it_ready_for_go(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
     question = CARD_FAILED_QUESTION.format(detail="no model")
-    task = add_message(task=_apply_ask(task=task, question=question), author="you", text="again")
-    plan = plan_for(task=task, config=_config(), has_session=False, now=NOW)
-    assert plan is not None and plan.phase == PHASE_CARD
+
+    def after_sync(task: Task) -> Task:
+        updates = {"size": "small", "owner": "laptop:s1"}
+        task = _apply_start(task=task, updates=updates, session_id="s1")
+        task = _apply_card(task=task, card="Goal: mine", updates={})
+        return _apply_ask(task=task, question=question).with_fields(fields={"run": "background"})
+
+    TaskStore().edit(task_id=task_id, message="sync", change=after_sync)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert _stored(task_id=task_id).step == "card_ready"
 
 
 @pytest.mark.parametrize("backlog", ["", "yes"])
