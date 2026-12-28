@@ -12,14 +12,8 @@ import subprocess
 import sys
 
 from ..paths import spine_home
-from ..task.model import Task
-from ..task.store import TaskStore
 
 SHORT_HASH_CHARS = 12
-RUN_FIELD = "run"
-RUN_BACKGROUND = "background"
-RUNNER_STATE_FIELD = "runner_state"
-RUNNER_STATE_QUEUED = "queued"
 KICK_DISABLED_ENV_VAR = "SPINE_TASKRUN_KICK"
 KICK_DISABLED_VALUE = "off"
 
@@ -71,14 +65,3 @@ def held_commit(*, task_id: str) -> str:
         return ""
     tip = held.get(HELD_TIP_KEY) if isinstance(held, dict) else ""
     return tip[:SHORT_HASH_CHARS] if isinstance(tip, str) else ""
-
-
-def request_card(*, task_id: str, store: TaskStore | None = None) -> Task:
-    """Hand a task to the runner: it prepares the card in the background."""
-    return (store or TaskStore()).edit(
-        task_id=task_id,
-        message="card requested from the runner",
-        change=lambda task: task.with_fields(
-            fields={RUN_FIELD: RUN_BACKGROUND, RUNNER_STATE_FIELD: RUNNER_STATE_QUEUED}
-        ).with_log_entry(event="card requested from the runner"),
-    )

@@ -127,8 +127,11 @@ next one reaches back to the last run that finished, so an outage loses nothing.
 prints what it would add.
 
 **Handing a task over.** With the background runner on, anything you send gets its card
-prepared without a session: `t <what you want>`, the board's add box, or `Prepare card` on a saved
-task. The card shows under "needs you"; nothing is changed until you say go. After go the task
+prepared without a session: `t <what you want>` or the board's add box. The card shows under
+"needs you"; nothing is changed until you say go. Tasks a session saved for later, and ones moved
+in from an old list, get a card too, after the ones you sent and once nothing has touched them
+for an hour. Those stay under "not started" with a `Go` button and do not count as waiting on
+you; a message on one has its card written, or rewritten, straight away. After go the task
 runs in the background: a code task in its own worktree and branch, ending as a draft pull
 request; anything else (an investigation, a document, a review) ends as a written result. Either
 way the result shows on the board, and you press Done to accept it or reply to send it back.

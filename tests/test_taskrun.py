@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from spine.guard.worker import PHASE_CARD, PHASE_WORK
 from spine.task.messages import add_message, unread
 from spine.task.model import Task
 from spine.task.store import SessionTasks, TaskStore, machine_name
+from spine.taskboard.board import waits_on_you
 from spine.taskrun.config import RunnerConfigError, load_config, parse_config
 from spine.taskrun.launch import ALWAYS_DENIED, LaunchError, LaunchSpec, build_command
 from spine.taskrun.state import Run, RunStore
@@ -150,30 +152,96 @@ def test_a_machine_not_listed_is_not_enabled() -> None:
 
 def test_a_handed_off_task_gets_a_card_run_without_anyone_asking(isolated_env: Path) -> None:
     task = _add()
-    plan = plan_for(task=task, config=_config(), has_session=False)
+    plan = plan_for(task=task, config=_config(), has_session=False, now=NOW)
     assert plan is not None and plan.phase == PHASE_CARD
 
 
+def _age(*, task_id: str, hours: float) -> None:
+    """Rewrite when a task was last touched, which every ordinary edit sets to now."""
+    path = TaskStore().path_for(task_id=task_id)
+    stamp = (NOW - timedelta(hours=hours)).isoformat(timespec="seconds")
+    text = re.sub(r"(?m)^updated_at:.*$", f"updated_at: {stamp}", path.read_text(encoding="utf-8"))
+    path.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("since", ["", "2099-01-01T00:00:00-08:00"])
+def test_no_card_is_prepared_before_the_runner_is_switched_on(since: str) -> None:
+    task = _add()
+    assert plan_for(task=task, config=_config(since=since), has_session=False, now=NOW) is None
+
+
 @pytest.mark.parametrize(
-    ("source", "since", "has_session"),
-    [
-        ("import", SINCE, False),  # an imported to-do waits for the Prepare card button
-        ("t", "", False),  # no switch-on time on file
-        ("t", "2099-01-01T00:00:00-08:00", False),  # handed off before the switch-on
-        ("t", SINCE, True),  # a live session already has it
-    ],
+    ("source", "has_session"), [("import", False), ("session", False), ("t", True)]
 )
-def test_a_task_nobody_handed_to_the_runner_is_left_alone(
-    source: str, since: str, has_session: bool
+def test_a_task_nobody_handed_over_gets_its_card_once_it_is_quiet(
+    source: str, has_session: bool
 ) -> None:
-    task = _add(source=source)
-    assert plan_for(task=task, config=_config(since=since), has_session=has_session) is None
+    task_id = _add(source=source).task_id
+    _age(task_id=task_id, hours=0.5)
+    touched = _stored(task_id=task_id)
+    assert plan_for(task=touched, config=_config(), has_session=has_session, now=NOW) is None
+    _age(task_id=task_id, hours=2)
+    quiet = _stored(task_id=task_id)
+    plan = plan_for(task=quiet, config=_config(), has_session=has_session, now=NOW)
+    assert plan is not None and plan.phase == PHASE_CARD and plan.is_backlog
+
+
+def test_a_message_on_a_backlog_task_has_its_card_written_at_once() -> None:
+    task_id = _add(source="session").task_id
+    TaskStore().edit(
+        task_id=task_id,
+        message="say",
+        change=lambda task: add_message(task=task, author="you", text="do this one"),
+    )
+    _age(task_id=task_id, hours=0)
+    plan = plan_for(task=_stored(task_id=task_id), config=_config(), has_session=False, now=NOW)
+    assert plan is not None and plan.messages == ("do this one",) and not plan.is_backlog
+
+
+def test_backlog_cards_start_last_and_do_not_wait_on_chris(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    old = [_add(source="import", title=f"Old {number}").task_id for number in range(2)]
+    for task_id in old:
+        _age(task_id=task_id, hours=2)
+    sent = _add().task_id
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.task_id for spec in launcher.started] == [sent, old[0]]
+    for task_id in (sent, old[0]):
+        launcher.finish(runs=RunStore(), task_id=task_id, structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    carded = _stored(task_id=old[0])
+    assert carded.step == "card_ready" and carded.has_card
+    assert not waits_on_you(task=carded, now=NOW)
+    assert waits_on_you(task=_stored(task_id=sent), now=NOW)
+    # Go still starts the work, and from then on it is a task like any other.
+    TaskStore().update(task_id=old[0], step="go", go_by="dashboard 2026-12-10T11:00:00-08:00")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert _stored(task_id=old[0]).step == "working"
+    assert _stored(task_id=old[0]).field(key="backlog") == ""
+
+
+def test_one_failed_backlog_card_holds_back_the_rest(isolated_env: Path, tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    old = [_add(source="import", title=f"Old {number}").task_id for number in range(4)]
+    for task_id in old:
+        _age(task_id=task_id, hours=2)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(runs=RunStore(), task_id=old[0], structured=None)
+    launcher.finish(runs=RunStore(), task_id=old[1], structured=_card_output())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert waits_on_you(task=_stored(task_id=old[0]), now=NOW)
+    assert [spec.task_id for spec in launcher.started] == old[:2]
+    sent = _add().task_id
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.task_id for spec in launcher.started] == [*old[:2], sent]
 
 
 def test_a_card_made_in_a_live_session_is_never_worked_by_the_runner() -> None:
     task = _add(source="session").with_section(name="Card", text=CARD_TEXT)
     task = task.with_fields(fields={"step": "go", "go_by": "cli 2026-12-10T10:00:00-08:00"})
-    assert plan_for(task=task, config=_config(), has_session=True) is None
+    assert plan_for(task=task, config=_config(), has_session=True, now=NOW) is None
 
 
 def test_work_starts_only_after_a_go(isolated_env: Path, tmp_path: Path) -> None:

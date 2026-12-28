@@ -26,9 +26,15 @@ FIELD_REPO = "repo"
 FIELD_PREPARED_BY = "prepared_by"
 PREPARED_BY_RUNNER = "runner"
 
-# A task from one of these gets its card prepared without anyone asking.
-AUTO_CARD_SOURCES = frozenset({"t", "later", "dashboard", "missed", "slack"})
-SWEEP_SOURCE = "sweep"
+# Set on a backlog task (saved by a session or moved in from an old list) when its card is
+# prepared: the card is there to read, but nobody asked for it, so it does not wait on Chris.
+FIELD_BACKLOG = "backlog"
+BACKLOG_YES = "yes"
+
+# A task from one of these was handed over by Chris: its card is prepared at once. Every other
+# saved task gets one too, after the ones handed over and once no session is touching it.
+HANDED_OVER_SOURCES = frozenset({"t", "later", "dashboard", "missed", "slack", "sweep"})
+BACKLOG_QUIET_MINUTES = 60
 CODE_KIND = "code"
 CARD_SIZES = ("small", "big")
 

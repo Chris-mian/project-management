@@ -49,9 +49,11 @@ from ..taskboard.board import parse_stamp
 from ..tasksweep.constants import DEFAULT_CLAUDE_PROJECTS_DIR
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
-    AUTO_CARD_SOURCES,
+    BACKLOG_QUIET_MINUTES,
+    BACKLOG_YES,
     CODE_KIND,
     DEFAULT_SANDBOX_READ,
+    FIELD_BACKLOG,
     FIELD_MACHINE,
     FIELD_PREPARED_BY,
     FIELD_REPO,
@@ -60,6 +62,7 @@ from .constants import (
     FIELD_START_FAILED_AT,
     FIELD_STARTED,
     FIELD_STATE,
+    HANDED_OVER_SOURCES,
     HELD_FILE_NAME,
     HELD_TIP_KEY,
     OUTCOME_DONE,
@@ -68,7 +71,6 @@ from .constants import (
     RUN_BACKGROUND,
     STATE_PREPARING,
     STATE_WORKING,
-    SWEEP_SOURCE,
     TICK_AGAIN_FILE_NAME,
     TICK_LOCK_DIR_NAME,
 )
@@ -143,6 +145,8 @@ class Plan:
     phase: str
     messages: tuple[str, ...] = ()
     is_resume: bool = False
+    # A card for a task nobody handed over: it starts last and does not wait on Chris.
+    is_backlog: bool = False
 
 
 @dataclass(slots=True)
@@ -163,20 +167,32 @@ def _is_ours(*, task: Task) -> bool:
     )
 
 
-def _is_auto_card(*, task: Task, config: RunnerConfig, has_session: bool) -> bool:
-    """Whether a task nobody carded should get a card without anyone asking: it was handed off
-    (not started in a session) after the runner was switched on."""
-    since = parse_stamp(text=config.since)
-    if since is None or has_session:
+def _is_backlog(*, task: Task, has_session: bool) -> bool:
+    """Whether nobody handed this uncarded task to the runner: a session has or had it, or it
+    came from an old list. A message from Chris hands it over."""
+    if _is_ours(task=task) or unread(task=task):
         return False
-    if task.source in AUTO_CARD_SOURCES:
-        created = parse_stamp(text=task.created_at)
-        return created is not None and created >= since
-    if task.source == SWEEP_SOURCE:
-        # A suggestion becomes `saved` only when it is kept.
-        kept = parse_stamp(text=task.updated_at)
-        return kept is not None and kept >= since
-    return False
+    return has_session or bool(task.owner) or task.source not in HANDED_OVER_SOURCES
+
+
+def _is_card_due(*, task: Task, config: RunnerConfig, has_session: bool, now: datetime) -> bool:
+    """Whether an uncarded saved task should get its card now. All of them do; a backlog task
+    waits until nothing has touched it for a while, as a session may be writing its card."""
+    since = parse_stamp(text=config.since)
+    if since is None or now < since:
+        return False
+    if not _is_backlog(task=task, has_session=has_session):
+        return True
+    touched = parse_stamp(text=task.updated_at)
+    return touched is not None and now - touched >= timedelta(minutes=BACKLOG_QUIET_MINUTES)
+
+
+def _is_failed_backlog_card(*, task: Task) -> bool:
+    return (
+        task.field(key=FIELD_BACKLOG) == BACKLOG_YES
+        and task.step == TASK_STEP_NEEDS_YOU
+        and not task.has_card
+    )
 
 
 def _failed_at(*, task: Task) -> int:
@@ -187,7 +203,7 @@ def _failed_at(*, task: Task) -> int:
         return 0
 
 
-def plan_for(*, task: Task, config: RunnerConfig, has_session: bool) -> Plan | None:
+def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: datetime) -> Plan | None:
     """What to start for this task now, or None."""
     if task.step in TASK_CLOSED_STEPS or task.step == TASK_STEP_SUGGESTED:
         return None
@@ -195,9 +211,15 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool) -> Plan | N
     has_new_reply = bool(pending) and owner_message_count(task=task) > _failed_at(task=task)
     ours = _is_ours(task=task)
     if not task.has_card:
-        wants_card = ours or _is_auto_card(task=task, config=config, has_session=has_session)
-        if task.step == TASK_STEP_SAVED and wants_card:
-            return Plan(task=task, phase=PHASE_CARD, messages=pending)
+        if task.step == TASK_STEP_SAVED and (
+            ours or _is_card_due(task=task, config=config, has_session=has_session, now=now)
+        ):
+            return Plan(
+                task=task,
+                phase=PHASE_CARD,
+                messages=pending,
+                is_backlog=_is_backlog(task=task, has_session=has_session),
+            )
         # A reply on a task whose card failed asks for another try.
         if task.step == TASK_STEP_NEEDS_YOU and ours and has_new_reply:
             return Plan(task=task, phase=PHASE_CARD, messages=pending)
@@ -523,21 +545,31 @@ class Runner:
     def _start_waiting(self, *, report: TickReport) -> None:
         running = {run.task_id for run in self.runs.all()}
         room = self.config.max_parallel - len(running)
-        for task in self.store.open_tasks():
-            if room <= 0:
-                return
-            if task.task_id in running:
-                continue
-            if self._push_on_request(task=task, report=report):
+        if room <= 0:
+            return
+        open_tasks = self.store.open_tasks()
+        plans: list[Plan] = []
+        for task in open_tasks:
+            if task.task_id in running or self._push_on_request(task=task, report=report):
                 continue
             has_session = bool(self.sessions.sessions_for(task_id=task.task_id))
-            plan = plan_for(task=task, config=self.config, has_session=has_session)
-            if plan is None:
-                continue
+            plan = plan_for(task=task, config=self.config, has_session=has_session, now=self.now)
+            if plan is not None:
+                plans.append(plan)
+        # What Chris handed over goes first. One failed backlog card holds back the rest, so an
+        # outage asks him one question and not one per task.
+        backlog = [plan for plan in plans if plan.is_backlog]
+        if any(_is_failed_backlog_card(task=task) for task in open_tasks):
+            backlog = []
+        for plan in [*(plan for plan in plans if not plan.is_backlog), *backlog]:
+            if room <= 0:
+                return
             if not self._guard_holds(report=report):
                 return
             if self._start(plan=plan, report=report):
                 room -= 1
+            elif plan.is_backlog:
+                return
 
     def _guard_holds(self, *, report: TickReport) -> bool:
         """Whether runs may start: the guard has been shown to stop a run from writing."""
@@ -567,7 +599,10 @@ class Runner:
                     task_id=task_id,
                     message="start failed",
                     change=lambda task: task.with_fields(
-                        fields={FIELD_START_FAILED_AT: str(asked_by)}
+                        fields={
+                            FIELD_START_FAILED_AT: str(asked_by),
+                            FIELD_BACKLOG: BACKLOG_YES if plan.is_backlog else "",
+                        }
                     ),
                 )
             report.note(text=f"{task_id}: could not start: {problem}")
@@ -787,6 +822,7 @@ def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
         FIELD_STARTED: run.started_at,
         MESSAGES_READ_FIELD: str(handed_over),
         FIELD_START_FAILED_AT: "",
+        FIELD_BACKLOG: BACKLOG_YES if plan.is_backlog else "",
     }
     if not is_card:
         fields.update({"step": TASK_STEP_WORKING, FIELD_SESSION: run.session_id})

@@ -302,17 +302,6 @@ def task_say_payload(*, task_id: str, text: str) -> dict[str, object]:
     )
 
 
-def task_prepare_payload(*, task_id: str) -> dict[str, object]:
-    """Hand a task to the background runner to prepare its card."""
-    if not task_id.strip():
-        return {ERROR_FIELD: NO_TASK_NAMED_MESSAGE}
-    from ..taskrun.api import request_card
-
-    return _kick_after(
-        payload=_task_write(write=lambda: request_card(task_id=task_id.strip()), task_id=task_id)
-    )
-
-
 def task_state_payload(*, task_id: str, action: str) -> dict[str, object]:
     """keep, discard, done, drop or reopen one task."""
     from ..taskboard.actions import STATE_ACTIONS, change_state

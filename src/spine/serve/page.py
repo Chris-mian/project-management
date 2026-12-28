@@ -409,7 +409,6 @@ function taskMainActions(t){
   // updated_at lets the server refuse a Go when the card changed after this page loaded.
   if(t.step==='card_ready'||(t.step==='saved'&&t.card))
     add('Go',()=>taskAct('/api/task/go',{id:t.id,updated_at:t.updated_at}));
-  if(t.step==='saved'&&!t.card)add('Prepare card',()=>taskAct('/api/task/prepare',{id:t.id}));
   if(t.step==='suggested'){add('Keep',taskSetState(t,'keep'));add('Discard',taskSetState(t,'discard'))}
   if(t.held_commit&&TASK_RESTING_STEPS.includes(t.step)){
     add('Push',()=>taskAct('/api/task/say',{id:t.id,text:'push'}));
@@ -490,7 +489,8 @@ function taskNeeds(t){
   if(t.step==='card_ready'||(t.step==='saved'&&t.card))
     action=cardAsks.length?'Say Go to start. Go takes the default in each answer below; '+
       'send a correction to change one.':'Say Go to start, or send a correction first.';
-  else if(t.step==='saved')action='Prepare a card, or drop it.';
+  else if(t.step==='saved')action=t.preparing?'Nothing: the card is being written now.':
+    'Nothing yet: the card gets written in the background. Send a message to have it sooner.';
   else if(t.step==='suggested')action='Keep or discard.';
   else if(t.held_commit&&TASK_RESTING_STEPS.includes(t.step))
     action='Say Push to push commit '+t.held_commit+' and open the draft pull request.';
@@ -560,12 +560,13 @@ function taskFacts(t){
 
 // Whose move it is, in two or three words; the full status sentence is the tooltip.
 function taskState(t){
+  if(t.preparing)return ['Preparing card','work'];
   if(t.waiting_on_you)return [t.step==='in_review'?'Ready to accept':'Waiting on you','you'];
   if(TASK_WORKING_STEPS.includes(t.step))return ['Agent working','work'];
   if(TASK_RESTING_STEPS.includes(t.step))return ['You replied','work'];
   if(t.step==='suggested')return ['Suggested','idea'];
   if(t.step==='done')return ['Done','work'];
-  return ['Not started',''];
+  return [t.card?'Ready to start':'Not started',''];
 }
 
 function linkChips(t){
