@@ -204,7 +204,7 @@ def _repo_named_in(*, texts: tuple[str, ...], config: RunnerConfig) -> str:
             repo.key
             for repo in config.repos
             if re.search(
-                rf"(?<![\w.-]){re.escape(repo.key)}(?:\.git)?(?![\w-]|\.\w)", text, re.IGNORECASE
+                rf"(?<![\w.-]){re.escape(repo.key)}(?:\.git)?(?!\.*[\w-])", text, re.IGNORECASE
             )
         ]
         if named:

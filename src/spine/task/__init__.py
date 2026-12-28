@@ -389,11 +389,16 @@ def _apply_answer(*, task: Task, number: int, answer: str) -> Task:
 
 def _apply_owner_answer(*, task: Task, number: int, answer: str) -> Task:
     """The question answered. Before go, a question the runner asked is about the card, so the
-    answer is also a reply: the task waits where it is and the card is written again."""
+    answer is also a reply: the task waits where it is and the card is written again. Once a
+    session has the task the reply is for it, on file even if the runner closes the question
+    on another machine first."""
     from ..taskrun.api import is_runner_carried
+    from ..taskrun.results import CARD_QUESTION_OPENINGS
 
     answered = _apply_answer(task=task, number=number, answer=answer)
-    if task.go_by or not is_runner_carried(task=task):
+    _, question = task.questions()[number - 1]
+    is_runners = is_runner_carried(task=task) or question.startswith(CARD_QUESTION_OPENINGS)
+    if task.go_by or not is_runners:
         return answered
     waiting = answered.with_fields(fields={"step": task.step})
     return add_message(task=waiting, author=AUTHOR_YOU, text=answer)
