@@ -680,14 +680,41 @@ def test_a_session_that_takes_a_task_after_its_failed_card_was_answered_is_not_s
     assert not launcher.started
 
 
+def test_an_answer_to_a_sessions_own_question_does_not_replace_its_card(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    launcher = FakeLauncher()
+    task_id = _add().task_id
+    # As an older version left it: the runner's marks, and no claim from the session.
+    TaskStore().edit(
+        task_id=task_id,
+        message="card",
+        change=lambda task: _apply_ask(
+            task=_session_card(task).with_fields(
+                fields={"session_claim": "", "run": "background", "prepared_by": "runner"}
+            ),
+            question="Which data?",
+        ),
+    )
+    assert main(["task", "answer", "--id", task_id, "--n", "1", "--text", "use staging"]) == 0
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert (task.card, task.step) == ("Goal: mine", "working")
+    assert not launcher.started and not unread(task=task)
+
+
 @pytest.mark.parametrize("is_closed_first", [True, False])
+@pytest.mark.parametrize(
+    ("go_by", "step"), [("", "card_ready"), (f"hook {SINCE}", "working")], ids=["before", "after"]
+)
 def test_an_answer_given_while_a_session_takes_the_task_is_kept(
-    isolated_env: Path, tmp_path: Path, is_closed_first: bool
+    isolated_env: Path, tmp_path: Path, is_closed_first: bool, go_by: str, step: str
 ) -> None:
     launcher = FakeLauncher()
     task_id = _add().task_id
     settle_failure(store=TaskStore(), task_id=task_id, is_card=True, detail="no model")
     TaskStore().edit(task_id=task_id, message="card", change=_session_card)
+    TaskStore().update(task_id=task_id, go_by=go_by)
     path = TaskStore().path_for(task_id=task_id)
     base = path.read_text(encoding="utf-8")
     assert main(["task", "answer", "--id", task_id, "--n", "1", "--text", "use staging"]) == 0
@@ -698,7 +725,7 @@ def test_an_answer_given_while_a_session_takes_the_task_is_kept(
         _synced(task_id=task_id, base=base, laptop=laptop)
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     task = _stored(task_id=task_id)
-    assert (task.card, task.step) == ("Goal: mine", "card_ready")
+    assert (task.card, task.step) == ("Goal: mine", step)
     assert [message.text for message in unread(task=task)] == ["use staging"]
     assert not launcher.started
 
@@ -792,6 +819,8 @@ def test_a_hard_stop_on_a_backlog_card_holds_back_the_rest(
         (("https://example.com/acme/widgets.git-tools.git",), ""),
         (("https://example.com/acme/widgets.github",), ""),
         (("https://example.com/acme/widgets.-tools.git",), ""),
+        (("https://example.com/widgets/tools.git",), ""),
+        (("https://example.com/acme/widgets/",), "widgets"),
     ],
 )
 def test_the_latest_reply_that_names_a_repository_decides(

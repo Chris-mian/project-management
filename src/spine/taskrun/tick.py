@@ -198,13 +198,14 @@ def _is_failed_backlog_card(*, task: Task) -> bool:
 
 def _repo_named_in(*, texts: tuple[str, ...], config: RunnerConfig) -> str:
     """The repository the latest text to name any names, or empty when it names several. A name
-    counts only whole, but for the `.git` that ends a repository's address."""
+    counts only whole, but for the `.git` that ends a repository's address, and not as the
+    owner of another repository."""
     for text in reversed(texts):
         named = [
             repo.key
             for repo in config.repos
             if re.search(
-                rf"(?<![\w.-]){re.escape(repo.key)}(?:\.git)?(?!\.*[\w-])", text, re.IGNORECASE
+                rf"(?<![\w.-]){re.escape(repo.key)}(?:\.git)?(?!\.*[\w-]|/\w)", text, re.IGNORECASE
             )
         ]
         if named:
