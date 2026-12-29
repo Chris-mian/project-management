@@ -7,6 +7,7 @@ import re
 from ..constants import PLAN_OPEN_QUESTION_HEADINGS
 
 HEADING_PATTERN = re.compile(r"^(#{2,4})\s+(.*\S)\s*$")
+TOP_HEADING_PATTERN = re.compile(r"^ {0,3}#\s+\S")
 TARGET_PATTERN = re.compile(r"\(\s*target\s+([^)]+?)\s*\)", re.IGNORECASE)
 TITLE_SPLIT_PATTERN = re.compile(r"\s+[—–-]\s+")
 EMPHASIS_PATTERN = re.compile(r"[*_`]+")
@@ -26,6 +27,11 @@ def heading_at(*, line: str) -> tuple[int, str] | None:
     if matched is None:
         return None
     return len(matched.group(1)), matched.group(2)
+
+
+def is_top_heading(*, line: str) -> bool:
+    """Whether a line is a first-level heading, which starts a section of its own."""
+    return TOP_HEADING_PATTERN.match(line) is not None
 
 
 def is_milestone(*, heading: str) -> bool:

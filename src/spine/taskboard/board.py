@@ -102,7 +102,10 @@ URL_PREFIXES = ("http://", "https://")
 GOAL_LINE_PATTERN = re.compile(r"^\s*[*_]*goal[*_]*\s*:\s*[*_]*\s*(.*)$", re.IGNORECASE)
 NO_QUESTION_CLAUSE = "needs you, but no question asked"
 # A log line that records the task being marked done: `- <stamp> done`, `... step done`.
-DONE_LOG_PATTERN = re.compile(r"^- (\S+) (?:step )?done\b")
+# `- <stamp> done …`, `- <stamp> step done`, `- <stamp> pull request #3 merged; step done`.
+# Only the events spine writes: `done…`, `step done`, or a sync note that ends `; step done`
+# (it may be followed by another `; …` clause). Prose that mentions done does not count.
+DONE_LOG_PATTERN = re.compile(r"^- (\S+) (?:(?:step )?done(?=$|[ ,;])|.*; step done(?:;|$))")
 ELLIPSIS = "…"
 CLAUSE_SEPARATOR = " · "
 
@@ -440,14 +443,19 @@ def card_was_accepted(*, task: Task) -> bool:
 # ---- grouping --------------------------------------------------------------------------------
 
 
-def finished_at(*, task: Task) -> datetime | None:
-    """When the task was last marked done, from its log; its last change when the log does not
-    say. A later edit, such as filing it under a milestone, does not finish it again."""
+def logged_done_at(*, task: Task) -> datetime | None:
+    """When the task's log last says it was done; None when the log does not say."""
     for line in reversed(task.section(name=TASK_SECTION_LOG).splitlines()):
         match = DONE_LOG_PATTERN.match(line.strip())
         if match is not None:
             return parse_stamp(text=match.group(1))
-    return parse_stamp(text=task.updated_at)
+    return None
+
+
+def finished_at(*, task: Task) -> datetime | None:
+    """When the task was last marked done, from its log; its last change when the log does not
+    say. A later edit, such as filing it under a milestone, does not finish it again."""
+    return logged_done_at(task=task) or parse_stamp(text=task.updated_at)
 
 
 def group_key(*, task: Task, now: datetime) -> str | None:

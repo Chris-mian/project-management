@@ -66,6 +66,8 @@ REGISTRY_KEY_TARGET = "target"
 # The document a project's milestones are read from, as a path under its docs dir.
 REGISTRY_KEY_PLAN_DOC = "plan_doc"
 REGISTRY_BARE_KEY_EXTRA_CHARS = "-_"
+REGISTRY_LOCK_SUFFIX = ".lock"
+REGISTRY_TEMP_SUFFIX = ".tmp"
 
 REPO_MATCH_CONFIDENCE = 0.6
 BRANCH_PREFIX_MATCH_CONFIDENCE = 0.5

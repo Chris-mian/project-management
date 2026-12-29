@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..constants import (
-    MARKDOWN_FENCE_PREFIX,
     PLAN_DONE_WEIGHT,
     PLAN_KEY_SEPARATOR,
     PLAN_MAX_OPEN_QUESTIONS,
@@ -20,10 +20,12 @@ from .headings import (
     heading_at,
     is_milestone,
     is_open_questions,
+    is_top_heading,
     milestone_key,
     milestone_title,
     target_in,
 )
+from .lines import plan_lines
 from .model import ItemStatus, Milestone, PlanState, WorkItem
 from .status import status_from
 from .tables import (
@@ -120,19 +122,51 @@ def _table_item(*, line: str, doc: Doc, number: int, cursor: _Cursor) -> WorkIte
     )
 
 
-def _unique_key(*, heading: str, taken: list[Milestone]) -> str:
-    """The heading's key, numbered until no earlier milestone in the document has it."""
+def _heading_keys(*, lines: Sequence[tuple[int, str]]) -> frozenset[str]:
+    """The key each milestone heading in the document has before any numbering."""
+    headings = (heading_at(line=line) for _, line in lines)
+    return frozenset(
+        milestone_key(heading=found[1])
+        for found in headings
+        if found is not None and _names_milestone(text=found[1])
+    )
+
+
+def _names_milestone(*, text: str) -> bool:
+    """Whether a heading emits a milestone: the one test `_apply_heading` and `_heading_keys`
+    share, so a heading that emits nothing reserves no key."""
+    return is_milestone(heading=text) and not is_open_questions(heading=text)
+
+
+def _unique_key(*, heading: str, taken: list[Milestone], reserved: frozenset[str]) -> str:
+    """The heading's key, numbered when an earlier milestone has it.
+
+    A number never lands on a key another heading states itself, so a repeated heading added
+    later cannot take the key, and the tasks, of a heading that was already there.
+    """
     key = milestone_key(heading=heading)
     used = {milestone.key for milestone in taken}
     candidate, number = key, 1
-    while candidate in used:
+    while candidate in used or (number > 1 and candidate in reserved):
         number += 1
         candidate = f"{key}{PLAN_KEY_SEPARATOR}{number}"
     return candidate
 
 
+def _end_milestone(*, cursor: _Cursor) -> None:
+    cursor.milestone = None
+    cursor.milestone_key = ""
+    cursor.milestone_depth = 0
+
+
 def _apply_heading(
-    *, heading: tuple[int, str], doc: Doc, number: int, cursor: _Cursor, taken: list[Milestone]
+    *,
+    heading: tuple[int, str],
+    doc: Doc,
+    number: int,
+    cursor: _Cursor,
+    taken: list[Milestone],
+    reserved: frozenset[str] = frozenset(),
 ) -> Milestone | None:
     """Update the cursor for a heading, returning a milestone when it names one.
 
@@ -143,17 +177,15 @@ def _apply_heading(
     cursor.headers = None
     cursor.status_at = None
     cursor.is_in_questions = is_open_questions(heading=text)
-    if cursor.is_in_questions or not is_milestone(heading=text):
+    if not _names_milestone(text=text):
         if depth <= cursor.milestone_depth:
-            cursor.milestone = None
-            cursor.milestone_key = ""
-            cursor.milestone_depth = 0
+            _end_milestone(cursor=cursor)
         return None
     title = milestone_title(heading=text)
     cursor.milestone = title
     cursor.milestone_depth = depth
     target = target_in(heading=text)
-    cursor.milestone_key = _unique_key(heading=text, taken=taken)
+    cursor.milestone_key = _unique_key(heading=text, taken=taken, reserved=reserved)
     return Milestone(
         title=title,
         ordinal=len(taken),
@@ -172,18 +204,22 @@ def plan_in(*, doc: Doc) -> PlanState:
     items: list[WorkItem] = []
     questions: list[str] = []
 
-    is_inside_fence = False
-    for number, line in enumerate(doc.body.splitlines(), start=1):
-        if line.lstrip().startswith(MARKDOWN_FENCE_PREFIX):
-            is_inside_fence = not is_inside_fence
-            continue
-        if is_inside_fence:
-            # An example in a fenced block is not the plan: its headings and boxes state nothing.
-            continue
+    lines = tuple(plan_lines(body=doc.body))
+    reserved = _heading_keys(lines=lines)
+    for number, line in lines:
+        if is_top_heading(line=line):
+            # A new top-level section: what follows belongs to nothing above it.
+            _end_milestone(cursor=cursor)
+            cursor.is_in_questions = False
         found_heading = heading_at(line=line)
         if found_heading is not None:
             milestone = _apply_heading(
-                heading=found_heading, doc=doc, number=number, cursor=cursor, taken=milestones
+                heading=found_heading,
+                doc=doc,
+                number=number,
+                cursor=cursor,
+                taken=milestones,
+                reserved=reserved,
             )
             if milestone is not None:
                 milestones.append(milestone)

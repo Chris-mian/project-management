@@ -720,8 +720,9 @@ function taskStats(j){
 }
 
 // ---- the task panel -------------------------------------------------------------------------
+// A view's own rows come first: they are the ones on screen, and the ones the click was on.
 function findTask(id){
-  return [...openRows(),...doneRows(),...pageHooks.rows.flatMap(f=>f())].find(t=>t.id===id);
+  return [...pageHooks.rows.flatMap(f=>f()),...openRows(),...doneRows()].find(t=>t.id===id);
 }
 
 function openTask(id){
@@ -1090,7 +1091,7 @@ function projectOption(slug){
   option.value=slug;option.textContent=slug;return option;
 }
 
-let projectData=null;
+let projectData=null,projectsLoad=0;
 function renderProjects(){
   if(!projectData)return;
   const counts=todoData.project_counts||{};
@@ -1099,9 +1100,12 @@ function renderProjects(){
 
 async function loadProjects(){
   const host=document.getElementById('projects');
+  const load=++projectsLoad;
   try{
     const r=await fetch('/api/projects');
     const j=await r.json();
+    // A later call has started: its answer is the newer one, so this one is dropped.
+    if(load!==projectsLoad)return;
     if(j.error){swapIn(host,el('p','err',j.error));return}
     if(!j.projects.length){swapIn(host,el('p','err',
       'No projects registered. Run: spine registry add <slug> --docs-dir <path>'));return}
@@ -1115,7 +1119,9 @@ async function loadProjects(){
     renderProjects();
     if(keptProject)sel.value=keptProject;
     if(keptTodoProject)todoSel.value=keptTodoProject;
-  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
+  }catch(e){
+    if(load===projectsLoad)swapIn(host,el('p','err','Could not reach the server: '+e.message));
+  }
 }
 
 // ---- proposals, decisions, collisions -------------------------------------------------------

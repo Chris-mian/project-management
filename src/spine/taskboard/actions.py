@@ -11,6 +11,7 @@ from collections.abc import Callable
 from ..constants import (
     TASK_FIELD_MILESTONE,
     TASK_MILESTONE_NONE,
+    TASK_SECTION_LOG,
     TASK_STEP_DONE,
     TASK_STEP_DROPPED,
     TASK_STEP_SAVED,
@@ -19,7 +20,7 @@ from ..constants import (
 from ..task import _apply_go as store_apply_go
 from ..task.model import Task
 from ..task.store import TaskStore
-from .board import parse_stamp
+from .board import logged_done_at, parse_stamp
 
 DASHBOARD_GO_BY = "dashboard"
 DASHBOARD_SOURCE = "dashboard"
@@ -114,6 +115,7 @@ def change_state(*, task_id: str, action: str, store: TaskStore | None = None) -
 MilestoneKeys = Callable[[str], "tuple[str, ...] | None"]
 NO_MILESTONE_EVENT = "kept out of every milestone"
 BY_TICKET_EVENT = "milestone left to its ticket"
+DONE_TIME_KEPT_EVENT = "done, time kept from its last change"
 
 
 def _project_keys(goal: str) -> tuple[str, ...] | None:
@@ -140,11 +142,27 @@ def _filing_event(*, milestone: str) -> str:
     return f"filed under {milestone}" if milestone else BY_TICKET_EVENT
 
 
+def _with_finish_time_kept(*, task: Task) -> Task:
+    """A finished task whose log never said when it was done gets that line now, stamped with
+    its last change, so the edit that follows does not read as finishing it again."""
+    if task.step != TASK_STEP_DONE or not task.updated_at:
+        return task
+    if logged_done_at(task=task) is not None:
+        return task
+    # Parsed and written back in one form, so a stamp with a space in it stays one token.
+    finished = parse_stamp(text=task.updated_at)
+    if finished is None:
+        return task
+    stamp = finished.isoformat(timespec="seconds")
+    return task.with_line_appended(name=TASK_SECTION_LOG, line=f"- {stamp} {DONE_TIME_KEPT_EVENT}")
+
+
 def _filer(*, milestone: str, keys_of: MilestoneKeys) -> Callable[[Task], Task]:
     def apply(task: Task) -> Task:
         if milestone not in ("", TASK_MILESTONE_NONE):
             _check_in_plan(task=task, milestone=milestone, keys_of=keys_of)
-        return task.with_fields(fields={TASK_FIELD_MILESTONE: milestone}).with_log_entry(
+        kept = _with_finish_time_kept(task=task)
+        return kept.with_fields(fields={TASK_FIELD_MILESTONE: milestone}).with_log_entry(
             event=f"{_filing_event(milestone=milestone)} from dashboard"
         )
 

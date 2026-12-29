@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import fcntl
+import os
 import sys
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from ..constants import (
@@ -24,7 +27,9 @@ from ..constants import (
     REGISTRY_KEY_TARGET,
     REGISTRY_KEY_TICKET_PREFIXES,
     REGISTRY_KEY_TITLE_TERMS,
+    REGISTRY_LOCK_SUFFIX,
     REGISTRY_PROJECTS_TABLE,
+    REGISTRY_TEMP_SUFFIX,
 )
 from ..model import Project
 from ..paths import registry_path
@@ -58,17 +63,31 @@ class TomlProjectRegistry:
 
     def add_project(self, *, project: Project) -> None:
         """Insert the project, replacing any existing definition with the same slug."""
-        kept = [known for known in self.all_projects() if known.slug != project.slug]
-        self._write_projects(projects=(*kept, project))
+        with self._writing():
+            kept = [known for known in self.all_projects() if known.slug != project.slug]
+            self._write_projects(projects=(*kept, project))
 
     def remove_project(self, *, slug: str) -> bool:
         """Drop the project. Returns False when the slug was not registered."""
-        known = self.all_projects()
-        kept = tuple(project for project in known if project.slug != slug)
-        if len(kept) == len(known):
-            return False
-        self._write_projects(projects=kept)
-        return True
+        with self._writing():
+            known = self.all_projects()
+            kept = tuple(project for project in known if project.slug != slug)
+            if len(kept) == len(known):
+                return False
+            self._write_projects(projects=kept)
+            return True
+
+    @contextmanager
+    def _writing(self) -> Iterator[None]:
+        """Hold the registry for one read-then-write, so two processes changing different
+        projects at once both keep their change. The lock goes when its process does."""
+        # Resolved, so a writer reaching the registry through a link takes the same lock as
+        # one reaching it directly.
+        path = self.path.resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.with_name(path.name + REGISTRY_LOCK_SUFFIX).open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
 
     def _read_project_tables(self) -> Mapping[str, object]:
         path = self.path
@@ -89,9 +108,13 @@ class TomlProjectRegistry:
     def _write_projects(self, *, projects: Sequence[Project]) -> None:
         ordered = sorted(projects, key=lambda project: project.slug)
         body = "".join(_render_project(project=project) for project in ordered)
-        path = self.path
+        # Resolved, so a registry reached through a link stays a link.
+        path = self.path.resolve()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(body, encoding="utf-8")
+        # Written beside the file and moved over it: a reader sees the old file or the new one.
+        temp = path.with_name(path.name + REGISTRY_TEMP_SUFFIX)
+        temp.write_text(body, encoding="utf-8")
+        os.replace(temp, path)
 
 
 def _project_from_table(*, slug: str, table: object) -> Project:
