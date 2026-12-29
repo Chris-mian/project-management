@@ -318,7 +318,9 @@ function showView(name,filter){
   document.querySelectorAll('.nav').forEach(b=>b.setAttribute('aria-current',
     b.dataset.show===name&&(name!=='tasks'||b.dataset.filter===taskFilter)?'page':'false'));
   try{localStorage.setItem(VIEW_STATE_KEY,JSON.stringify([shownView,taskFilter]))}catch(e){}
-  if(name==='tasks')renderTasks();else closeTask();
+  // An open panel is read again from the rows this view has, so a row only another view had
+  // closes it rather than staying on screen.
+  if(name==='tasks'){renderTasks();if(selectedTask)renderTaskPanel()}else closeTask();
 }
 document.getElementById('rail').addEventListener('click',ev=>{
   const b=ev.target.closest('[data-show]');if(b)showView(b.dataset.show,b.dataset.filter);

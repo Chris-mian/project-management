@@ -163,6 +163,20 @@ def test_an_indented_fence_line_inside_a_top_level_example_does_not_close_it() -
     assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship", "m1")]
 
 
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ("## M1 — Build", "  ```markdown", "## M2 — Example", "- [ ] Fake", "  ```", "- [ ] Ship"),
+        ("## M1 — Build", "- Example:", "    ```", "  - [ ] Fake", "    ```", "- [ ] Ship"),
+    ],
+    ids=["indented-top-level-fence", "item-fence-with-less-indented-body"],
+)
+def test_a_less_indented_line_inside_a_fence_stays_in_the_example(lines: tuple[str, ...]) -> None:
+    plan = plan_in(doc=_doc(body="\n".join(lines)))
+    assert [milestone.key for milestone in plan.milestones] == ["m1"]
+    assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship", "m1")]
+
+
 def test_an_unclosed_fence_in_a_list_item_ends_with_the_item() -> None:
     lines = ("## M1 — Build", "- Example:", "    ```", "    - [ ] Fake", "## M2 — Next", "- [ ] Ship")
     plan = plan_in(doc=_doc(body="\n".join(lines)))
@@ -638,6 +652,8 @@ def test_the_dashboard_carries_the_project_page() -> None:
     assert "if(load===projectsLoad)swapIn(host,el('p','err','Could not reach" in page
     assert "function projectFailed(host,message){\n  projectPage=null;" in page
     assert "if(selectedTask&&shownView==='project')renderTaskPanel();\n}" in page
+    # Leaving the project page reads an open panel again from the board's own rows.
+    assert "if(name==='tasks'){renderTasks();if(selectedTask)renderTaskPanel()}" in page
     assert "if(isCurrent())projectFailed(host," in page
 
 
