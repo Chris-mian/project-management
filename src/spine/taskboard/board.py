@@ -35,9 +35,10 @@ from ..model import Project
 from ..paths import tasks_dir, visible_files
 from ..task.messages import messages, unread
 from ..task.model import Task
-from ..taskrun.api import held_commit, is_backlog_card, is_runner_carried
+from ..taskrun.api import held_commit, is_backlog_card, is_runner_carried, start_receipt
 from ..taskrun.constants import (
     FIELD_STATE,
+    RECEIPT_WAITING,
     RESULTS_DIR_NAME,
     STATE_PREPARING,
     STATE_QUEUED,
@@ -157,6 +158,8 @@ class BoardRow:
     problem: str = ""
     # The card's Open questions, which wait on Chris's answer before go.
     card_questions: tuple[str, ...] = ()
+    # What the runner did with the go on file, or None when it owes no receipt.
+    receipt: dict[str, str] | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -200,6 +203,7 @@ class BoardRow:
             "preparing": self.preparing,
             "problem": self.problem,
             "card_questions": list(self.card_questions),
+            "receipt": self.receipt,
         }
 
 
@@ -481,7 +485,8 @@ RUNNER_STATE_CLAUSES = {
     STATE_PREPARING: "card being prepared in the background",
     STATE_WORKING: "working in the background",
 }
-BACKGROUND_GO_CLAUSE = "go given, starting in the background"
+BACKGROUND_GO_CLAUSE = "go given, waiting for the runner to pick it up"
+GO_SEEN_CLAUSE = "go seen by the runner, waiting"
 MESSAGE_RECEIVED_CLAUSE = "message received, starting in the background"
 SESSION_GO_CLAUSE = "go given, waiting for a session to pick it up"
 RESULT_READY_CLAUSE = "result ready: Done to accept, or reply to send it back"
@@ -500,6 +505,21 @@ def _runner_clause(*, task: Task) -> str:
     if task.field(key=FIELD_STATE) == STATE_WORKING and result:
         return _shorten(text=CLAUSE_SEPARATOR.join((clause, result)))
     return clause
+
+
+def _go_clause(*, task: Task) -> str:
+    """Where a go stands: with a session, seen by the runner and waiting, or not seen yet."""
+    if not is_runner_carried(task=task):
+        return SESSION_GO_CLAUSE
+    receipt = start_receipt(task=task)
+    if receipt is not None and receipt.state == RECEIPT_WAITING:
+        return _shorten(text=f"{GO_SEEN_CLAUSE}: {receipt.wait}")
+    return BACKGROUND_GO_CLAUSE
+
+
+def _receipt(*, task: Task) -> dict[str, str] | None:
+    receipt = start_receipt(task=task)
+    return receipt.as_dict() if receipt is not None else None
 
 
 def _held_clause(*, task: Task, held_commit: str) -> str:
@@ -539,7 +559,7 @@ def status_clause(*, task: Task, held_commit: str = "") -> str:
         missing = _first_line(text=task.section(name=TASK_SECTION_MISSING))
         return _shorten(text=CLAUSE_SEPARATOR.join(filter(None, (NO_QUESTION_CLAUSE, missing))))
     if step == TASK_STEP_GO:
-        return BACKGROUND_GO_CLAUSE if is_runner_carried(task=task) else SESSION_GO_CLAUSE
+        return _go_clause(task=task)
     if step == TASK_STEP_WORKING:
         parts = []
         items = checklist(card=task.card)
@@ -636,6 +656,7 @@ def build_row(*, task: Task, now: datetime, project_area: str = "") -> BoardRow:
         about=about_line(task=task),
         problem=problem_text(task=task),
         card_questions=card_questions(card=task.section(name=TASK_SECTION_CARD)),
+        receipt=_receipt(task=task),
     )
 
 

@@ -383,7 +383,7 @@ let boardData={groups:[],projects:[]},selectedTask=null;
 // What a page part adds: rows the task panel can open, chips beside a row's project,
 // blocks in the task panel, what to redraw when the selection changes, what to refetch
 // after a task write.
-const pageHooks={rows:[],chips:[],panel:[],redraw:[],reload:[]};
+const pageHooks={rows:[],chips:[],where:[],panel:[],redraw:[],reload:[]};
 let groupBy='area',sortBy='due';
 const TASK_GO_STEPS=['saved','card_ready'];
 const TASK_CLOSED_STEPS=['done','dropped'];
@@ -754,6 +754,7 @@ function renderTaskPanel(){
   // The reply box sits under them, since that is where an answer goes. The rest folds away.
   [taskSection('problem',t.problem),
    taskWhere(t),
+   ...pageHooks.where.map(f=>f(t)),
    taskNeeds(t),
    taskReply(t),
    taskMessages(t),
