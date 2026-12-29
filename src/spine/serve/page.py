@@ -774,16 +774,18 @@ function renderTaskPanel(){
   document.getElementById('main').classList.add('has-detail');
 }
 
-// Only the latest board request is drawn, so an older answer never replaces a newer one.
-let tasksLoad=0;
+// An answer is drawn unless a newer one already was, so an older board never replaces a newer
+// one; an error is shown only for the latest request, and never hides a board that arrives.
+let tasksLoad=0,tasksShown=0;
 async function loadTasks(){
   const host=document.getElementById('taskgroups');
   const stats=document.getElementById('taskstats');
   const load=++tasksLoad;
   try{
     const j=await fetch('/api/tasks').then(r=>r.json());
-    if(load!==tasksLoad)return;
-    if(j.error){swapIn(host,el('p','err',j.error));return}
+    if(j.error){if(load===tasksLoad&&load>tasksShown)swapIn(host,el('p','err',j.error));return}
+    if(load<tasksShown)return;
+    tasksShown=load;
     boardData=j;
     // Rebuilding the panel drops the focus; put it back in the reply box being typed in.
     const typing=document.activeElement&&document.activeElement.closest?
@@ -797,7 +799,8 @@ async function loadTasks(){
     taskCounts();
     renderProjects();
   }catch(e){
-    if(load===tasksLoad)swapIn(host,el('p','err','Could not reach the server: '+e.message));
+    if(load===tasksLoad&&load>tasksShown)
+      swapIn(host,el('p','err','Could not reach the server: '+e.message));
   }
 }
 

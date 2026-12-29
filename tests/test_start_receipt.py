@@ -196,7 +196,8 @@ def test_the_page_shows_the_receipt_and_reloads_while_one_is_awaited() -> None:
     assert "receiptSyncedAt=Date.now();" in page
     assert "hasSynced?now>=receiptSyncedAt+RECEIPT_SYNC_WAIT_MS:now>=due" in page
     # An older board answer never replaces a newer one, so it cannot undo a Go on screen.
-    assert "if(load!==tasksLoad)return;" in page
+    assert "if(load<tasksShown)return;" in page
+    assert "load===tasksLoad&&load>tasksShown" in page
     assert "stalled" not in page.lower()
 
 
