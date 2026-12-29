@@ -192,7 +192,9 @@ def test_the_page_shows_the_receipt_and_reloads_while_one_is_awaited() -> None:
     assert "postForm('/api/task/sync',{})" in page
     assert "if(receiptBusy||document.hidden||!receiptWatched().length)return;" in page
     assert "setInterval(receiptCheck,RECEIPT_CHECK_MS);" in page
-    assert "now>=receiptSyncedAt+RECEIPT_SYNC_WAIT_MS" in page
+    # The read after a sync waits from when the sync request came back, at any cadence.
+    assert "receiptSyncedAt=Date.now();" in page
+    assert "hasSynced?now>=receiptSyncedAt+RECEIPT_SYNC_WAIT_MS:now>=due" in page
     # An older board answer never replaces a newer one, so it cannot undo a Go on screen.
     assert "if(load!==tasksLoad)return;" in page
     assert "stalled" not in page.lower()
@@ -274,3 +276,23 @@ def test_a_merge_keeps_the_receipt_whole_from_the_side_that_names_the_go() -> No
         "B",
         WAIT_NO_SLOT,
     )
+
+
+def test_a_merge_keeps_the_receipt_the_runner_changed_when_both_sides_name_the_go() -> None:
+    fresh = _stored(task_id=_go(title="Reply"))
+    base = fresh.with_fields(
+        fields={"runner_seen_go": fresh.go_by, "runner_seen_at": "A", "runner_wait": WAIT_NO_SLOT}
+    )
+    runner_side = base.with_fields(
+        fields={"runner_wait": WAIT_GUARD, "updated_at": "2099-01-01T00:00:01-05:00"}
+    )
+    laptop_side = base.with_line_appended(name="Log", line="- 2099-01-01T00:00:02-05:00 reply")
+    laptop_side = laptop_side.with_fields(fields={"updated_at": "2099-01-01T00:00:02-05:00"})
+    merged_text = merge_task_texts(
+        base=render_task(task=base),
+        ours=render_task(task=runner_side),
+        theirs=render_task(task=laptop_side),
+    )
+    assert merged_text is not None
+    merged = parse_task(text=merged_text, source=fresh.task_id)
+    assert merged.field(key="runner_wait") == WAIT_GUARD

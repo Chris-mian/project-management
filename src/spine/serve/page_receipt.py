@@ -103,10 +103,13 @@ async function receiptCheck(){
   const isAwaited=receiptAwaited().length>0;
   receiptBusy=true;
   try{
-    if(isAwaited&&now>=due-RECEIPT_SYNC_WAIT_MS&&receiptSyncedAt<=receiptReadAt){
-      receiptSyncedAt=now;
+    // A sync asked for since the last read keeps its read, RECEIPT_SYNC_WAIT_MS after the
+    // request came back, whatever the cadence has become meanwhile.
+    const hasSynced=receiptSyncedAt>receiptReadAt;
+    if(!hasSynced&&isAwaited&&now>=due-RECEIPT_SYNC_WAIT_MS){
       await postForm('/api/task/sync',{}).catch(()=>null);
-    }else if(now>=due&&(!isAwaited||now>=receiptSyncedAt+RECEIPT_SYNC_WAIT_MS)){
+      receiptSyncedAt=Date.now();
+    }else if(hasSynced?now>=receiptSyncedAt+RECEIPT_SYNC_WAIT_MS:now>=due){
       receiptReadAt=now;
       await receiptReload();
     }
