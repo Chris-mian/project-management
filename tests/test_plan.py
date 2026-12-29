@@ -280,7 +280,7 @@ def test_the_dashboard_page_renders_a_plan_block() -> None:
 
     page = render_page()
     assert "function planBlock" in page
-    assert "where this sits" in page
+    assert "what the plan document says" in page
 
 
 LONG_UNSTARTED = "# Checklist\n\n## Phase 1 — a\n\n" + "".join(

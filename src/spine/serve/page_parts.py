@@ -1,30 +1,11 @@
-"""What one feature adds to the dashboard page: style, script, view and rail entry.
-
-``page.render_page`` joins every part in ``PARTS`` onto the base page, in list order.
-"""
+"""The features on the dashboard page beyond its base, in the order they are joined on."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from .page_part import PagePart
+from .page_project import PROJECT_PAGE
 
-
-@dataclass(frozen=True)
-class PagePart:
-    """One feature's share of the page; an empty field adds nothing.
-
-    ``script`` runs after the base script, inside the same ``<script>`` element. ``nav_first``
-    puts the rail entry above the task filters; otherwise it goes last.
-    """
-
-    name: str
-    style: str = ""
-    script: str = ""
-    view: str = ""
-    nav: str = ""
-    nav_first: bool = False
-
-
-PARTS: tuple[PagePart, ...] = ()
+PARTS: tuple[PagePart, ...] = (PROJECT_PAGE,)
 
 
 def styles() -> str:

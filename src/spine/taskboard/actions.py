@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from ..constants import (
+    TASK_FIELD_MILESTONE,
     TASK_STEP_DONE,
     TASK_STEP_DROPPED,
     TASK_STEP_SAVED,
@@ -28,6 +29,10 @@ CARD_CHANGED_MESSAGE = "the card changed, reload"
 
 class WrongStepError(ValueError):
     """keep or discard on a task that is not a suggestion."""
+
+
+class UnknownMilestoneError(ValueError):
+    """A milestone key the task's project does not have in its plan."""
 
 
 class CardChangedError(ValueError):
@@ -102,4 +107,56 @@ def change_state(*, task_id: str, action: str, store: TaskStore | None = None) -
         task_id=task_id,
         message=f"{event} from dashboard",
         change=_settler(step=step, clear_owner=clear_owner, event=event, only_from=only_from),
+    )
+
+
+MilestoneKeys = Callable[[str], "tuple[str, ...] | None"]
+NO_MILESTONE_EVENT = "taken out of its milestone"
+
+
+def _project_keys(slug: str) -> tuple[str, ...] | None:
+    from .project import milestone_keys
+
+    return milestone_keys(slug=slug)
+
+
+def _check_in_plan(*, task: Task, milestone: str, keys_of: MilestoneKeys) -> None:
+    """Refuse a key the plan of the task's project does not have."""
+    known = keys_of(task.goal) if task.goal else None
+    if known is None:
+        raise UnknownMilestoneError(f"{task.task_id} is not filed under a registered project")
+    if milestone not in known:
+        listed = ", ".join(known) or "none"
+        raise UnknownMilestoneError(
+            f"{task.goal} has no milestone {milestone!r}; its plan has: {listed}"
+        )
+
+
+def _filer(*, milestone: str, keys_of: MilestoneKeys) -> Callable[[Task], Task]:
+    def apply(task: Task) -> Task:
+        if milestone:
+            _check_in_plan(task=task, milestone=milestone, keys_of=keys_of)
+        event = f"filed under {milestone}" if milestone else NO_MILESTONE_EVENT
+        return task.with_fields(fields={TASK_FIELD_MILESTONE: milestone}).with_log_entry(
+            event=f"{event} from dashboard"
+        )
+
+    return apply
+
+
+def file_under(
+    *,
+    task_id: str,
+    milestone: str,
+    store: TaskStore | None = None,
+    keys_of: MilestoneKeys = _project_keys,
+) -> Task:
+    """File a task under one milestone of its project's plan; an empty key takes it out.
+
+    A key the plan does not have is refused, so a typo cannot hide a task from every milestone.
+    """
+    return (store or TaskStore()).edit(
+        task_id=task_id,
+        message=f"milestone {milestone or 'cleared'} from dashboard",
+        change=_filer(milestone=milestone, keys_of=keys_of),
     )

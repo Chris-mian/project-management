@@ -36,6 +36,9 @@ TASK_PROBLEM_COUNT_FIELD = "task_problem_count"
 TASKS_UNAVAILABLE = "tasks are unavailable"
 EMPTY_TASK_TITLE_MESSAGE = "a task needs a title"
 NO_TASK_NAMED_MESSAGE = "name a task"
+NO_PROJECT_NAMED_MESSAGE = "name a project"
+PROJECT_UNAVAILABLE = "the project page is unavailable"
+TASK_MILESTONES_FIELD = "task_milestones"
 EMPTY_TASK_MESSAGE_TEXT = "type a message"
 
 
@@ -228,7 +231,11 @@ def _task_write(*, write: Callable[[], Task], task_id: str) -> dict[str, object]
     try:
         from ..task.model import InvalidTaskValueError, TaskParseError
         from ..task.store import TaskLockTimeoutError, TaskNotFoundError
-        from ..taskboard.actions import CardChangedError, WrongStepError
+        from ..taskboard.actions import (
+            CardChangedError,
+            UnknownMilestoneError,
+            WrongStepError,
+        )
     except ImportError as cause:
         return {ERROR_FIELD: f"{TASKS_UNAVAILABLE}: {cause}"}
     refusals = (
@@ -237,6 +244,7 @@ def _task_write(*, write: Callable[[], Task], task_id: str) -> dict[str, object]
         TaskLockTimeoutError,
         WrongStepError,
         CardChangedError,
+        UnknownMilestoneError,
     )
     try:
         task = write()
@@ -314,6 +322,58 @@ def task_state_payload(*, task_id: str, action: str) -> dict[str, object]:
         return {ERROR_FIELD: f"unknown action {action!r}"}
     return _task_write(
         write=lambda: change_state(task_id=task_id.strip(), action=action), task_id=task_id
+    )
+
+
+def project_page_payload(*, slug: str) -> dict[str, object]:
+    """One project's milestones with its tasks under them, or an error the page shows."""
+    if not slug.strip():
+        return {ERROR_FIELD: NO_PROJECT_NAMED_MESSAGE}
+    try:
+        from ..taskboard.project import load_project_view
+
+        view = load_project_view(slug=slug.strip())
+    except Exception as cause:  # noqa: BLE001 - the page renders the error
+        return {ERROR_FIELD: f"{PROJECT_UNAVAILABLE}: {cause}"}
+    if view is None:
+        return {ERROR_FIELD: f"no project {slug!r}"}
+    return view.as_dict()
+
+
+def project_plan_doc_payload(*, slug: str, plan_doc: str) -> dict[str, object]:
+    """Pin the document a project's milestones are read from."""
+    if not slug.strip():
+        return {ERROR_FIELD: NO_PROJECT_NAMED_MESSAGE}
+    try:
+        from ..taskboard.project import pin_plan_doc
+
+        pinned = pin_plan_doc(slug=slug.strip(), plan_doc=plan_doc.strip())
+    except Exception as cause:  # noqa: BLE001 - the page renders the error
+        return {ERROR_FIELD: str(cause)}
+    if pinned is None:
+        return {ERROR_FIELD: f"no project {slug!r}"}
+    return {OK_FIELD: True, "plan_doc": pinned.plan_doc or ""}
+
+
+def task_milestones_payload() -> dict[str, object]:
+    """Per open task that has one, its milestone; empty with an error when plans cannot load."""
+    try:
+        from ..taskboard.project import load_open_task_milestones
+
+        return {TASK_MILESTONES_FIELD: load_open_task_milestones()}
+    except Exception as cause:  # noqa: BLE001 - the task list still renders without chips
+        return {TASK_MILESTONES_FIELD: {}, ERROR_FIELD: f"{PROJECT_UNAVAILABLE}: {cause}"}
+
+
+def task_milestone_payload(*, task_id: str, milestone: str) -> dict[str, object]:
+    """File one task under a milestone of its project's plan, or take it out with ""."""
+    from ..taskboard.actions import file_under
+
+    if not task_id.strip():
+        return {ERROR_FIELD: NO_TASK_NAMED_MESSAGE}
+    return _task_write(
+        write=lambda: file_under(task_id=task_id.strip(), milestone=milestone.strip()),
+        task_id=task_id,
     )
 
 

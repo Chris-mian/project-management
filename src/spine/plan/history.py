@@ -159,7 +159,7 @@ def record_for_project(*, project, taken_at: str | None = None) -> bool:
     if not project.docs_dir.is_dir():
         return False
     docs = load_corpus(docs_dir=project.docs_dir, project_slug=project.slug)
-    state = primary_plan(docs=docs, project_slug=project.slug)
+    state = primary_plan(docs=docs, project_slug=project.slug, plan_doc=project.plan_doc)
     if not state.has_plan:
         return False
     point = point_from(state=state, taken_at=taken_at or now_iso())

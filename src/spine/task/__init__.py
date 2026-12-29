@@ -19,6 +19,7 @@ from ..constants import (
     TASK_FEEDBACK_GENERAL_LINE,
     TASK_FIELD_AREA,
     TASK_FIELD_DUE,
+    TASK_FIELD_MILESTONE,
     TASK_FIELD_PRIORITY,
     TASK_GO_BY_VALUES,
     TASK_KINDS,
@@ -606,7 +607,12 @@ def _handle_waive(args: argparse.Namespace) -> int:
 # ---- parser --------------------------------------------------------------------------------
 
 
-PLANNING_FIELDS = (TASK_FIELD_PRIORITY, TASK_FIELD_DUE, TASK_FIELD_AREA)
+PLANNING_FIELDS = (
+    TASK_FIELD_PRIORITY,
+    TASK_FIELD_DUE,
+    TASK_FIELD_AREA,
+    TASK_FIELD_MILESTONE,
+)
 
 
 def _add_field_flags(parser: argparse.ArgumentParser, *, names: tuple[str, ...]) -> None:

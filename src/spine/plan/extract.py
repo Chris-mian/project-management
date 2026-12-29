@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from ..constants import (
     PLAN_DONE_WEIGHT,
+    PLAN_KEY_SEPARATOR,
     PLAN_MAX_OPEN_QUESTIONS,
     PLAN_PLACEHOLDER_TITLES,
     PLAN_RESOLVED_QUESTION_MARK,
 )
 from ..model import Doc
+from .dates import target_date
 from .headings import (
     heading_at,
     is_milestone,
     is_open_questions,
+    milestone_key,
     milestone_title,
     target_in,
 )
@@ -29,6 +33,7 @@ from .tables import (
     status_column,
     title_column,
 )
+from .tickets import tickets_in
 
 CHECKBOX_PATTERN = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+(.*\S)\s*$")
 BULLET_PATTERN = re.compile(r"^\s*[-*+]\s+(.*\S)\s*$")
@@ -42,6 +47,9 @@ class _Cursor:
     """Where the walk currently is inside one document."""
 
     milestone: str | None = None
+    milestone_key: str = ""
+    # How deep the milestone's heading is; a later heading no deeper than it ends it.
+    milestone_depth: int = 0
     is_in_questions: bool = False
     headers: tuple[str, ...] | None = None
     status_at: int | None = None
@@ -69,6 +77,8 @@ def _checkbox_item(*, line: str, doc: Doc, number: int, cursor: _Cursor) -> Work
         doc_id=doc.doc_id,
         line=number,
         milestone=cursor.milestone,
+        tickets=tickets_in(text=line),
+        milestone_key=cursor.milestone_key,
     )
 
 
@@ -104,24 +114,49 @@ def _table_item(*, line: str, doc: Doc, number: int, cursor: _Cursor) -> WorkIte
         line=number,
         milestone=cursor.milestone,
         evidence=evidence,
+        tickets=tickets_in(text=line),
+        milestone_key=cursor.milestone_key,
     )
 
 
-def _apply_heading(*, heading: str, doc: Doc, number: int, cursor: _Cursor, ordinal: int):
-    """Update the cursor for a heading, returning a milestone when it names one."""
+def _unique_key(*, heading: str, taken: list[Milestone]) -> str:
+    """The heading's key, numbered when an earlier milestone in the document already has it."""
+    key = milestone_key(heading=heading)
+    same = sum(1 for milestone in taken if milestone_key(heading=milestone.title) == key)
+    return key if not same else f"{key}{PLAN_KEY_SEPARATOR}{same + 1}"
+
+
+def _apply_heading(
+    *, heading: tuple[int, str], doc: Doc, number: int, cursor: _Cursor, taken: list[Milestone]
+) -> Milestone | None:
+    """Update the cursor for a heading, returning a milestone when it names one.
+
+    A heading that is not a milestone, and is no deeper than the milestone above it, starts
+    a section of its own: work under it belongs to no milestone.
+    """
+    depth, text = heading
     cursor.headers = None
     cursor.status_at = None
-    cursor.is_in_questions = is_open_questions(heading=heading)
-    if cursor.is_in_questions or not is_milestone(heading=heading):
+    cursor.is_in_questions = is_open_questions(heading=text)
+    if cursor.is_in_questions or not is_milestone(heading=text):
+        if depth <= cursor.milestone_depth:
+            cursor.milestone = None
+            cursor.milestone_key = ""
+            cursor.milestone_depth = 0
         return None
-    title = milestone_title(heading=heading)
+    title = milestone_title(heading=text)
     cursor.milestone = title
+    cursor.milestone_depth = depth
+    target = target_in(heading=text)
+    cursor.milestone_key = _unique_key(heading=text, taken=taken)
     return Milestone(
         title=title,
-        ordinal=ordinal,
+        ordinal=len(taken),
         doc_id=doc.doc_id,
         line=number,
-        target=target_in(heading=heading),
+        target=target,
+        key=cursor.milestone_key,
+        target_date=target_date(text=target),
     )
 
 
@@ -136,11 +171,7 @@ def plan_in(*, doc: Doc) -> PlanState:
         found_heading = heading_at(line=line)
         if found_heading is not None:
             milestone = _apply_heading(
-                heading=found_heading[1],
-                doc=doc,
-                number=number,
-                cursor=cursor,
-                ordinal=len(milestones),
+                heading=found_heading, doc=doc, number=number, cursor=cursor, taken=milestones
             )
             if milestone is not None:
                 milestones.append(milestone)
@@ -210,8 +241,26 @@ def project_plans(*, docs: tuple[Doc, ...]) -> tuple[tuple[Doc, PlanState], ...]
     return tuple((doc, state) for _, _, doc, state in ranked)
 
 
-def primary_plan(*, docs: tuple[Doc, ...], project_slug: str) -> PlanState:
-    """The plan a session should be told about, or an empty state when there is none."""
+def _pinned(*, docs: tuple[Doc, ...], plan_doc: str) -> Doc | None:
+    """The document a project pinned as its plan, matched on the end of its path."""
+    wanted = Path(plan_doc).parts
+    for doc in docs:
+        if not doc.is_entry and doc.path.parts[-len(wanted) :] == wanted:
+            return doc
+    return None
+
+
+def primary_plan(
+    *, docs: tuple[Doc, ...], project_slug: str, plan_doc: str | None = None
+) -> PlanState:
+    """The plan a session should be told about, or an empty state when there is none.
+
+    With `plan_doc` it is that document's plan and nothing else: a pinned document that is
+    missing yields no plan, so milestone keys never move to another document unnoticed.
+    """
+    if plan_doc:
+        pinned = _pinned(docs=docs, plan_doc=plan_doc)
+        return plan_in(doc=pinned) if pinned else PlanState(project_slug=project_slug)
     plans = project_plans(docs=docs)
     if not plans:
         return PlanState(project_slug=project_slug)

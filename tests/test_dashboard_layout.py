@@ -15,7 +15,7 @@ from spine.registry import TomlProjectRegistry
 from spine.serve import page_parts
 from spine.serve.api import todos_payload
 from spine.serve.page import _SCRIPT, page_script, render_page
-from spine.serve.page_parts import PagePart
+from spine.serve.page_part import PagePart
 from spine.task.messages import add_message
 from spine.task.model import InvalidTaskValueError, new_task, render_task
 from spine.task.store import TaskStore
@@ -246,6 +246,7 @@ def test_every_page_part_script_parses(tmp_path: Path) -> None:
 def test_a_page_part_lands_in_the_style_the_views_the_script_and_the_rail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(page_parts, "PARTS", ())
     bare = render_page()
     last = PagePart(
         name="sample",

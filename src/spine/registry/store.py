@@ -18,6 +18,7 @@ from ..constants import (
     REGISTRY_KEY_MUST_READ,
     REGISTRY_KEY_NAME,
     REGISTRY_KEY_PATH_GLOBS,
+    REGISTRY_KEY_PLAN_DOC,
     REGISTRY_KEY_PRIORITY,
     REGISTRY_KEY_REPOS,
     REGISTRY_KEY_TARGET,
@@ -115,6 +116,7 @@ def _project_from_table(*, slug: str, table: object) -> Project:
         area=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_AREA),
         priority=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_PRIORITY),
         target=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_TARGET),
+        plan_doc=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_PLAN_DOC),
     )
 
 
@@ -182,6 +184,7 @@ def _render_project(*, project: Project) -> str:
         (REGISTRY_KEY_AREA, project.area),
         (REGISTRY_KEY_PRIORITY, project.priority),
         (REGISTRY_KEY_TARGET, project.target),
+        (REGISTRY_KEY_PLAN_DOC, project.plan_doc),
     ):
         if value is not None:
             lines.append(f"{key} = {_render_string(value=value)}")
