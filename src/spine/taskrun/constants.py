@@ -40,6 +40,8 @@ FIELD_CLAIM_SEEN = "runner_claim_seen"
 # saw it, and, while the work has not started, why it waits. A go the receipt does not name has
 # not been seen by the runner yet.
 FIELD_SEEN_GO = "runner_seen_go"
+# The receipt's fields, which a merge of two machines' edits keeps together from one side.
+RECEIPT_FIELDS = ("runner_seen_go", "runner_seen_at", "runner_wait")
 FIELD_SEEN_AT = "runner_seen_at"
 FIELD_WAIT = "runner_wait"
 WAIT_NO_SLOT = "every background slot is busy"

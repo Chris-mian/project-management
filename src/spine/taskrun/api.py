@@ -135,7 +135,14 @@ def start_receipt(*, task: Task) -> StartReceipt | None:
     if not go_at or not is_runner_carried(task=task):
         return None
     machine = task.field(key=FIELD_MACHINE)
-    if task.step == TASK_STEP_WORKING and task.field(key=FIELD_STATE) == STATE_WORKING:
+    # The receipt names the whole go it answers, so a later go, even one in the same second,
+    # is never answered by an earlier one.
+    is_answered = task.field(key=FIELD_SEEN_GO) == task.go_by
+    if (
+        task.step == TASK_STEP_WORKING
+        and task.field(key=FIELD_STATE) == STATE_WORKING
+        and is_answered
+    ):
         return StartReceipt(
             state=RECEIPT_STARTED,
             go_at=go_at,
@@ -143,9 +150,14 @@ def start_receipt(*, task: Task) -> StartReceipt | None:
             machine=machine,
             started_at=task.field(key=FIELD_STARTED),
         )
+    # A run that answered an earlier go, and a newer go on file: the newer one is not seen yet.
+    # A run from before receipts existed names no go and owes none.
+    has_older_answer = bool(task.field(key=FIELD_SEEN_GO)) and not is_answered
+    if task.step == TASK_STEP_WORKING and has_older_answer:
+        return StartReceipt(state=RECEIPT_NOT_SEEN, go_at=go_at)
     if task.step != TASK_STEP_GO:
         return None
-    if task.field(key=FIELD_SEEN_GO) != go_at:
+    if not is_answered:
         return StartReceipt(state=RECEIPT_NOT_SEEN, go_at=go_at)
     return StartReceipt(
         state=RECEIPT_WAITING,

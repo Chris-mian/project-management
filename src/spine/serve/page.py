@@ -772,11 +772,15 @@ function renderTaskPanel(){
   document.getElementById('main').classList.add('has-detail');
 }
 
+// Only the latest board request is drawn, so an older answer never replaces a newer one.
+let tasksLoad=0;
 async function loadTasks(){
   const host=document.getElementById('taskgroups');
   const stats=document.getElementById('taskstats');
+  const load=++tasksLoad;
   try{
     const j=await fetch('/api/tasks').then(r=>r.json());
+    if(load!==tasksLoad)return;
     if(j.error){swapIn(host,el('p','err',j.error));return}
     boardData=j;
     // Rebuilding the panel drops the focus; put it back in the reply box being typed in.
@@ -790,7 +794,9 @@ async function loadTasks(){
     stats.textContent=taskStats(j);
     taskCounts();
     renderProjects();
-  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
+  }catch(e){
+    if(load===tasksLoad)swapIn(host,el('p','err','Could not reach the server: '+e.message));
+  }
 }
 
 async function addTask(ev){

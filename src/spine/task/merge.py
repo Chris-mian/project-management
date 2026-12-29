@@ -47,6 +47,7 @@ def merge_task_texts(*, base: str, ours: str, theirs: str) -> str | None:
     newer, older = (other, mine) if _is_later(first=other, second=mine) else (mine, other)
     merged = newer.with_fields(fields=_merged_fields(ancestor=ancestor, newer=newer, older=older))
     merged = _without_removed_keys(ancestor=ancestor, merged=merged, newer=newer, older=older)
+    merged = _with_one_receipt(merged=merged, newer=newer, older=older)
     for name in _section_order(newer=newer, older=older):
         text = _merged_section(
             name=name,
@@ -86,6 +87,21 @@ def _merged_fields(*, ancestor: Task | None, newer: Task, older: Task) -> dict[s
         if value != base.get(key) and newer_fields.get(key) == base.get(key):
             changed[key] = value
     return changed
+
+
+def _with_one_receipt(*, merged: Task, newer: Task, older: Task) -> Task:
+    """The runner's start receipt whole from one side, never mixed: the side whose receipt
+    names the merged go, else the newer side."""
+    from ..taskrun.constants import FIELD_SEEN_GO, RECEIPT_FIELDS
+
+    sides = (newer, older)
+    source = next(
+        (side for side in sides if side.field(key=FIELD_SEEN_GO) == merged.go_by), newer
+    )
+    fields = {key: source.field(key=key) for key in RECEIPT_FIELDS}
+    if all(merged.field(key=key) == value for key, value in fields.items()):
+        return merged
+    return merged.with_fields(fields=fields)
 
 
 def _without_removed_keys(*, ancestor: Task | None, merged: Task, newer: Task, older: Task) -> Task:

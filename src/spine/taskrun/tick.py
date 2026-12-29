@@ -721,15 +721,23 @@ class Runner:
         for plan in plans:
             if plan.phase != PHASE_WORK or not _owes_receipt(task=plan.task, reason=reason):
                 continue
-            seen_go = go_stamp(task=plan.task)
-            self.store.edit(
-                task_id=plan.task.task_id,
-                message="go seen, not started yet",
-                change=lambda task, seen_go=seen_go: _with_waiting_receipt(
-                    task=task, seen_go=seen_go, reason=reason
-                ),
-            )
-            report.note(text=f"{plan.task.task_id}: go seen, waiting: {reason}")
+            # Read again: a task closed, dropped or given a new go since the scan owes nothing.
+            current = self.store.get(task_id=plan.task.task_id)
+            if current is None or current.go_by != plan.task.go_by:
+                continue
+            if current.step != TASK_STEP_GO or not _owes_receipt(task=current, reason=reason):
+                continue
+            try:
+                self.store.edit(
+                    task_id=current.task_id,
+                    message="go seen, not started yet",
+                    change=lambda task, seen_go=current.go_by: _with_waiting_receipt(
+                        task=task, seen_go=seen_go, reason=reason
+                    ),
+                )
+            except TaskNotFoundError:
+                continue
+            report.note(text=f"{current.task_id}: go seen, waiting: {reason}")
 
     def _start_queue(self, *, running: set[str], report: TickReport) -> list[Plan]:
         """What would start now, in the order it starts."""
@@ -1023,15 +1031,15 @@ def _with_push(*, task: Task, published: Published) -> Task:
 
 def _owes_receipt(*, task: Task, reason: str) -> bool:
     """Whether the task's go has not been answered with this reason yet."""
-    seen_go = go_stamp(task=task)
+    seen_go = task.go_by
     is_on_file = task.field(key=FIELD_SEEN_GO) == seen_go and task.field(key=FIELD_WAIT) == reason
-    return bool(seen_go) and not is_on_file
+    return bool(go_stamp(task=task)) and not is_on_file
 
 
 def _with_waiting_receipt(*, task: Task, seen_go: str, reason: str) -> Task:
     """The task saying its go was seen and why it waits. A go given since is left for the next
     pass, and the time it was first seen is kept when only the reason changes."""
-    if go_stamp(task=task) != seen_go:
+    if task.go_by != seen_go or task.step != TASK_STEP_GO:
         return task
     is_same_go = task.field(key=FIELD_SEEN_GO) == seen_go
     first_seen = task.field(key=FIELD_SEEN_AT) if is_same_go else ""
@@ -1048,7 +1056,7 @@ def _with_waiting_receipt(*, task: Task, seen_go: str, reason: str) -> Task:
 def _started_receipt(*, task: Task, run: Run) -> dict[str, object]:
     """The receipt fields of a work run that started: the go it answers and when it was first
     seen, which is now unless an earlier pass already saw it."""
-    seen_go = go_stamp(task=task)
+    seen_go = task.go_by
     is_same_go = task.field(key=FIELD_SEEN_GO) == seen_go
     first_seen = task.field(key=FIELD_SEEN_AT) if is_same_go else ""
     return {FIELD_SEEN_GO: seen_go, FIELD_SEEN_AT: first_seen or run.started_at, FIELD_WAIT: ""}

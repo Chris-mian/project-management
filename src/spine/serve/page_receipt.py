@@ -24,8 +24,7 @@ _SCRIPT = """
 const RECEIPT_WARN_MS=2*60*1000;
 // Reload often just after a go, then calmly; the sync the page asks for runs detached.
 const RECEIPT_FAST_MS=20*1000,RECEIPT_SLOW_MS=2*60*1000,RECEIPT_FAST_FOR_MS=5*60*1000;
-const RECEIPT_SYNC_WAIT_MS=8*1000;
-let receiptTimer=null;
+const RECEIPT_SYNC_WAIT_MS=8*1000,RECEIPT_CHECK_MS=2*1000;
 
 const receiptSince=iso=>{const at=Date.parse(iso||'');return isNaN(at)?null:Date.now()-at};
 const receiptMinutes=ms=>Math.max(0,Math.round(ms/60000));
@@ -94,32 +93,29 @@ function receiptDelay(){
 const receiptReload=()=>keepingScroll(()=>
   Promise.all([loadTasks(),...pageHooks.reload.map(f=>f())]));
 
-async function receiptPass(){
-  receiptTimer=null;
+// A cheap local check runs every few seconds and decides from the board on screen whether a
+// read is due, so a fresh go is watched at once. While a receipt is awaited the task repo's
+// sync is asked for RECEIPT_SYNC_WAIT_MS before the read, so the read finds the answer.
+let receiptReadAt=Date.now(),receiptSyncedAt=0,receiptBusy=false;
+async function receiptCheck(){
+  if(receiptBusy||document.hidden||!receiptWatched().length)return;
+  const now=Date.now(),due=receiptReadAt+receiptDelay();
+  const isAwaited=receiptAwaited().length>0;
+  receiptBusy=true;
   try{
-    if(!document.hidden&&receiptWatched().length){
-      if(receiptAwaited().length){
-        // The runner's answer travels by the task repo's sync; ask for it now, read it soon.
-        await postForm('/api/task/sync',{}).catch(()=>null);
-        await new Promise(done=>setTimeout(done,RECEIPT_SYNC_WAIT_MS));
-      }
+    if(isAwaited&&now>=due-RECEIPT_SYNC_WAIT_MS&&receiptSyncedAt<=receiptReadAt){
+      receiptSyncedAt=now;
+      await postForm('/api/task/sync',{}).catch(()=>null);
+    }else if(now>=due&&(!isAwaited||now>=receiptSyncedAt+RECEIPT_SYNC_WAIT_MS)){
+      receiptReadAt=now;
       await receiptReload();
     }
-  }catch(e){}
-  receiptSchedule();
-}
-
-// One timer at a time, and only while something is in flight.
-function receiptSchedule(){
-  if(receiptTimer!==null)return;
-  // Nothing in flight: look again soon without a request, so a new go is watched at once.
-  if(!receiptWatched().length){setTimeout(receiptSchedule,RECEIPT_FAST_MS);return}
-  receiptTimer=setTimeout(receiptPass,receiptDelay());
+  }catch(e){}finally{receiptBusy=false}
 }
 
 pageHooks.where.push(receiptLine);
 pageHooks.chips.push(receiptChip);
-receiptSchedule();
+setInterval(receiptCheck,RECEIPT_CHECK_MS);
 """
 
 START_RECEIPT = PagePart(name="receipt", style=_STYLE, script=_SCRIPT)

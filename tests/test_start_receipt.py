@@ -11,7 +11,8 @@ import pytest
 from spine.serve.page import render_page
 from spine.serve.server import MUTATING_PATHS, TASK_KICK_PATH, TASK_SYNC_PATH
 from spine.task import _apply_card, resync
-from spine.task.model import Task, now_stamp
+from spine.task.merge import merge_task_texts
+from spine.task.model import Task, now_stamp, parse_task, render_task
 from spine.task.store import TaskStore, machine_name
 from spine.taskboard.board import BACKGROUND_GO_CLAUSE, GO_SEEN_CLAUSE, status_clause
 from spine.taskrun.api import start_receipt
@@ -134,7 +135,7 @@ def test_a_started_run_carries_the_receipt_and_keeps_when_the_go_was_first_seen(
     assert [spec.task_id for spec in launcher.started] == [first, second]
     assert receipt is not None and receipt.state == RECEIPT_STARTED
     assert receipt.seen_at == first_seen and receipt.machine == machine_name()
-    assert task.field(key="runner_seen_go") == receipt.go_at and not task.field(key="runner_wait")
+    assert task.field(key="runner_seen_go") == task.go_by and not task.field(key="runner_wait")
 
 
 def test_a_task_a_session_carries_owes_no_receipt() -> None:
@@ -152,7 +153,7 @@ def test_the_sync_starts_at_most_once_per_interval(monkeypatch: pytest.MonkeyPat
     launched: list[Sequence[str]] = []
     now = [100.0]
     resync.forget_last_sync()
-    start = lambda: resync.start_sync(clock=lambda: now[0], launch=launched.append)  # noqa: E731
+    start = lambda: resync.start_sync(clock=lambda: now[0], launch=launched.append)
     assert start() is True
     now[0] += resync.RECEIPT_SYNC_SECONDS - 1
     assert start() is False
@@ -189,5 +190,87 @@ def test_the_page_shows_the_receipt_and_reloads_while_one_is_awaited() -> None:
     assert "The runner has not picked it up yet." in page
     assert "taskAct('/api/task/kick',{id:t.id})" in page
     assert "postForm('/api/task/sync',{})" in page
-    assert "document.hidden" in page
+    assert "if(receiptBusy||document.hidden||!receiptWatched().length)return;" in page
+    assert "setInterval(receiptCheck,RECEIPT_CHECK_MS);" in page
+    assert "now>=receiptSyncedAt+RECEIPT_SYNC_WAIT_MS" in page
+    # An older board answer never replaces a newer one, so it cannot undo a Go on screen.
+    assert "if(load!==tasksLoad)return;" in page
     assert "stalled" not in page.lower()
+
+
+def test_a_new_go_merged_in_while_a_run_works_reads_as_not_seen(tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    task_id = _go(title="Only")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    started = start_receipt(task=_stored(task_id=task_id))
+    assert started is not None and started.state == RECEIPT_STARTED
+    TaskStore().update(task_id=task_id, go_by="dashboard 2099-01-01T00:00:00-05:00")
+    receipt = start_receipt(task=_stored(task_id=task_id))
+    assert receipt is not None and receipt.state == RECEIPT_NOT_SEEN
+
+
+def test_a_go_in_the_same_second_from_someone_else_is_not_answered(tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    _go(title="First")
+    second = _go(title="Second")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    stamp = _stored(task_id=second).go_by.partition(" ")[2]
+    TaskStore().update(task_id=second, go_by=f"cli {stamp}")
+    receipt = start_receipt(task=_stored(task_id=second))
+    assert receipt is not None and receipt.state == RECEIPT_NOT_SEEN
+
+
+def test_a_run_from_before_receipts_owes_none() -> None:
+    task_id = _go(title="Old")
+    TaskStore().update(task_id=task_id, step="working", runner_state="working")
+    assert start_receipt(task=_stored(task_id=task_id)) is None
+
+
+def test_a_task_dropped_after_the_scan_gets_no_waiting_receipt(tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    _go(title="First")
+    second, third = _go(title="Second"), _go(title="Third")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    for task_id in (second, third):
+        TaskStore().update(task_id=task_id, go_by="dashboard 2099-01-01T00:00:00-05:00")
+    runner = _runner(launcher=launcher, tmp_path=tmp_path)
+    scan = runner._work_plans
+
+    def scan_then_drop(*, running: set[str]) -> list:
+        plans = scan(running=running)
+        TaskStore().update(task_id=second, step="dropped")
+        return plans
+
+    before = _waiting_lines(task_id=second)
+    runner._work_plans = scan_then_drop  # type: ignore[method-assign]
+    runner.tick()
+    assert _waiting_lines(task_id=second) == before
+    receipt = start_receipt(task=_stored(task_id=third))
+    assert receipt is not None and receipt.state == RECEIPT_WAITING
+
+
+def test_a_merge_keeps_the_receipt_whole_from_the_side_that_names_the_go() -> None:
+    fresh = _stored(task_id=_go(title="Merge"))
+    task_id = fresh.task_id
+    old_go, new_go = fresh.go_by, "dashboard 2099-01-01T00:00:00-05:00"
+    # Both machines start from a waiting receipt for the old go; one changes only its reason.
+    base = fresh.with_fields(
+        fields={"runner_seen_go": old_go, "runner_seen_at": "A", "runner_wait": WAIT_NO_SLOT}
+    )
+    ours = base.with_fields(
+        fields={"runner_wait": WAIT_GUARD, "updated_at": "2099-01-01T00:00:01-05:00"}
+    )
+    theirs = base.with_fields(
+        fields={"go_by": new_go, "runner_seen_go": new_go, "runner_seen_at": "B",
+                "runner_wait": WAIT_NO_SLOT, "updated_at": "2099-01-01T00:00:02-05:00"}
+    )
+    merged_text = merge_task_texts(
+        base=render_task(task=base), ours=render_task(task=ours), theirs=render_task(task=theirs)
+    )
+    assert merged_text is not None
+    merged = parse_task(text=merged_text, source=task_id)
+    assert (merged.go_by, merged.field(key="runner_seen_at"), merged.field(key="runner_wait")) == (
+        new_go,
+        "B",
+        WAIT_NO_SLOT,
+    )
