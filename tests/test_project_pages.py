@@ -148,6 +148,28 @@ def test_a_fence_inside_a_list_item_is_still_a_fence(indent: str) -> None:
     assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship", "m1")]
 
 
+def test_an_indented_fence_line_inside_a_top_level_example_does_not_close_it() -> None:
+    lines = (
+        "## M1 — Build",
+        "```markdown",
+        "    ```",
+        "## M2 — Example",
+        "- [ ] Fake",
+        "```",
+        "- [ ] Ship",
+    )
+    plan = plan_in(doc=_doc(body="\n".join(lines)))
+    assert [milestone.key for milestone in plan.milestones] == ["m1"]
+    assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship", "m1")]
+
+
+def test_an_unclosed_fence_in_a_list_item_ends_with_the_item() -> None:
+    lines = ("## M1 — Build", "- Example:", "    ```", "    - [ ] Fake", "## M2 — Next", "- [ ] Ship")
+    plan = plan_in(doc=_doc(body="\n".join(lines)))
+    assert [milestone.key for milestone in plan.milestones] == ["m1", "m2"]
+    assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship", "m2")]
+
+
 def test_backticks_with_a_backtick_after_them_are_inline_code_not_a_fence() -> None:
     lines = ("## M1 — Build", "```inline``` code", "- [ ] Ship")
     plan = plan_in(doc=_doc(body="\n".join(lines)))
@@ -509,6 +531,16 @@ def test_filing_a_finished_task_whose_log_never_said_done_keeps_its_finish_time(
     assert f"- {LONG_AGO} done, time kept" in filed.section(name="Log")
 
 
+def test_filing_keeps_a_finish_time_to_the_fraction_of_a_second() -> None:
+    store = TaskStore()
+    task_id = store.add(title="Old", request="Old", source="t", goal=SLUG, step="done").task_id
+    precise = "2026-10-01T09:00:00.900000+00:00"
+    aged = store.get(task_id=task_id).with_fields(fields={"updated_at": precise})
+    store.path_for(task_id=task_id).write_text(render_task(task=aged), encoding="utf-8")
+    filed = file_under(task_id=task_id, milestone="milestone-1", keys_of=_keys)
+    assert logged_done_at(task=filed) == datetime.fromisoformat(precise)
+
+
 def test_a_key_the_plan_does_not_have_is_refused() -> None:
     task_id = TaskStore().add(title="Widgets", request="Widgets", source="t", goal=SLUG).task_id
     with pytest.raises(UnknownMilestoneError, match="milestone-1, milestone-2"):
@@ -605,6 +637,7 @@ def test_the_dashboard_carries_the_project_page() -> None:
     # A failed request is dropped when a newer one started, and a failed reload clears the rows.
     assert "if(load===projectsLoad)swapIn(host,el('p','err','Could not reach" in page
     assert "function projectFailed(host,message){\n  projectPage=null;" in page
+    assert "if(selectedTask&&shownView==='project')renderTaskPanel();\n}" in page
     assert "if(isCurrent())projectFailed(host," in page
 
 

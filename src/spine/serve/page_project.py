@@ -122,9 +122,10 @@ async function loadProjectPage(){
 }
 
 // A failed reload drops the old rows, so the task panel cannot show a state the board has left.
+// The panel reads those rows only on the project page, so elsewhere it is left alone.
 function projectFailed(host,message){
   projectPage=null;swapIn(host,el('p','err',message));
-  if(selectedTask)renderTaskPanel();
+  if(selectedTask&&shownView==='project')renderTaskPanel();
 }
 
 // `slug` is the project the button was drawn for, not whichever one is open when it is clicked.
