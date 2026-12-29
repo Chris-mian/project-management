@@ -59,7 +59,8 @@ const NO_MILESTONE='none',BY_TICKET='auto';
 let projectPage=null,projectSlug=null,taskMilestones={},projectLoad=0;
 try{projectSlug=localStorage.getItem(PROJECT_KEY)}catch(e){}
 
-const projectRows=()=>projectPage?
+// Only while the project page is the one shown: elsewhere its rows may be older than the board's.
+const projectRows=()=>shownView==='project'&&projectPage?
   [...projectPage.milestones.flatMap(m=>m.tasks),...projectPage.unplaced]:[];
 pageHooks.rows.push(projectRows);
 pageHooks.chips.push(t=>{

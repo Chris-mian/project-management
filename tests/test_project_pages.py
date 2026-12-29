@@ -23,7 +23,7 @@ from spine.serve.server import MUTATING_PATHS, PROJECT_PLAN_DOC_PATH, TASK_MILES
 from spine.task.model import InvalidTaskValueError, Task, new_task
 from spine.task.store import TaskStore
 from spine.taskboard.actions import UnknownMilestoneError, file_under
-from spine.taskboard.board import group_key
+from spine.taskboard.board import finished_at, group_key
 from spine.taskboard.project import (
     KEPT_OUT,
     PLACED_BY_TICKET,
@@ -117,8 +117,8 @@ def test_a_key_used_twice_in_one_document_is_numbered() -> None:
 def test_a_numbered_key_never_lands_on_one_another_heading_has() -> None:
     body = "## Milestone 2 — Alpha\n## Milestone 2 — Beta\n## Milestone 2-2 — Gamma"
     keys = [milestone.key for milestone in plan_in(doc=_doc(body=body)).milestones]
-    assert len(set(keys)) == 3
-    assert keys[:2] == ["milestone-2", "milestone-2-2"]
+    # The heading that states `2-2` keeps it, so a repeat added above it moves none of its tasks.
+    assert keys == ["milestone-2", "milestone-2-3", "milestone-2-2"]
 
 
 def test_a_heading_inside_a_fenced_example_is_not_the_plan() -> None:
@@ -132,6 +132,52 @@ def test_a_heading_inside_a_fenced_example_is_not_the_plan() -> None:
     )
     plan = plan_in(doc=_doc(body="\n".join(lines)))
     assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship (REL-30)", "m1")]
+
+
+@pytest.mark.parametrize(
+    ("opening", "inner", "closing"),
+    [("~~~", "```", "~~~"), ("````markdown", "```", "````"), ("```", "~~~", "`````")],
+)
+def test_a_fence_ends_only_at_its_own_kind_of_line(opening: str, inner: str, closing: str) -> None:
+    lines = (
+        "## M1 — Build",
+        opening,
+        inner,
+        "## M2 — Example",
+        "- [ ] Not work",
+        inner,
+        closing,
+        "- [ ] Ship",
+    )
+    plan = plan_in(doc=_doc(body="\n".join(lines)))
+    assert [milestone.key for milestone in plan.milestones] == ["m1"]
+    assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship", "m1")]
+
+
+def test_a_fence_between_two_tables_ends_the_first(tmp_path: Path) -> None:
+    lines = (
+        "## M1 — Build",
+        "| Item | Status |",
+        "|---|---|",
+        "| First | done |",
+        "```",
+        "example",
+        "```",
+        "| Status | Item |",
+        "|---|---|",
+        "| open | Second |",
+    )
+    plan = plan_in(doc=_doc(body="\n".join(lines)))
+    assert [item.title for item in plan.items] == ["First", "Second"]
+
+
+def test_a_top_level_heading_ends_the_milestone_above_it() -> None:
+    lines = ("## M1 — Build", "- [ ] Ship (REL-1)", "# Appendix", "- [ ] Elsewhere (REL-2)")
+    plan = plan_in(doc=_doc(body="\n".join(lines)))
+    assert [(item.title, item.milestone_key) for item in plan.items] == [
+        ("Ship (REL-1)", "m1"),
+        ("Elsewhere (REL-2)", ""),
+    ]
 
 
 def test_a_sibling_heading_that_is_not_a_milestone_ends_the_milestone() -> None:
@@ -210,6 +256,11 @@ def test_start_with_a_milestone_that_is_not_a_key_writes_no_task() -> None:
 
 def test_start_files_a_task_under_a_milestone(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["task", "start", "--session", "s1", "Widgets", "--milestone", "m2"]) == 0
+    assert TaskStore().get(task_id=capsys.readouterr().out.strip()).milestone == "m2"
+
+
+def test_start_takes_a_milestone_with_spaces_around_it(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["task", "start", "--session", "s1", "Widgets", "--milestone", " m2 "]) == 0
     assert TaskStore().get(task_id=capsys.readouterr().out.strip()).milestone == "m2"
 
 
@@ -372,6 +423,25 @@ def test_filing_a_finished_task_does_not_finish_it_again() -> None:
     assert group_key(task=filed, now=datetime.now().astimezone()) is None
 
 
+@pytest.mark.parametrize(
+    "event", ["done", "done from dashboard", "step done", "pull request #30 merged; step done"]
+)
+def test_each_way_a_task_is_logged_done_gives_its_finish_time(event: str) -> None:
+    task = _task(task_id="T1", step="done").with_line_appended(
+        name="Log", line=f"- {LONG_AGO} {event}"
+    )
+    assert finished_at(task=task) == datetime.fromisoformat(LONG_AGO)
+
+
+def test_filing_a_finished_task_whose_log_never_said_done_keeps_its_finish_time() -> None:
+    store = TaskStore()
+    task_id = store.add(title="Old", request="Old", source="t", goal=SLUG, step="done").task_id
+    finished = finished_at(task=store.get(task_id=task_id))
+    filed = file_under(task_id=task_id, milestone="milestone-1", keys_of=_keys)
+    assert filed.milestone == "milestone-1"
+    assert finished_at(task=filed) == finished
+
+
 def test_a_key_the_plan_does_not_have_is_refused() -> None:
     task_id = TaskStore().add(title="Widgets", request="Widgets", source="t", goal=SLUG).task_id
     with pytest.raises(UnknownMilestoneError, match="milestone-1, milestone-2"):
@@ -461,6 +531,10 @@ def test_the_dashboard_carries_the_project_page() -> None:
     # A pin goes to the project its button was drawn for, and one count describes a milestone.
     assert "pinPlanDoc(p.slug," in page
     assert "plan lists" not in page
+    # The panel reads the row on screen, and an older list of projects never replaces a newer.
+    assert "[...pageHooks.rows.flatMap(f=>f()),...openRows(),...doneRows()]" in page
+    assert "shownView==='project'&&projectPage?" in page
+    assert "if(load!==projectsLoad)return;" in page
 
 
 def test_the_writes_are_post_only() -> None:

@@ -65,6 +65,7 @@ from .model import (
     TaskSize,
     TaskSource,
     TaskStep,
+    clean_value,
     new_task,
     now_stamp,
     parse_task,
@@ -246,7 +247,7 @@ def _handle_start(args: argparse.Namespace) -> int:
     updates = _field_updates(args=args, names=("kind", "size", "goal", *PLANNING_FIELDS))
     for key, value in updates.items():
         # Before the task is written, so a refused value does not leave a saved task behind.
-        validate_field(key=key, value=value)
+        validate_field(key=key, value=clean_value(value=value))
     task_id = (
         args.id
         or store.add(
