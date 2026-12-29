@@ -193,6 +193,14 @@ def test_a_fence_opener_closes_the_list_items_it_is_left_of() -> None:
     assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship", "m3")]
 
 
+def test_four_spaces_in_outside_a_list_is_code_not_a_fence() -> None:
+    lines = ("## M1 — Build", "", "- Setup", "", "```sh", "echo ready", "```", "",
+             "    ```markdown", "", "## M2 — Ship", "- [ ] Ship")
+    plan = plan_in(doc=_doc(body="\n".join(lines)))
+    assert [milestone.key for milestone in plan.milestones] == ["m1", "m2"]
+    assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship", "m2")]
+
+
 def test_an_unclosed_fence_in_a_list_item_ends_with_the_item() -> None:
     lines = ("## M1 — Build", "- Example:", "    ```", "    - [ ] Fake", "## M2 — Next", "- [ ] Ship")
     plan = plan_in(doc=_doc(body="\n".join(lines)))
