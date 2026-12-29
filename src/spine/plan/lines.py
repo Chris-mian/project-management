@@ -5,8 +5,9 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
-# A fence opens with three or more backticks or tildes, indented by at most three spaces.
-FENCE_PATTERN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+# A fence opens with three or more backticks or tildes. Any indentation counts, so a fence
+# inside a list item is still one; a backtick fence's info string has no backtick in it.
+FENCE_PATTERN = re.compile(r"^\s*(`{3,}(?=[^`]*$)|~{3,})")
 
 
 def _fence_marker(*, line: str) -> str:

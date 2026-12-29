@@ -7,7 +7,7 @@ import re
 from ..constants import PLAN_OPEN_QUESTION_HEADINGS
 
 HEADING_PATTERN = re.compile(r"^(#{2,4})\s+(.*\S)\s*$")
-TOP_HEADING_PATTERN = re.compile(r"^#\s+\S")
+TOP_HEADING_PATTERN = re.compile(r"^ {0,3}#\s+\S")
 TARGET_PATTERN = re.compile(r"\(\s*target\s+([^)]+?)\s*\)", re.IGNORECASE)
 TITLE_SPLIT_PATTERN = re.compile(r"\s+[—–-]\s+")
 EMPHASIS_PATTERN = re.compile(r"[*_`]+")

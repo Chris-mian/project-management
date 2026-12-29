@@ -149,9 +149,12 @@ def _with_finish_time_kept(*, task: Task) -> Task:
         return task
     if logged_done_at(task=task) is not None:
         return task
-    return task.with_line_appended(
-        name=TASK_SECTION_LOG, line=f"- {task.updated_at} {DONE_TIME_KEPT_EVENT}"
-    )
+    # Parsed and written back in one form, so a stamp with a space in it stays one token.
+    finished = parse_stamp(text=task.updated_at)
+    if finished is None:
+        return task
+    stamp = finished.isoformat(timespec="seconds")
+    return task.with_line_appended(name=TASK_SECTION_LOG, line=f"- {stamp} {DONE_TIME_KEPT_EVENT}")
 
 
 def _filer(*, milestone: str, keys_of: MilestoneKeys) -> Callable[[Task], Task]:

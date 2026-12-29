@@ -81,7 +81,9 @@ class TomlProjectRegistry:
     def _writing(self) -> Iterator[None]:
         """Hold the registry for one read-then-write, so two processes changing different
         projects at once both keep their change. The lock goes when its process does."""
-        path = self.path
+        # Resolved, so a writer reaching the registry through a link takes the same lock as
+        # one reaching it directly.
+        path = self.path.resolve()
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.with_name(path.name + REGISTRY_LOCK_SUFFIX).open("w") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)

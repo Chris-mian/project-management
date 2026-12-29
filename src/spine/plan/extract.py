@@ -128,8 +128,14 @@ def _heading_keys(*, lines: Sequence[tuple[int, str]]) -> frozenset[str]:
     return frozenset(
         milestone_key(heading=found[1])
         for found in headings
-        if found is not None and is_milestone(heading=found[1])
+        if found is not None and _names_milestone(text=found[1])
     )
+
+
+def _names_milestone(*, text: str) -> bool:
+    """Whether a heading emits a milestone: the one test `_apply_heading` and `_heading_keys`
+    share, so a heading that emits nothing reserves no key."""
+    return is_milestone(heading=text) and not is_open_questions(heading=text)
 
 
 def _unique_key(*, heading: str, taken: list[Milestone], reserved: frozenset[str]) -> str:
@@ -171,7 +177,7 @@ def _apply_heading(
     cursor.headers = None
     cursor.status_at = None
     cursor.is_in_questions = is_open_questions(heading=text)
-    if cursor.is_in_questions or not is_milestone(heading=text):
+    if not _names_milestone(text=text):
         if depth <= cursor.milestone_depth:
             _end_milestone(cursor=cursor)
         return None

@@ -115,10 +115,16 @@ async function loadProjectPage(){
   try{
     const j=await fetch('/api/project?slug='+encodeURIComponent(slug)).then(r=>r.json());
     if(!isCurrent())return;
-    if(j.error){projectPage=null;swapIn(host,el('p','err',j.error));return}
+    if(j.error){projectFailed(host,j.error);return}
     projectPage=j;renderProjectPage();
     if(selectedTask)renderTaskPanel();
-  }catch(e){if(isCurrent())swapIn(host,el('p','err','Could not reach the server: '+e.message))}
+  }catch(e){if(isCurrent())projectFailed(host,'Could not reach the server: '+e.message)}
+}
+
+// A failed reload drops the old rows, so the task panel cannot show a state the board has left.
+function projectFailed(host,message){
+  projectPage=null;swapIn(host,el('p','err',message));
+  if(selectedTask)renderTaskPanel();
 }
 
 // `slug` is the project the button was drawn for, not whichever one is open when it is clicked.

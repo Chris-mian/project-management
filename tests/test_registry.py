@@ -343,3 +343,27 @@ def test_a_write_leaves_one_whole_file_and_a_linked_registry_stays_a_link(
     assert registry_path().is_symlink()
     assert RELAY_SLUG in real.read_text(encoding="utf-8")
     assert not list(real.parent.glob("*" + REGISTRY_TEMP_SUFFIX))
+
+
+def test_a_writer_through_a_link_takes_the_same_lock_as_one_on_the_real_file(
+    spine_home: Path,
+) -> None:
+    real = spine_home / "elsewhere" / "registry.toml"
+    real.parent.mkdir(parents=True)
+    real.write_text("", encoding="utf-8")
+    registry_path().parent.mkdir(parents=True, exist_ok=True)
+    registry_path().symlink_to(real)
+    direct = TomlProjectRegistry(path=real)
+    direct.add_project(project=_relay_project(root=spine_home))
+    writer = threading.Thread(
+        target=lambda: TomlProjectRegistry().add_project(
+            project=_ledger_project(root=spine_home)
+        )
+    )
+    with real.with_name(real.name + REGISTRY_LOCK_SUFFIX).open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        writer.start()
+        writer.join(timeout=0.3)
+        assert writer.is_alive()
+    writer.join(timeout=5)
+    assert [project.slug for project in direct.all_projects()] == [RELAY_SLUG, LEDGER_SLUG]

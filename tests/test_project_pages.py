@@ -20,10 +20,10 @@ from spine.serve.api import (
 )
 from spine.serve.page import render_page
 from spine.serve.server import MUTATING_PATHS, PROJECT_PLAN_DOC_PATH, TASK_MILESTONE_PATH
-from spine.task.model import InvalidTaskValueError, Task, new_task
+from spine.task.model import InvalidTaskValueError, Task, new_task, render_task
 from spine.task.store import TaskStore
 from spine.taskboard.actions import UnknownMilestoneError, file_under
-from spine.taskboard.board import finished_at, group_key
+from spine.taskboard.board import finished_at, group_key, logged_done_at
 from spine.taskboard.project import (
     KEPT_OUT,
     PLACED_BY_TICKET,
@@ -119,6 +119,48 @@ def test_a_numbered_key_never_lands_on_one_another_heading_has() -> None:
     keys = [milestone.key for milestone in plan_in(doc=_doc(body=body)).milestones]
     # The heading that states `2-2` keeps it, so a repeat added above it moves none of its tasks.
     assert keys == ["milestone-2", "milestone-2-3", "milestone-2-2"]
+
+
+def test_a_heading_that_emits_no_milestone_reserves_no_key() -> None:
+    body = (
+        "## Milestone 2 — Alpha\n- [ ] One\n## Milestone 2-2 — Open questions\n"
+        + "- Which way?\n## Milestone 2 — Beta\n- [ ] Two"
+    )
+    plan = plan_in(doc=_doc(body=body))
+    assert [milestone.key for milestone in plan.milestones] == ["milestone-2", "milestone-2-2"]
+    assert [(item.title, item.milestone_key) for item in plan.items] == [
+        ("One", "milestone-2"),
+        ("Two", "milestone-2-2"),
+    ]
+
+
+@pytest.mark.parametrize("indent", ["    ", "        ", "\t"])
+def test_a_fence_inside_a_list_item_is_still_a_fence(indent: str) -> None:
+    lines = (
+        "## M1 — Build",
+        "- An example:",
+        f"{indent}```markdown",
+        f"{indent}- [ ] Not work",
+        f"{indent}```",
+        "- [ ] Ship",
+    )
+    plan = plan_in(doc=_doc(body="\n".join(lines)))
+    assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship", "m1")]
+
+
+def test_backticks_with_a_backtick_after_them_are_inline_code_not_a_fence() -> None:
+    lines = ("## M1 — Build", "```inline``` code", "- [ ] Ship")
+    plan = plan_in(doc=_doc(body="\n".join(lines)))
+    assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship", "m1")]
+
+
+def test_a_top_level_heading_indented_up_to_three_spaces_ends_the_milestone() -> None:
+    lines = ("## M1 — Build", "- [ ] Ship", "   # Appendix", "- [ ] Elsewhere")
+    plan = plan_in(doc=_doc(body="\n".join(lines)))
+    assert [(item.title, item.milestone_key) for item in plan.items] == [
+        ("Ship", "m1"),
+        ("Elsewhere", ""),
+    ]
 
 
 def test_a_heading_inside_a_fenced_example_is_not_the_plan() -> None:
@@ -433,13 +475,38 @@ def test_each_way_a_task_is_logged_done_gives_its_finish_time(event: str) -> Non
     assert finished_at(task=task) == datetime.fromisoformat(LONG_AGO)
 
 
-def test_filing_a_finished_task_whose_log_never_said_done_keeps_its_finish_time() -> None:
+@pytest.mark.parametrize(
+    "event", ["noted: next step done by QA", "done-ish was the plan", "steps done elsewhere"]
+)
+def test_prose_that_mentions_done_is_not_a_finish_time(event: str) -> None:
+    task = _task(task_id="T1", step="done").with_line_appended(
+        name="Log", line=f"- {LONG_AGO} {event}"
+    )
+    assert logged_done_at(task=task) is None
+
+
+def test_a_sync_note_with_a_clause_after_step_done_still_gives_the_finish_time() -> None:
+    event = "taskfresh: pull request #30 merged; step done; worktree removed"
+    task = _task(task_id="T1", step="done").with_line_appended(
+        name="Log", line=f"- {LONG_AGO} {event}"
+    )
+    assert logged_done_at(task=task) == datetime.fromisoformat(LONG_AGO)
+
+
+@pytest.mark.parametrize("updated_at", [LONG_AGO, LONG_AGO.replace("T", " ")])
+def test_filing_a_finished_task_whose_log_never_said_done_keeps_its_finish_time(
+    updated_at: str,
+) -> None:
     store = TaskStore()
     task_id = store.add(title="Old", request="Old", source="t", goal=SLUG, step="done").task_id
-    finished = finished_at(task=store.get(task_id=task_id))
+    # Written straight to the file: an edit through the store would stamp `updated_at` now.
+    aged = store.get(task_id=task_id).with_fields(fields={"updated_at": updated_at})
+    store.path_for(task_id=task_id).write_text(render_task(task=aged), encoding="utf-8")
     filed = file_under(task_id=task_id, milestone="milestone-1", keys_of=_keys)
     assert filed.milestone == "milestone-1"
-    assert finished_at(task=filed) == finished
+    # Filed seconds after creation would hide a lost finish time; filed months later does not.
+    assert logged_done_at(task=filed) == datetime.fromisoformat(LONG_AGO)
+    assert f"- {LONG_AGO} done, time kept" in filed.section(name="Log")
 
 
 def test_a_key_the_plan_does_not_have_is_refused() -> None:
@@ -535,6 +602,10 @@ def test_the_dashboard_carries_the_project_page() -> None:
     assert "[...pageHooks.rows.flatMap(f=>f()),...openRows(),...doneRows()]" in page
     assert "shownView==='project'&&projectPage?" in page
     assert "if(load!==projectsLoad)return;" in page
+    # A failed request is dropped when a newer one started, and a failed reload clears the rows.
+    assert "if(load===projectsLoad)swapIn(host,el('p','err','Could not reach" in page
+    assert "function projectFailed(host,message){\n  projectPage=null;" in page
+    assert "if(isCurrent())projectFailed(host," in page
 
 
 def test_the_writes_are_post_only() -> None:

@@ -102,7 +102,9 @@ GOAL_LINE_PATTERN = re.compile(r"^\s*[*_]*goal[*_]*\s*:\s*[*_]*\s*(.*)$", re.IGN
 NO_QUESTION_CLAUSE = "needs you, but no question asked"
 # A log line that records the task being marked done: `- <stamp> done`, `... step done`.
 # `- <stamp> done …`, `- <stamp> step done`, `- <stamp> pull request #3 merged; step done`.
-DONE_LOG_PATTERN = re.compile(r"^- (\S+) (?:.*\bstep )?done\b")
+# Only the events spine writes: `done…`, `step done`, or a sync note that ends `; step done`
+# (it may be followed by another `; …` clause). Prose that mentions done does not count.
+DONE_LOG_PATTERN = re.compile(r"^- (\S+) (?:(?:step )?done(?=$|[ ,;])|.*; step done(?:;|$))")
 ELLIPSIS = "…"
 CLAUSE_SEPARATOR = " · "
 

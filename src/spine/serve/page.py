@@ -1118,7 +1118,9 @@ async function loadProjects(){
     renderProjects();
     if(keptProject)sel.value=keptProject;
     if(keptTodoProject)todoSel.value=keptTodoProject;
-  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
+  }catch(e){
+    if(load===projectsLoad)swapIn(host,el('p','err','Could not reach the server: '+e.message));
+  }
 }
 
 // ---- proposals, decisions, collisions -------------------------------------------------------
