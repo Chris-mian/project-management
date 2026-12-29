@@ -632,7 +632,7 @@ def test_a_card_written_ahead_of_time_stays_under_not_started(step: str) -> None
         ({"runner_state": "preparing"}, "saved", "card being prepared in the background"),
         ({"runner_state": "queued"}, "saved", "waiting for a free background slot"),
         ({"runner_state": "working"}, "working", "working in the background"),
-        ({"run": "background"}, "go", "go given, starting in the background"),
+        ({"run": "background"}, "go", "go given, waiting for the runner to pick it up"),
         ({"run": "background"}, "needs_you", "needs you, but no question asked"),
         ({}, "go", "go given, waiting for a session to pick it up"),
         ({}, "in_review", "result ready: Done to accept, or reply to send it back"),
