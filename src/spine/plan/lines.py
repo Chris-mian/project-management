@@ -9,6 +9,7 @@ from dataclasses import dataclass
 # A fence opens with three or more backticks or tildes. Any indentation counts, so a fence
 # inside a list item is still one; a backtick fence's info string has no backtick in it.
 FENCE_PATTERN = re.compile(r"^(\s*)(`{3,}(?=[^`]*$)|~{3,})")
+LIST_ITEM_PATTERN = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s")
 # How far past its opener a closing fence may be indented and still close it.
 CLOSER_MAX_EXTRA_INDENT = 3
 TAB_WIDTH = 4
@@ -16,21 +17,28 @@ TAB_WIDTH = 4
 
 @dataclass(frozen=True, slots=True)
 class _Fence:
-    """An open fence: its marker and how far its opener was indented."""
+    """An open fence: its marker, how far its opener was indented, and, when it sits in a list
+    item, how far that item's marker was indented."""
 
     marker: str
     indent: int
+    item_indent: int | None = None
 
 
-def _indent_of(*, text: str) -> int:
-    return len(text.expandtabs(TAB_WIDTH))
+def _indent_of(*, line: str) -> int:
+    return len(line.expandtabs(TAB_WIDTH)) - len(line.expandtabs(TAB_WIDTH).lstrip())
 
 
-def _fence_at(*, line: str) -> _Fence | None:
+def _fence_at(*, line: str, items: tuple[int, ...] = ()) -> _Fence | None:
+    """The fence a line opens, if any, inside the innermost open list item that holds it."""
     matched = FENCE_PATTERN.match(line)
     if matched is None:
         return None
-    return _Fence(marker=matched.group(2), indent=_indent_of(text=matched.group(1)))
+    indent = _indent_of(line=line)
+    holders = [item for item in items if item < indent]
+    return _Fence(
+        marker=matched.group(2), indent=indent, item_indent=holders[-1] if holders else None
+    )
 
 
 def _closes(*, line: str, fence: _Fence) -> bool:
@@ -45,13 +53,23 @@ def _closes(*, line: str, fence: _Fence) -> bool:
     )
 
 
-def _leaves_container(*, line: str, fence: _Fence) -> bool:
-    """Whether a line ends the list item an indented fence sat in, and so the fence with it."""
+def _leaves_item(*, line: str, fence: _Fence) -> bool:
+    """Whether a line ends the list item the fence sat in, and so the fence with it."""
     return (
-        fence.indent > 0
+        fence.item_indent is not None
         and bool(line.strip())
-        and _indent_of(text=line[: len(line) - len(line.lstrip())]) < fence.indent
+        and _indent_of(line=line) <= fence.item_indent
     )
+
+
+def _items_after(*, line: str, items: tuple[int, ...]) -> tuple[int, ...]:
+    """The marker indents of the list items still open after a line, outermost first. A line
+    at or left of an item's marker ends that item; a list marker opens one of its own."""
+    if not line.strip():
+        return items
+    indent = _indent_of(line=line)
+    kept = tuple(item for item in items if item < indent)
+    return (*kept, indent) if LIST_ITEM_PATTERN.match(line) else kept
 
 
 def plan_lines(*, body: str) -> Iterator[tuple[int, str]]:
@@ -61,12 +79,16 @@ def plan_lines(*, body: str) -> Iterator[tuple[int, str]]:
     nothing about the plan, and the blank ends a table above it.
     """
     fence: _Fence | None = None
+    items: tuple[int, ...] = ()
     for number, line in enumerate(body.splitlines(), start=1):
         if fence is not None:
             if _closes(line=line, fence=fence):
                 fence = None
                 continue
-            if not _leaves_container(line=line, fence=fence):
+            if not _leaves_item(line=line, fence=fence):
                 continue
-        fence = _fence_at(line=line)
+            fence = None
+        fence = _fence_at(line=line, items=items)
+        if fence is None:
+            items = _items_after(line=line, items=items)
         yield number, "" if fence else line

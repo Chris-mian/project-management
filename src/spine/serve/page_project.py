@@ -75,9 +75,13 @@ pageHooks.reload.push(()=>Promise.all([
 pageHooks.panel.push(t=>shownView==='project'&&projectPage&&t.goal===projectPage.slug&&
   projectPage.milestones.length?milestonePicker(t):null);
 
+// Only the latest answer is applied, so an older one cannot put back a milestone just changed.
+let taskMilestonesLoad=0;
 async function loadTaskMilestones(){
+  const load=++taskMilestonesLoad;
   try{
     const j=await fetch('/api/task-milestones').then(r=>r.json());
+    if(load!==taskMilestonesLoad)return;
     taskMilestones=j.task_milestones||{};
     if(shownView==='tasks')renderTasks();
   }catch(e){}

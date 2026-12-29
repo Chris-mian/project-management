@@ -6,7 +6,7 @@ import fcntl
 import os
 import sys
 import tomllib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -65,6 +65,21 @@ class TomlProjectRegistry:
             known = _projects_in(tables=self._read_project_tables(path=path))
             kept = [other for other in known if other.slug != project.slug]
             self._write_projects(path=path, projects=(*kept, project))
+
+    def update_project(
+        self, *, slug: str, change: Callable[[Project], Project]
+    ) -> Project | None:
+        """Apply `change` to the project as it stands under the lock and write it back. None,
+        with nothing written, when the project is not registered by then."""
+        with self._writing() as path:
+            known = _projects_in(tables=self._read_project_tables(path=path))
+            current = next((project for project in known if project.slug == slug), None)
+            if current is None:
+                return None
+            changed = change(current)
+            kept = [project for project in known if project.slug != slug]
+            self._write_projects(path=path, projects=(*kept, changed))
+            return changed
 
     def remove_project(self, *, slug: str) -> bool:
         """Drop the project. Returns False when the slug was not registered."""

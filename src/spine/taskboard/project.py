@@ -396,9 +396,11 @@ def pin_plan_doc(*, slug: str, plan_doc: str) -> Project | None:
         offered = plan_candidates(project=project, docs=_docs_of(project=project))
         if plan_doc and all(candidate.plan_doc != plan_doc for candidate in offered):
             raise UnknownPlanDocError(f"{plan_doc} names no milestone in {slug}")
-        pinned = replace(project, plan_doc=plan_doc or None)
-        registry.add_project(project=pinned)
-        return pinned
+        # Only the pin changes, on the entry as it stands when written: a project removed or
+        # edited since it was read is neither brought back nor rolled back.
+        return registry.update_project(
+            slug=slug, change=lambda current: replace(current, plan_doc=plan_doc or None)
+        )
 
 
 class UnknownPlanDocError(ValueError):
