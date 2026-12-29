@@ -89,6 +89,8 @@ def plan_lines(*, body: str) -> Iterator[tuple[int, str]]:
                 continue
             fence = None
         fence = _fence_at(line=line, items=items)
+        # An opener is a line like any other: it closes the items at or right of its indent.
+        items = tuple(item for item in items if fence is None or item < fence.indent)
         if fence is None:
             items = _items_after(line=line, items=items)
         yield number, "" if fence else line

@@ -393,14 +393,23 @@ def pin_plan_doc(*, slug: str, plan_doc: str) -> Project | None:
         project = registry.get(slug)
         if project is None:
             return None
-        offered = plan_candidates(project=project, docs=_docs_of(project=project))
-        if plan_doc and all(candidate.plan_doc != plan_doc for candidate in offered):
-            raise UnknownPlanDocError(f"{plan_doc} names no milestone in {slug}")
+        _check_pin(project=project, plan_doc=plan_doc)
+
+        def pin(current: Project) -> Project:
+            # Checked again on the entry as written: its docs may have moved since the read.
+            _check_pin(project=current, plan_doc=plan_doc)
+            return replace(current, plan_doc=plan_doc or None)
+
         # Only the pin changes, on the entry as it stands when written: a project removed or
         # edited since it was read is neither brought back nor rolled back.
-        return registry.update_project(
-            slug=slug, change=lambda current: replace(current, plan_doc=plan_doc or None)
-        )
+        return registry.update_project(slug=slug, change=pin)
+
+
+def _check_pin(*, project: Project, plan_doc: str) -> None:
+    """Refuse a document the project's corpus does not offer as a plan."""
+    offered = plan_candidates(project=project, docs=_docs_of(project=project))
+    if plan_doc and all(candidate.plan_doc != plan_doc for candidate in offered):
+        raise UnknownPlanDocError(f"{plan_doc} names no milestone in {project.slug}")
 
 
 class UnknownPlanDocError(ValueError):

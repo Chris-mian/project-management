@@ -185,6 +185,14 @@ def test_an_unclosed_fence_after_a_nested_bullet_ends_with_its_own_item() -> Non
     assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship", "m2")]
 
 
+def test_a_fence_opener_closes_the_list_items_it_is_left_of() -> None:
+    lines = ("## M1 — Build", "- Setup", "  - Install", "", "```sh", "echo ready", "```", "",
+             "  ```markdown", "## M2 — Example only", "  ```", "", "## M3 — Ship", "- [ ] Ship")
+    plan = plan_in(doc=_doc(body="\n".join(lines)))
+    assert [milestone.key for milestone in plan.milestones] == ["m1", "m3"]
+    assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship", "m3")]
+
+
 def test_an_unclosed_fence_in_a_list_item_ends_with_the_item() -> None:
     lines = ("## M1 — Build", "- Example:", "    ```", "    - [ ] Fake", "## M2 — Next", "- [ ] Ship")
     plan = plan_in(doc=_doc(body="\n".join(lines)))
@@ -685,3 +693,28 @@ def test_a_pin_never_brings_back_a_project_removed_meanwhile(
     monkeypatch.setattr(project_module, "plan_candidates", remove_then_offer)
     assert pin_plan_doc(slug=SLUG, plan_doc="README.md") is None
     assert TomlProjectRegistry().get(SLUG) is None
+
+
+def test_a_pin_is_checked_again_against_the_docs_the_entry_has_when_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import spine.taskboard.project as project_module
+
+    _registered(tmp_path=tmp_path)
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    (moved / "other.md").write_text(PLAN_BODY, encoding="utf-8")
+    offered = project_module.plan_candidates
+    calls = []
+
+    def move_then_offer(**kwargs: object) -> object:
+        if not calls:
+            TomlProjectRegistry().add_project(project=_project(docs_dir=moved))
+        calls.append(1)
+        return offered(**kwargs)
+
+    monkeypatch.setattr(project_module, "plan_candidates", move_then_offer)
+    with pytest.raises(project_module.UnknownPlanDocError):
+        pin_plan_doc(slug=SLUG, plan_doc="README.md")
+    kept = TomlProjectRegistry().get(SLUG)
+    assert kept is not None and kept.docs_dir == moved and kept.plan_doc is None
