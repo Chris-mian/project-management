@@ -13,6 +13,8 @@ LIST_ITEM_PATTERN = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s")
 # How far past its opener a closing fence may be indented and still close it.
 CLOSER_MAX_EXTRA_INDENT = 3
 TAB_WIDTH = 4
+# How far a fence outside any list item may be indented.
+TOP_LEVEL_MAX_INDENT = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +38,9 @@ def _fence_at(*, line: str, items: tuple[int, ...] = ()) -> _Fence | None:
         return None
     indent = _indent_of(line=line)
     holders = [item for item in items if item < indent]
+    # Outside a list item, four spaces in make an indented code line, not a fence.
+    if not holders and indent > TOP_LEVEL_MAX_INDENT:
+        return None
     return _Fence(
         marker=matched.group(2), indent=indent, item_indent=holders[-1] if holders else None
     )
