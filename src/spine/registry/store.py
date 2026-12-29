@@ -51,9 +51,7 @@ class TomlProjectRegistry:
         return self._path if self._path is not None else registry_path()
 
     def all_projects(self) -> tuple[Project, ...]:
-        tables = self._read_project_tables()
-        projects = [_project_from_table(slug=slug, table=table) for slug, table in tables.items()]
-        return tuple(sorted(projects, key=lambda project: project.slug))
+        return _projects_in(tables=self._read_project_tables(path=self.path))
 
     def get(self, slug: str) -> Project | None:
         for project in self.all_projects():
@@ -63,34 +61,36 @@ class TomlProjectRegistry:
 
     def add_project(self, *, project: Project) -> None:
         """Insert the project, replacing any existing definition with the same slug."""
-        with self._writing():
-            kept = [known for known in self.all_projects() if known.slug != project.slug]
-            self._write_projects(projects=(*kept, project))
+        with self._writing() as path:
+            known = _projects_in(tables=self._read_project_tables(path=path))
+            kept = [other for other in known if other.slug != project.slug]
+            self._write_projects(path=path, projects=(*kept, project))
 
     def remove_project(self, *, slug: str) -> bool:
         """Drop the project. Returns False when the slug was not registered."""
-        with self._writing():
-            known = self.all_projects()
+        with self._writing() as path:
+            known = _projects_in(tables=self._read_project_tables(path=path))
             kept = tuple(project for project in known if project.slug != slug)
             if len(kept) == len(known):
                 return False
-            self._write_projects(projects=kept)
+            self._write_projects(path=path, projects=kept)
             return True
 
     @contextmanager
-    def _writing(self) -> Iterator[None]:
+    def _writing(self) -> Iterator[Path]:
         """Hold the registry for one read-then-write, so two processes changing different
-        projects at once both keep their change. The lock goes when its process does."""
-        # Resolved, so a writer reaching the registry through a link takes the same lock as
-        # one reaching it directly.
+        projects at once both keep their change. The lock goes when its process does.
+
+        Yields the path resolved once: the lock, the read and the replace all use it, so a
+        writer through a link and one on the real file share a lock, and a link moved meanwhile
+        cannot send the write to a file the lock does not cover."""
         path = self.path.resolve()
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.with_name(path.name + REGISTRY_LOCK_SUFFIX).open("w") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
-            yield
+            yield path
 
-    def _read_project_tables(self) -> Mapping[str, object]:
-        path = self.path
+    def _read_project_tables(self, *, path: Path) -> Mapping[str, object]:
         if not path.is_file():
             return {}
         try:
@@ -105,16 +105,20 @@ class TomlProjectRegistry:
             raise RegistryError(f"{path}: [{REGISTRY_PROJECTS_TABLE}] must be a table")
         return tables
 
-    def _write_projects(self, *, projects: Sequence[Project]) -> None:
+    def _write_projects(self, *, path: Path, projects: Sequence[Project]) -> None:
+        """Replace the file at `path`, already resolved, so a registry reached through a link
+        stays a link."""
         ordered = sorted(projects, key=lambda project: project.slug)
         body = "".join(_render_project(project=project) for project in ordered)
-        # Resolved, so a registry reached through a link stays a link.
-        path = self.path.resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
         # Written beside the file and moved over it: a reader sees the old file or the new one.
         temp = path.with_name(path.name + REGISTRY_TEMP_SUFFIX)
         temp.write_text(body, encoding="utf-8")
         os.replace(temp, path)
+
+
+def _projects_in(*, tables: Mapping[str, object]) -> tuple[Project, ...]:
+    projects = [_project_from_table(slug=slug, table=table) for slug, table in tables.items()]
+    return tuple(sorted(projects, key=lambda project: project.slug))
 
 
 def _project_from_table(*, slug: str, table: object) -> Project:

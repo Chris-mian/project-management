@@ -153,7 +153,7 @@ def _with_finish_time_kept(*, task: Task) -> Task:
     finished = parse_stamp(text=task.updated_at)
     if finished is None:
         return task
-    stamp = finished.isoformat(timespec="seconds")
+    stamp = finished.isoformat()
     return task.with_line_appended(name=TASK_SECTION_LOG, line=f"- {stamp} {DONE_TIME_KEPT_EVENT}")
 
 
