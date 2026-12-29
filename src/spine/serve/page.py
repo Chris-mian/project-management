@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from . import page_parts
+
 PAGE_TITLE = "spine"
 
 _STYLE = """
@@ -1303,53 +1305,74 @@ def _nav(*, label: str, show: str, filter_key: str = "", counter: str = "", dot:
     )
 
 
+def _task_navs() -> tuple[str, ...]:
+    """The task filters and the areas."""
+    return (
+        _nav(label="All open", show="tasks", filter_key="all", counter="n-all"),
+        _nav(label="Waiting on me", show="tasks", filter_key="you", counter="n-you"),
+        _nav(label="Due this week", show="tasks", filter_key="week", counter="n-week"),
+        '  <div class="railhead">Area</div>',
+        _nav(
+            label="Platform work",
+            show="tasks",
+            filter_key="platform",
+            counter="n-platform",
+            dot="platform",
+        ),
+        _nav(
+            label="My workflow",
+            show="tasks",
+            filter_key="workflow",
+            counter="n-workflow",
+            dot="workflow",
+        ),
+        _nav(
+            label="Personal",
+            show="tasks",
+            filter_key="personal",
+            counter="n-personal",
+            dot="personal",
+        ),
+        _nav(
+            label="No area", show="tasks", filter_key="none", counter="n-none", dot="none"
+        ).replace('class="nav"', 'class="nav" id="nav-none" hidden'),
+    )
+
+
+def _workspace_navs() -> tuple[str, ...]:
+    """The other views, under their heading."""
+    return (
+        '  <div class="railhead">Workspace</div>',
+        _nav(label="Projects", show="projects", counter="n-projects"),
+        _nav(label="Todos", show="todos", counter="n-todos"),
+        _nav(label="Done this week", show="tasks", filter_key="done", counter="n-done"),
+        _nav(label="Decisions", show="review", counter="n-review"),
+        '<a class="nav" href="/reviews">PR reviews<span class="n" id="n-prreviews"></span></a>',
+        _nav(label="Sessions", show="sessions", counter="n-sessions"),
+        _nav(label="Selection preview", show="preview"),
+    )
+
+
 def _rail() -> str:
-    """The left rail: task filters, areas, then the other views."""
+    """The left rail: task filters, areas, then the other views; parts add their own entries."""
     return "\n".join(
         (
             '<nav class="rail" id="rail" aria-label="Views">',
             '  <div class="brand">spine <button type="button" class="theme" id="theme">'
             + "Dark</button></div>",
             '  <a id="pending" class="pending" href="#proposals-card" hidden></a>',
-            _nav(label="All open", show="tasks", filter_key="all", counter="n-all"),
-            _nav(label="Waiting on me", show="tasks", filter_key="you", counter="n-you"),
-            _nav(label="Due this week", show="tasks", filter_key="week", counter="n-week"),
-            '  <div class="railhead">Area</div>',
-            _nav(
-                label="Platform work",
-                show="tasks",
-                filter_key="platform",
-                counter="n-platform",
-                dot="platform",
-            ),
-            _nav(
-                label="My workflow",
-                show="tasks",
-                filter_key="workflow",
-                counter="n-workflow",
-                dot="workflow",
-            ),
-            _nav(
-                label="Personal",
-                show="tasks",
-                filter_key="personal",
-                counter="n-personal",
-                dot="personal",
-            ),
-            _nav(
-                label="No area", show="tasks", filter_key="none", counter="n-none", dot="none"
-            ).replace('class="nav"', 'class="nav" id="nav-none" hidden'),
-            '  <div class="railhead">Workspace</div>',
-            _nav(label="Projects", show="projects", counter="n-projects"),
-            _nav(label="Todos", show="todos", counter="n-todos"),
-            _nav(label="Done this week", show="tasks", filter_key="done", counter="n-done"),
-            _nav(label="Decisions", show="review", counter="n-review"),
-            '<a class="nav" href="/reviews">PR reviews<span class="n" id="n-prreviews"></span></a>',
-            _nav(label="Sessions", show="sessions", counter="n-sessions"),
-            _nav(label="Selection preview", show="preview"),
+            *page_parts.nav_entries(first=True),
+            *_task_navs(),
+            *_workspace_navs(),
+            *page_parts.nav_entries(first=False),
             "</nav>",
         )
     )
+
+
+def page_script() -> str:
+    """The base script followed by every part's script, as the page carries it."""
+    return _SCRIPT + page_parts.scripts()
 
 
 _TASKS_VIEW = """
@@ -1468,17 +1491,17 @@ def render_page() -> str:
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{PAGE_TITLE}</title>
-<style>{_STYLE}</style>
+<style>{_STYLE}{page_parts.styles()}</style>
 </head>
 <body>
 {_rail()}
 <main class="main" id="main">
 {_TASKS_VIEW}
 {_TODOS_VIEW}
-{_OTHER_VIEWS}
+{_OTHER_VIEWS}{page_parts.views()}
 </main>
 <aside class="detail" id="detail" aria-label="Task" hidden></aside>
-<script>{_SCRIPT}</script>
+<script>{page_script()}</script>
 </body>
 </html>
 """

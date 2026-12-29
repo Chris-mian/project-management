@@ -12,8 +12,10 @@ import pytest
 from spine.cli import main
 from spine.model import Project
 from spine.registry import TomlProjectRegistry
+from spine.serve import page_parts
 from spine.serve.api import todos_payload
-from spine.serve.page import _SCRIPT, render_page
+from spine.serve.page import _SCRIPT, page_script, render_page
+from spine.serve.page_parts import PagePart
 from spine.task.messages import add_message
 from spine.task.model import InvalidTaskValueError, new_task, render_task
 from spine.task.store import TaskStore
@@ -214,15 +216,58 @@ def test_a_proposed_change_starts_folded() -> None:
     assert "'Show change ('" in render_page()
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-def test_the_page_script_parses(tmp_path: Path) -> None:
-    script = tmp_path / "page.js"
-    script.write_text(_SCRIPT, encoding="utf-8")
-    result = subprocess.run(
+def _node_check(*, script_text: str, folder: Path) -> subprocess.CompletedProcess[str]:
+    script = folder / "page.js"
+    script.write_text(script_text, encoding="utf-8")
+    return subprocess.run(
         ["node", "--check", str(script)],
         capture_output=True,
         text=True,
         timeout=NODE_CHECK_TIMEOUT_SECONDS,
         check=False,
     )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_page_script_parses(tmp_path: Path) -> None:
+    result = _node_check(script_text=_SCRIPT, folder=tmp_path)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_every_page_part_script_parses(tmp_path: Path) -> None:
+    for part in page_parts.PARTS:
+        result = _node_check(script_text=part.script, folder=tmp_path)
+        assert result.returncode == 0, part.name + ": " + result.stderr
+    result = _node_check(script_text=page_script(), folder=tmp_path)
+    assert result.returncode == 0, result.stderr
+
+
+def test_a_page_part_lands_in_the_style_the_views_the_script_and_the_rail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bare = render_page()
+    last = PagePart(
+        name="sample",
+        style=".sample{color:red}",
+        script="function sampleBoot(){}",
+        view='<section class="view" id="view-sample"></section>',
+        nav='<button class="nav" data-show="sample">Sample</button>',
+    )
+    first = PagePart(
+        name="top", nav='<button class="nav" data-show="top">Top</button>', nav_first=True
+    )
+    monkeypatch.setattr(page_parts, "PARTS", (last, first))
+    page = render_page()
+    assert ".sample{color:red}</style>" in page
+    assert 'id="view-sample"></section>\n</main>' in page
+    assert "function sampleBoot(){}</script>" in page
+    rail = page[page.index('<nav class="rail"') : page.index("</nav>")]
+    assert rail.index(first.nav) < rail.index("All open") < rail.index("Selection preview")
+    assert rail.index("Selection preview") < rail.index(last.nav)
+    assert len(page) > len(bare)
+
+
+def test_a_part_names_are_unique() -> None:
+    names = [part.name for part in page_parts.PARTS]
+    assert len(names) == len(set(names))
