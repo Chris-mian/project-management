@@ -37,6 +37,8 @@ TASKS_UNAVAILABLE = "tasks are unavailable"
 EMPTY_TASK_TITLE_MESSAGE = "a task needs a title"
 NO_TASK_NAMED_MESSAGE = "name a task"
 NO_PROJECT_NAMED_MESSAGE = "name a project"
+NO_PLAN_DOC_NAMED_MESSAGE = "name the document to read milestones from"
+NO_MILESTONE_NAMED_MESSAGE = "name a milestone, `none` for no milestone, or `auto` for its ticket"
 PROJECT_UNAVAILABLE = "the project page is unavailable"
 TASK_MILESTONES_FIELD = "task_milestones"
 EMPTY_TASK_MESSAGE_TEXT = "type a message"
@@ -344,6 +346,8 @@ def project_plan_doc_payload(*, slug: str, plan_doc: str) -> dict[str, object]:
     """Pin the document a project's milestones are read from."""
     if not slug.strip():
         return {ERROR_FIELD: NO_PROJECT_NAMED_MESSAGE}
+    if not plan_doc.strip():
+        return {ERROR_FIELD: NO_PLAN_DOC_NAMED_MESSAGE}
     try:
         from ..taskboard.project import pin_plan_doc
 
@@ -366,14 +370,20 @@ def task_milestones_payload() -> dict[str, object]:
 
 
 def task_milestone_payload(*, task_id: str, milestone: str) -> dict[str, object]:
-    """File one task under a milestone of its project's plan, or take it out with ""."""
+    """File one task under a milestone of its project's plan. `none` keeps it out of every
+    milestone and `auto` leaves the choice to its ticket; a request that names nothing is
+    refused, so a dropped field never clears what was set."""
+    from ..constants import TASK_MILESTONE_BY_TICKET
     from ..taskboard.actions import file_under
 
     if not task_id.strip():
         return {ERROR_FIELD: NO_TASK_NAMED_MESSAGE}
+    wanted = milestone.strip()
+    if not wanted:
+        return {ERROR_FIELD: NO_MILESTONE_NAMED_MESSAGE}
+    key = "" if wanted == TASK_MILESTONE_BY_TICKET else wanted
     return _task_write(
-        write=lambda: file_under(task_id=task_id.strip(), milestone=milestone.strip()),
-        task_id=task_id,
+        write=lambda: file_under(task_id=task_id.strip(), milestone=key), task_id=task_id
     )
 
 

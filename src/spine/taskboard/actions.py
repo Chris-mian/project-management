@@ -10,6 +10,7 @@ from collections.abc import Callable
 
 from ..constants import (
     TASK_FIELD_MILESTONE,
+    TASK_MILESTONE_NONE,
     TASK_STEP_DONE,
     TASK_STEP_DROPPED,
     TASK_STEP_SAVED,
@@ -111,13 +112,14 @@ def change_state(*, task_id: str, action: str, store: TaskStore | None = None) -
 
 
 MilestoneKeys = Callable[[str], "tuple[str, ...] | None"]
-NO_MILESTONE_EVENT = "taken out of its milestone"
+NO_MILESTONE_EVENT = "kept out of every milestone"
+BY_TICKET_EVENT = "milestone left to its ticket"
 
 
-def _project_keys(slug: str) -> tuple[str, ...] | None:
+def _project_keys(goal: str) -> tuple[str, ...] | None:
     from .project import milestone_keys
 
-    return milestone_keys(slug=slug)
+    return milestone_keys(goal=goal)
 
 
 def _check_in_plan(*, task: Task, milestone: str, keys_of: MilestoneKeys) -> None:
@@ -132,13 +134,18 @@ def _check_in_plan(*, task: Task, milestone: str, keys_of: MilestoneKeys) -> Non
         )
 
 
+def _filing_event(*, milestone: str) -> str:
+    if milestone == TASK_MILESTONE_NONE:
+        return NO_MILESTONE_EVENT
+    return f"filed under {milestone}" if milestone else BY_TICKET_EVENT
+
+
 def _filer(*, milestone: str, keys_of: MilestoneKeys) -> Callable[[Task], Task]:
     def apply(task: Task) -> Task:
-        if milestone:
+        if milestone not in ("", TASK_MILESTONE_NONE):
             _check_in_plan(task=task, milestone=milestone, keys_of=keys_of)
-        event = f"filed under {milestone}" if milestone else NO_MILESTONE_EVENT
         return task.with_fields(fields={TASK_FIELD_MILESTONE: milestone}).with_log_entry(
-            event=f"{event} from dashboard"
+            event=f"{_filing_event(milestone=milestone)} from dashboard"
         )
 
     return apply
@@ -151,7 +158,8 @@ def file_under(
     store: TaskStore | None = None,
     keys_of: MilestoneKeys = _project_keys,
 ) -> Task:
-    """File a task under one milestone of its project's plan; an empty key takes it out.
+    """File a task under one milestone of its project's plan. `none` keeps it out of every
+    milestone; an empty key leaves the choice to its ticket again.
 
     A key the plan does not have is refused, so a typo cannot hide a task from every milestone.
     """

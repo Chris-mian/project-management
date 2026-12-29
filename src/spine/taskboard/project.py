@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from ..constants import TASK_CLOSED_STEPS, TASK_STEP_DONE, TASK_STEP_DROPPED
+from ..constants import (
+    TASK_CLOSED_STEPS,
+    TASK_MILESTONE_NONE,
+    TASK_STEP_DONE,
+    TASK_STEP_DROPPED,
+)
 from ..model import Doc, Project
 from ..plan.model import ItemStatus, Milestone, PlanState, WorkItem
 from ..plan.tickets import tickets_in
@@ -22,8 +28,13 @@ from .board import (
 
 PLACED_EXPLICITLY = "explicit"
 PLACED_BY_TICKET = "ticket"
+KEPT_OUT = "kept_out"
 NO_PLAN_PROBLEM = "no document states milestones for this project"
+UNPINNED_PLAN_PROBLEM = (
+    "the document spine reads the plan from names no milestone; pick one that does below"
+)
 PINNED_PLAN_MISSING = "the pinned plan document {plan_doc} was not found or names no milestone"
+_PIN_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +140,8 @@ def place(*, task: Task, plan: PlanState, owners: Mapping[str, tuple[str, ...]])
     A key the plan does not have, or a ticket under two milestones, places nothing and says
     why: a guess here would count the task toward the wrong milestone's progress.
     """
+    if task.milestone == TASK_MILESTONE_NONE:
+        return Placement(how=KEPT_OUT)
     if task.milestone:
         if any(milestone.key == task.milestone for milestone in plan.milestones):
             return Placement(key=task.milestone, how=PLACED_EXPLICITLY)
@@ -196,12 +209,14 @@ def _current_key(*, plan: PlanState, rows_by_key: Mapping[str, Sequence[BoardRow
     return current.key if current is not None else ""
 
 
-def _problems(*, project: Project, plan: PlanState) -> tuple[str, ...]:
+def _problems(
+    *, project: Project, plan: PlanState, candidates: Sequence[PlanCandidate]
+) -> tuple[str, ...]:
     if plan.milestones:
         return ()
     if project.plan_doc:
         return (PINNED_PLAN_MISSING.format(plan_doc=project.plan_doc),)
-    return (NO_PLAN_PROBLEM,)
+    return (UNPINNED_PLAN_PROBLEM if candidates else NO_PLAN_PROBLEM,)
 
 
 def project_view(
@@ -236,7 +251,7 @@ def project_view(
         milestones=groups,
         unplaced=_ordered(rows=rows_by_key.get("", ())),
         placements=placed,
-        problems=_problems(project=project, plan=plan),
+        problems=_problems(project=project, plan=plan, candidates=candidates),
         plan_doc=project.plan_doc or "",
         candidates=tuple(candidates),
     )
@@ -253,7 +268,7 @@ def _docs_of(*, project: Project) -> tuple[Doc, ...]:
 def _plan_in(*, project: Project, docs: tuple[Doc, ...]) -> PlanState:
     from ..plan import primary_plan
 
-    return primary_plan(docs=docs, project_slug=project.slug, plan_doc=project.plan_doc)
+    return primary_plan(docs=docs, project_slug=project.slug, plan_path=project.plan_path)
 
 
 def plan_of(*, project: Project) -> PlanState:
@@ -346,10 +361,17 @@ def load_open_task_milestones() -> dict[str, dict[str, str]]:
     return open_task_milestones(projects=projects, tasks=tasks, plans=plans)
 
 
-def milestone_keys(*, slug: str) -> tuple[str, ...] | None:
-    """The milestone keys in a project's plan, or None when the project is not registered."""
+def _project_named(*, goal: str, projects: Sequence[Project]) -> Project | None:
+    """The registered project a task's goal names: by slug, else by name, as the page reads it."""
+    wanted = goal.casefold()
+    by_slug = next((known for known in projects if known.slug == goal), None)
+    return by_slug or next((known for known in projects if known.name.casefold() == wanted), None)
+
+
+def milestone_keys(*, goal: str) -> tuple[str, ...] | None:
+    """The milestone keys in the plan of the project a goal names, or None when it names none."""
     projects, _ = _registered_projects()
-    project = next((known for known in projects if known.slug == slug), None)
+    project = _project_named(goal=goal, projects=projects)
     if project is None:
         return None
     return tuple(milestone.key for milestone in plan_of(project=project).milestones)
@@ -365,16 +387,18 @@ def pin_plan_doc(*, slug: str, plan_doc: str) -> Project | None:
 
     from ..registry.store import TomlProjectRegistry
 
-    registry = TomlProjectRegistry()
-    project = registry.get(slug)
-    if project is None:
-        return None
-    offered = plan_candidates(project=project, docs=_docs_of(project=project))
-    if plan_doc and all(candidate.plan_doc != plan_doc for candidate in offered):
-        raise UnknownPlanDocError(f"{plan_doc} names no milestone in {slug}")
-    pinned = replace(project, plan_doc=plan_doc or None)
-    registry.add_project(project=pinned)
-    return pinned
+    # The registry file is rewritten whole, so two pins at once must not read the same copy.
+    with _PIN_LOCK:
+        registry = TomlProjectRegistry()
+        project = registry.get(slug)
+        if project is None:
+            return None
+        offered = plan_candidates(project=project, docs=_docs_of(project=project))
+        if plan_doc and all(candidate.plan_doc != plan_doc for candidate in offered):
+            raise UnknownPlanDocError(f"{plan_doc} names no milestone in {slug}")
+        pinned = replace(project, plan_doc=plan_doc or None)
+        registry.add_project(project=pinned)
+        return pinned
 
 
 class UnknownPlanDocError(ValueError):

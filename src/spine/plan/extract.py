@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..constants import (
+    MARKDOWN_FENCE_PREFIX,
     PLAN_DONE_WEIGHT,
     PLAN_KEY_SEPARATOR,
     PLAN_MAX_OPEN_QUESTIONS,
@@ -120,10 +121,14 @@ def _table_item(*, line: str, doc: Doc, number: int, cursor: _Cursor) -> WorkIte
 
 
 def _unique_key(*, heading: str, taken: list[Milestone]) -> str:
-    """The heading's key, numbered when an earlier milestone in the document already has it."""
+    """The heading's key, numbered until no earlier milestone in the document has it."""
     key = milestone_key(heading=heading)
-    same = sum(1 for milestone in taken if milestone_key(heading=milestone.title) == key)
-    return key if not same else f"{key}{PLAN_KEY_SEPARATOR}{same + 1}"
+    used = {milestone.key for milestone in taken}
+    candidate, number = key, 1
+    while candidate in used:
+        number += 1
+        candidate = f"{key}{PLAN_KEY_SEPARATOR}{number}"
+    return candidate
 
 
 def _apply_heading(
@@ -167,7 +172,14 @@ def plan_in(*, doc: Doc) -> PlanState:
     items: list[WorkItem] = []
     questions: list[str] = []
 
+    is_inside_fence = False
     for number, line in enumerate(doc.body.splitlines(), start=1):
+        if line.lstrip().startswith(MARKDOWN_FENCE_PREFIX):
+            is_inside_fence = not is_inside_fence
+            continue
+        if is_inside_fence:
+            # An example in a fenced block is not the plan: its headings and boxes state nothing.
+            continue
         found_heading = heading_at(line=line)
         if found_heading is not None:
             milestone = _apply_heading(
@@ -241,25 +253,25 @@ def project_plans(*, docs: tuple[Doc, ...]) -> tuple[tuple[Doc, PlanState], ...]
     return tuple((doc, state) for _, _, doc, state in ranked)
 
 
-def _pinned(*, docs: tuple[Doc, ...], plan_doc: str) -> Doc | None:
-    """The document a project pinned as its plan, matched on the end of its path."""
-    wanted = Path(plan_doc).parts
+def _pinned(*, docs: tuple[Doc, ...], plan_path: Path) -> Doc | None:
+    """The document a project pinned as its plan: the one at exactly that path."""
+    wanted = plan_path.resolve()
     for doc in docs:
-        if not doc.is_entry and doc.path.parts[-len(wanted) :] == wanted:
+        if not doc.is_entry and doc.path.resolve() == wanted:
             return doc
     return None
 
 
 def primary_plan(
-    *, docs: tuple[Doc, ...], project_slug: str, plan_doc: str | None = None
+    *, docs: tuple[Doc, ...], project_slug: str, plan_path: Path | None = None
 ) -> PlanState:
     """The plan a session should be told about, or an empty state when there is none.
 
-    With `plan_doc` it is that document's plan and nothing else: a pinned document that is
+    With `plan_path` it is that document's plan and nothing else: a pinned document that is
     missing yields no plan, so milestone keys never move to another document unnoticed.
     """
-    if plan_doc:
-        pinned = _pinned(docs=docs, plan_doc=plan_doc)
+    if plan_path is not None:
+        pinned = _pinned(docs=docs, plan_path=plan_path)
         return plan_in(doc=pinned) if pinned else PlanState(project_slug=project_slug)
     plans = project_plans(docs=docs)
     if not plans:

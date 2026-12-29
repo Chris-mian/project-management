@@ -82,7 +82,7 @@ def _plan_block(*, docs: tuple[Doc, ...], project: Project) -> str:
 
     return render_plan(
         state=primary_plan(
-            docs=docs, project_slug=project.slug, plan_doc=project.plan_doc
+            docs=docs, project_slug=project.slug, plan_path=project.plan_path
         ),
         open_questions=open_questions_across(docs=docs),
     )

@@ -497,6 +497,10 @@ TASK_FIELD_DUE = "due"
 TASK_FIELD_AREA = "area"
 # The key of the milestone a task belongs to, as its project's plan document names it.
 TASK_FIELD_MILESTONE = "milestone"
+# The milestone value that keeps a task out of every milestone, whatever its ticket says.
+TASK_MILESTONE_NONE = "none"
+# What a request sends to clear the field, so the task's ticket places it again. Never stored.
+TASK_MILESTONE_BY_TICKET = "auto"
 TASK_PRIORITY_URGENT = "urgent"
 TASK_PRIORITY_HIGH = "high"
 TASK_PRIORITY_NORMAL = "normal"

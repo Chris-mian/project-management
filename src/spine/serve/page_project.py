@@ -54,8 +54,9 @@ _VIEW = """
 _SCRIPT = """
 // ---- the project page: milestones in plan order, each with its tasks -----------------------
 const PROJECT_KEY='spine.project';
-const NO_MILESTONE='';
-let projectPage=null,projectSlug=null,taskMilestones={};
+// What the milestone picker sends: keep the task out of every milestone, or let its ticket place it.
+const NO_MILESTONE='none',BY_TICKET='auto';
+let projectPage=null,projectSlug=null,taskMilestones={},projectLoad=0;
 try{projectSlug=localStorage.getItem(PROJECT_KEY)}catch(e){}
 
 const projectRows=()=>projectPage?
@@ -81,9 +82,19 @@ async function loadTaskMilestones(){
   }catch(e){}
 }
 
+// The page of another project is cleared at once: its buttons must not act on this one.
+// Opening the project already shown only reloads it in place, as every other loader does.
 function openProject(slug){
+  if(slug!==projectSlug||!projectPage)showProjectLoading(slug);
   projectSlug=slug;try{localStorage.setItem(PROJECT_KEY,slug)}catch(e){}
-  projectPage=null;showView('project');loadProjectPage();
+  showView('project');loadProjectPage();
+}
+function showProjectLoading(slug){
+  projectPage=null;
+  document.getElementById('project-title').textContent=slug;
+  document.getElementById('project-sub').textContent='loading';
+  swapIn(document.getElementById('project-head'),[]);
+  swapIn(document.getElementById('project-body'),[]);
 }
 // Capture, so a project name inside a task row opens the project and not the task.
 document.addEventListener('click',ev=>{
@@ -93,23 +104,29 @@ document.addEventListener('click',ev=>{
 },true);
 document.getElementById('project-back').addEventListener('click',()=>showView('projects'));
 
+// An answer for a project that is no longer the one open, or that a later load overtook, is
+// dropped: it would put one project's page under another's name.
 async function loadProjectPage(){
   if(!projectSlug)return;
+  const slug=projectSlug,load=++projectLoad;
+  const isCurrent=()=>load===projectLoad&&slug===projectSlug;
   const host=document.getElementById('project-body');
   try{
-    const j=await fetch('/api/project?slug='+encodeURIComponent(projectSlug)).then(r=>r.json());
+    const j=await fetch('/api/project?slug='+encodeURIComponent(slug)).then(r=>r.json());
+    if(!isCurrent())return;
     if(j.error){projectPage=null;swapIn(host,el('p','err',j.error));return}
     projectPage=j;renderProjectPage();
     if(selectedTask)renderTaskPanel();
-  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
+  }catch(e){if(isCurrent())swapIn(host,el('p','err','Could not reach the server: '+e.message))}
 }
 
-async function pinPlanDoc(planDoc){
+// `slug` is the project the button was drawn for, not whichever one is open when it is clicked.
+async function pinPlanDoc(slug,planDoc){
   try{
-    const j=await postForm('/api/project/plan-doc',{slug:projectSlug,plan_doc:planDoc})
+    const j=await postForm('/api/project/plan-doc',{slug:slug,plan_doc:planDoc})
       .then(r=>r.json());
     if(j.error){alert(j.error);return}
-    await keepingScroll(()=>Promise.all([loadProjectPage(),loadTaskMilestones()]));
+    await keepingScroll(()=>Promise.all([loadProjectPage(),loadTaskMilestones(),loadProjects()]));
   }catch(e){alert(e.message)}
 }
 
@@ -148,7 +165,7 @@ function planSourceNotes(p){
     'Milestones are read from the document with the most finished work, which can change.'));
   others.forEach(c=>{
     const use=taskButton('Use '+c.plan_doc+' ('+c.milestones+' milestones)',
-      ()=>pinPlanDoc(c.plan_doc));
+      ()=>pinPlanDoc(p.slug,c.plan_doc));
     note.append(use)});
   if(!note.childNodes.length)return notes;
   return [...notes,note];
@@ -156,10 +173,9 @@ function planSourceNotes(p){
 
 // The title without the key it starts with, which the step already shows above it.
 const milestoneName=m=>m.title.split('—').slice(1).join('—').trim()||m.title;
-// Tasks are the measure; the plan document's own count is context where it has one.
+// Tasks are the one measure of a milestone; the plan's open items are listed, not counted.
 function milestoneCounts(m){
-  const tasks=m.total?m.done+' of '+m.total+' tasks done':'no tasks';
-  return m.plan_total?tasks+' · plan lists '+m.plan_done+' of '+m.plan_total+' done':tasks;
+  return m.total?m.done+' of '+m.total+' tasks done':'no tasks filed';
 }
 
 function milestoneTrack(p){
@@ -209,10 +225,11 @@ function milestonePicker(t){
   const placed=(projectPage.placements||{})[t.id]||{};
   const line=el('div','mpick');
   const pick=document.createElement('select');pick.setAttribute('aria-label','Milestone');
-  const none=el('option',null,'no milestone');none.value=NO_MILESTONE;pick.append(none);
+  const auto=el('option',null,'by its ticket');auto.value=BY_TICKET;
+  const none=el('option',null,'no milestone');none.value=NO_MILESTONE;pick.append(auto,none);
   projectPage.milestones.forEach(m=>{
     const option=el('option',null,m.key+' — '+m.title);option.value=m.key;pick.append(option)});
-  pick.value=placed.key||NO_MILESTONE;
+  pick.value=placed.how==='explicit'?placed.key:placed.how==='kept_out'?NO_MILESTONE:BY_TICKET;
   pick.addEventListener('change',()=>taskAct('/api/task/milestone',{id:t.id,milestone:pick.value}));
   line.append(el('span',null,'milestone'),pick);
   if(placed.how==='ticket')line.append(el('span',null,'placed by its ticket'));

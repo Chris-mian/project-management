@@ -13,14 +13,22 @@ from spine.plan import plan_in, primary_plan
 from spine.plan.dates import target_date
 from spine.plan.tickets import tickets_in
 from spine.registry import TomlProjectRegistry
-from spine.serve.api import project_page_payload, task_milestone_payload
+from spine.serve.api import (
+    project_page_payload,
+    project_plan_doc_payload,
+    task_milestone_payload,
+)
+from spine.serve.page import render_page
 from spine.serve.server import MUTATING_PATHS, PROJECT_PLAN_DOC_PATH, TASK_MILESTONE_PATH
 from spine.task.model import InvalidTaskValueError, Task, new_task
 from spine.task.store import TaskStore
 from spine.taskboard.actions import UnknownMilestoneError, file_under
+from spine.taskboard.board import group_key
 from spine.taskboard.project import (
+    KEPT_OUT,
     PLACED_BY_TICKET,
     PLACED_EXPLICITLY,
+    PlanCandidate,
     open_task_milestones,
     pin_plan_doc,
     place,
@@ -106,6 +114,26 @@ def test_a_key_used_twice_in_one_document_is_numbered() -> None:
     ]
 
 
+def test_a_numbered_key_never_lands_on_one_another_heading_has() -> None:
+    body = "## Milestone 2 — Alpha\n## Milestone 2 — Beta\n## Milestone 2-2 — Gamma"
+    keys = [milestone.key for milestone in plan_in(doc=_doc(body=body)).milestones]
+    assert len(set(keys)) == 3
+    assert keys[:2] == ["milestone-2", "milestone-2-2"]
+
+
+def test_a_heading_inside_a_fenced_example_is_not_the_plan() -> None:
+    lines = (
+        "## M1 — Build",
+        "```markdown",
+        "## Example",
+        "- [ ] Not work",
+        "```",
+        "- [ ] Ship (REL-30)",
+    )
+    plan = plan_in(doc=_doc(body="\n".join(lines)))
+    assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship (REL-30)", "m1")]
+
+
 def test_a_sibling_heading_that_is_not_a_milestone_ends_the_milestone() -> None:
     state = plan_in(doc=_doc())
     under = {item.title: item.milestone_key for item in state.items}
@@ -141,12 +169,21 @@ def test_a_pinned_document_is_the_plan_even_when_another_records_more_done_work(
     richer = _doc(body="## M9 — Other\n- [x] a\n- [x] b\n- [x] c", path="other.md")
     docs = (richer, _doc())
     assert primary_plan(docs=docs, project_slug=SLUG).milestones[0].key == "m9"
-    pinned = primary_plan(docs=docs, project_slug=SLUG, plan_doc="README.md")
+    pinned = primary_plan(docs=docs, project_slug=SLUG, plan_path=Path("README.md"))
     assert pinned.milestones[0].key == "milestone-1"
 
 
 def test_a_pinned_document_that_is_missing_yields_no_plan() -> None:
-    assert not primary_plan(docs=(_doc(),), project_slug=SLUG, plan_doc="gone.md").has_plan
+    assert not primary_plan(docs=(_doc(),), project_slug=SLUG, plan_path=Path("gone.md")).has_plan
+
+
+def test_a_pin_names_one_path_and_not_any_path_that_ends_the_same(tmp_path: Path) -> None:
+    docs_dir = tmp_path / "archive"
+    project = _project(docs_dir=docs_dir, plan_doc="archive/plan.md")
+    only = _doc(path=str(docs_dir / "plan.md"))
+    assert not primary_plan(docs=(only,), project_slug=SLUG, plan_path=project.plan_path).has_plan
+    there = _doc(path=str(docs_dir / "archive" / "plan.md"))
+    assert primary_plan(docs=(there,), project_slug=SLUG, plan_path=project.plan_path).has_plan
 
 
 def test_the_pinned_plan_document_round_trips_through_the_registry(tmp_path: Path) -> None:
@@ -164,6 +201,11 @@ def test_a_milestone_must_be_a_key() -> None:
     assert _task(task_id="T1", milestone="milestone-2").milestone == "milestone-2"
     with pytest.raises(InvalidTaskValueError):
         _task(task_id="T1", milestone="Milestone 2")
+
+
+def test_start_with_a_milestone_that_is_not_a_key_writes_no_task() -> None:
+    assert main(["task", "start", "--session", "s1", "Widgets", "--milestone", "Milestone 2"]) != 0
+    assert TaskStore().all() == ()
 
 
 def test_start_files_a_task_under_a_milestone(capsys: pytest.CaptureFixture[str]) -> None:
@@ -187,6 +229,13 @@ def test_the_tasks_own_milestone_wins_over_its_ticket() -> None:
 def test_a_milestone_the_plan_does_not_have_places_nothing_and_says_so() -> None:
     placed = _placed(task=_task(task_id="T1", milestone="milestone-9", ticket="REL-11"))
     assert placed.key == "" and "milestone-9" in placed.problem
+
+
+def test_a_task_kept_out_by_hand_stays_out_whatever_its_ticket_says() -> None:
+    plan = plan_in(doc=_doc())
+    kept_out = _task(task_id="T1", ticket="REL-20", milestone="none")
+    placement = place(task=kept_out, plan=plan, owners=ticket_owners(plan=plan))
+    assert (placement.key, placement.how, placement.problem) == ("", KEPT_OUT, "")
 
 
 def test_a_ticket_under_one_milestone_places_the_task() -> None:
@@ -270,6 +319,18 @@ def test_a_project_without_milestones_says_why() -> None:
     assert "plan.md" in pinned["problems"][0]
 
 
+def test_an_unpinned_project_whose_plan_names_no_milestone_points_at_the_ones_that_do() -> None:
+    offered = (PlanCandidate(plan_doc="README.md", milestone_count=1, item_count=1),)
+    view = project_view(
+        project=_project(),
+        tasks=[],
+        plan=plan_in(doc=_doc(body="## Notes\n- [x] done already")),
+        now=NOW,
+        candidates=offered,
+    ).as_dict()
+    assert "pick one that does" in view["problems"][0]
+
+
 def test_only_open_tasks_get_a_milestone_chip() -> None:
     tasks = [
         _task(task_id="T1", ticket="REL-20"),
@@ -297,7 +358,18 @@ def test_filing_a_task_writes_the_key_and_clearing_removes_it() -> None:
     assert file_under(task_id=task_id, milestone="milestone-2", keys_of=_keys).milestone == (
         "milestone-2"
     )
+    assert file_under(task_id=task_id, milestone="none", keys_of=_keys).milestone == "none"
     assert file_under(task_id=task_id, milestone="", keys_of=_keys).milestone == ""
+
+
+def test_filing_a_finished_task_does_not_finish_it_again() -> None:
+    store = TaskStore()
+    task_id = store.add(title="Old", request="Old", source="t", goal=SLUG, step="done").task_id
+    old = store.get(task_id=task_id).with_line_appended(name="Log", line=f"- {LONG_AGO} done")
+    assert group_key(task=old, now=NOW) is None
+    store.edit(task_id=task_id, message="log", change=lambda task: old)
+    filed = file_under(task_id=task_id, milestone="milestone-1", keys_of=_keys)
+    assert group_key(task=filed, now=datetime.now().astimezone()) is None
 
 
 def test_a_key_the_plan_does_not_have_is_refused() -> None:
@@ -358,6 +430,37 @@ def test_filing_from_the_page_checks_the_key_against_the_projects_plan(tmp_path:
         "milestone-9" in task_milestone_payload(task_id=task_id, milestone="milestone-9")["error"]
     )
     assert TaskStore().get(task_id=task_id).milestone == "milestone-2"
+
+
+def test_a_task_whose_goal_is_the_projects_name_can_be_filed_from_the_page(tmp_path: Path) -> None:
+    _registered(tmp_path=tmp_path)
+    task_id = TaskStore().add(title="Widgets", request="Widgets", source="t", goal="Relay").task_id
+    assert task_id in {row["id"] for row in project_page_payload(slug=SLUG)["unplaced"]}
+    assert task_milestone_payload(task_id=task_id, milestone="milestone-2")["ok"] is True
+    second = project_page_payload(slug=SLUG)["milestones"][1]
+    assert [row["id"] for row in second["tasks"]] == [task_id]
+
+
+def test_a_request_that_names_no_value_changes_nothing(tmp_path: Path) -> None:
+    _registered(tmp_path=tmp_path)
+    task_id = TaskStore().add(title="Widgets", request="Widgets", source="t", goal=SLUG).task_id
+    task_milestone_payload(task_id=task_id, milestone="milestone-2")
+    assert "error" in task_milestone_payload(task_id=task_id, milestone=" ")
+    assert TaskStore().get(task_id=task_id).milestone == "milestone-2"
+    assert task_milestone_payload(task_id=task_id, milestone="auto")["ok"] is True
+    assert TaskStore().get(task_id=task_id).milestone == ""
+    pin_plan_doc(slug=SLUG, plan_doc="README.md")
+    assert "error" in project_plan_doc_payload(slug=SLUG, plan_doc="")
+    assert TomlProjectRegistry().get(SLUG).plan_doc == "README.md"
+
+
+def test_the_dashboard_carries_the_project_page() -> None:
+    page = render_page()
+    assert 'id="view-project"' in page
+    assert "function openProject(" in page
+    # A pin goes to the project its button was drawn for, and one count describes a milestone.
+    assert "pinPlanDoc(p.slug," in page
+    assert "plan lists" not in page
 
 
 def test_the_writes_are_post_only() -> None:
