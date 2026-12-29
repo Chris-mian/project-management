@@ -29,14 +29,15 @@ def _indent_of(*, line: str) -> int:
     return len(line.expandtabs(TAB_WIDTH)) - len(line.expandtabs(TAB_WIDTH).lstrip())
 
 
-def _fence_at(*, line: str, item_indent: int | None = None) -> _Fence | None:
+def _fence_at(*, line: str, items: tuple[int, ...] = ()) -> _Fence | None:
+    """The fence a line opens, if any, inside the innermost open list item that holds it."""
     matched = FENCE_PATTERN.match(line)
     if matched is None:
         return None
     indent = _indent_of(line=line)
-    is_in_item = item_indent is not None and indent > item_indent
+    holders = [item for item in items if item < indent]
     return _Fence(
-        marker=matched.group(2), indent=indent, item_indent=item_indent if is_in_item else None
+        marker=matched.group(2), indent=indent, item_indent=holders[-1] if holders else None
     )
 
 
@@ -61,15 +62,14 @@ def _leaves_item(*, line: str, fence: _Fence) -> bool:
     )
 
 
-def _item_indent_after(*, line: str, item_indent: int | None) -> int | None:
-    """The indent of the list item a line leaves open: its own marker's, the one before when it
-    continues that item, or None once a line at or left of that marker ends the list."""
-    matched = LIST_ITEM_PATTERN.match(line)
-    if matched is not None:
-        return _indent_of(line=line)
-    if not line.strip() or (item_indent is not None and _indent_of(line=line) > item_indent):
-        return item_indent
-    return None
+def _items_after(*, line: str, items: tuple[int, ...]) -> tuple[int, ...]:
+    """The marker indents of the list items still open after a line, outermost first. A line
+    at or left of an item's marker ends that item; a list marker opens one of its own."""
+    if not line.strip():
+        return items
+    indent = _indent_of(line=line)
+    kept = tuple(item for item in items if item < indent)
+    return (*kept, indent) if LIST_ITEM_PATTERN.match(line) else kept
 
 
 def plan_lines(*, body: str) -> Iterator[tuple[int, str]]:
@@ -79,7 +79,7 @@ def plan_lines(*, body: str) -> Iterator[tuple[int, str]]:
     nothing about the plan, and the blank ends a table above it.
     """
     fence: _Fence | None = None
-    item_indent: int | None = None
+    items: tuple[int, ...] = ()
     for number, line in enumerate(body.splitlines(), start=1):
         if fence is not None:
             if _closes(line=line, fence=fence):
@@ -88,7 +88,7 @@ def plan_lines(*, body: str) -> Iterator[tuple[int, str]]:
             if not _leaves_item(line=line, fence=fence):
                 continue
             fence = None
-        fence = _fence_at(line=line, item_indent=item_indent)
+        fence = _fence_at(line=line, items=items)
         if fence is None:
-            item_indent = _item_indent_after(line=line, item_indent=item_indent)
+            items = _items_after(line=line, items=items)
         yield number, "" if fence else line
