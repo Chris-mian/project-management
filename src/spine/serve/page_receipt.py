@@ -79,12 +79,19 @@ function receiptChip(t){
 
 // The open rows that still owe or await something from the runner.
 const receiptAwaited=()=>openRows().filter(t=>t.receipt&&t.receipt.state!=='started');
-const receiptWatched=()=>openRows().filter(t=>
-  (t.receipt&&t.receipt.state!=='started')||TASK_RUNNING_STEPS.includes(t.step));
+// After a task write the board is watched for a while even if what it shows has nothing in
+// flight: an answer read before the write may have arrived after it.
+let receiptWatchUntil=0;
+const receiptWatched=()=>{
+  const rows=openRows().filter(t=>
+    (t.receipt&&t.receipt.state!=='started')||TASK_RUNNING_STEPS.includes(t.step));
+  return rows.length||Date.now()>=receiptWatchUntil?rows:[null];
+};
 
 function receiptDelay(){
+  if(Date.now()<receiptWatchUntil)return RECEIPT_FAST_MS;
   const fresh=receiptWatched().some(t=>{
-    const ago=t.receipt?receiptSince(t.receipt.go_at):null;
+    const ago=t&&t.receipt?receiptSince(t.receipt.go_at):null;
     return ago!==null&&ago<RECEIPT_FAST_FOR_MS;
   });
   return fresh?RECEIPT_FAST_MS:RECEIPT_SLOW_MS;
@@ -116,6 +123,11 @@ async function receiptCheck(){
   }catch(e){}finally{receiptBusy=false}
 }
 
+// A write from the page (Go, Wake, a reply) starts the watch window; the page's own reads do not.
+pageHooks.reload.push(()=>{
+  if(!receiptBusy)receiptWatchUntil=Date.now()+RECEIPT_FAST_FOR_MS;
+  return null;
+});
 pageHooks.where.push(receiptLine);
 pageHooks.chips.push(receiptChip);
 setInterval(receiptCheck,RECEIPT_CHECK_MS);

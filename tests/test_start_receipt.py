@@ -197,6 +197,8 @@ def test_the_page_shows_the_receipt_and_reloads_while_one_is_awaited() -> None:
     assert "hasSynced?now>=receiptSyncedAt+RECEIPT_SYNC_WAIT_MS:now>=due" in page
     # An older board answer never replaces a newer one, so it cannot undo a Go on screen.
     assert "if(load<tasksShown)return;" in page
+    # A write keeps the board watched for a while, so a stale answer cannot end the polling.
+    assert "if(!receiptBusy)receiptWatchUntil=Date.now()+RECEIPT_FAST_FOR_MS;" in page
     assert "load===tasksLoad&&load>tasksShown" in page
     assert "stalled" not in page.lower()
 
