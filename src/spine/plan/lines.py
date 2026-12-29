@@ -49,12 +49,13 @@ def _fence_at(*, line: str, items: tuple[int, ...] = ()) -> _Fence | None:
 def _closes(*, line: str, fence: _Fence) -> bool:
     """Whether a line ends the open fence: the same character, at least as many, nothing else,
     and not indented so far past the opener that it is the example's own content."""
-    found = _fence_at(line=line)
+    # Read without the opener's indent limit: a closer is judged against its own opener.
+    matched = FENCE_PATTERN.match(line)
     return (
-        found is not None
-        and found.marker.startswith(fence.marker)
+        matched is not None
+        and matched.group(2).startswith(fence.marker)
         and not line.strip().strip(fence.marker[0])
-        and found.indent <= fence.indent + CLOSER_MAX_EXTRA_INDENT
+        and _indent_of(line=line) <= fence.indent + CLOSER_MAX_EXTRA_INDENT
     )
 
 
