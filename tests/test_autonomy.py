@@ -512,3 +512,18 @@ def test_a_sandbox_check_that_raises_holds_rule_work_and_lets_the_rest_start(
     runner.tick()
     assert "could not run" in _stored(task_id=task_id).field(key=FIELD_RULE_WAIT)
     assert [spec.task_id for spec in launcher.started[started:]] == [other.task_id]
+
+
+def test_settings_that_cannot_be_read_at_launch_hold_rule_work_only(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    started = len(launcher.started)
+    other = TaskStore().add(title="Other", request="other", source="t")
+
+    def unreadable() -> RunnerConfig:
+        raise PermissionError("task-runner.json")
+
+    runner = _runner(launcher=launcher, tmp_path=tmp_path)
+    runner.fresh_config = unreadable
+    runner.tick()
+    assert _stored(task_id=task_id).step == "card_ready"
+    assert [spec.task_id for spec in launcher.started[started:]] == [other.task_id]

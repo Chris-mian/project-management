@@ -896,7 +896,7 @@ class Runner:
         config, now = self.config, self.now
         if plan.by_rule:
             # A rule may have been removed or run out while the run was made ready.
-            config, now = self.fresh_config(), self.clock()
+            config, now = self._settings_now(), self.clock()
             if config is None or not config.is_enabled_here:
                 return False
         has_session = bool(self.sessions.sessions_for(task_id=task.task_id))
@@ -908,6 +908,13 @@ class Runner:
             and current.messages == plan.messages
             and current.task.card == plan.task.card
         )
+
+    def _settings_now(self) -> RunnerConfig | None:
+        """The settings as they are on disk now; None, so rule work waits, when unreadable."""
+        try:
+            return self.fresh_config()
+        except Exception:  # noqa: BLE001
+            return None
 
     def _with_repo(self, *, plan: Plan) -> Plan:
         """The plan with the repository a reply names, for code work whose card has none: a card

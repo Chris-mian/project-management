@@ -40,7 +40,7 @@ def _fresh_config() -> RunnerConfig | None:
 
     try:
         return load_config()
-    except RunnerConfigError:
+    except (RunnerConfigError, OSError, UnicodeDecodeError):
         return None
 
 
