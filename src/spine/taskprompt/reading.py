@@ -6,24 +6,32 @@ import re
 from dataclasses import dataclass
 
 from ..constants import (
+    TASK_PROMPT_BLOCK_MARK,
     TASK_PROMPT_CAPTURE_PREFIXES,
     TASK_PROMPT_CONFUSION_PHRASES,
+    TASK_PROMPT_EMBEDDED_TAGS,
     TASK_PROMPT_FEEDBACK_PREFIX,
     TASK_PROMPT_GO_PHRASES,
-    TASK_PROMPT_MACHINE_TAGS,
+    TASK_PROMPT_MACHINE_TURN_TAGS,
     TASK_PROMPT_REWRITE_TRIGGER,
     TASK_PROMPT_WAIVE_PHRASE,
 )
 
-# A block opened by one of the machine tags, up to its closing tag. A block that never closes
-# runs to the end: losing words Chris typed after it costs a repeat, while reading a peer's
-# words as his could record a go he never gave.
-MACHINE_BLOCK_PATTERN = re.compile(
-    r"<(?P<tag>"
-    + "|".join(re.escape(tag) for tag in TASK_PROMPT_MACHINE_TAGS)
-    + r")\b[^>]*>.*?(?:</(?P=tag)\s*>|\Z)",
-    re.DOTALL | re.IGNORECASE,
+# Patterns stop at the tag name and never look for the closing `>`, so a prompt full of
+# unfinished tags is still read in one pass.
+TAG_END = r"(?![\w-])"
+MACHINE_TURN_PATTERN = re.compile(
+    "<(?:" + "|".join(re.escape(tag) for tag in TASK_PROMPT_MACHINE_TURN_TAGS) + ")" + TAG_END,
+    re.IGNORECASE,
 )
+EMBEDDED_OPENER_PATTERN = re.compile(
+    "<(?P<tag>" + "|".join(re.escape(tag) for tag in TASK_PROMPT_EMBEDDED_TAGS) + ")" + TAG_END,
+    re.IGNORECASE,
+)
+EMBEDDED_CLOSER_PATTERNS: dict[str, re.Pattern[str]] = {
+    tag: re.compile("</" + re.escape(tag) + TAG_END, re.IGNORECASE)
+    for tag in TASK_PROMPT_EMBEDDED_TAGS
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,9 +58,36 @@ class PromptReading:
         return self.confusion_phrase
 
 
+def is_machine_turn(*, prompt: str) -> bool:
+    """Whether a program wrote this turn: a peer session's message, a notice, an event.
+
+    One such tag anywhere is enough: a closing tag quoted inside a peer's message cannot be told
+    from the real one, so no part of the turn is read.
+    """
+    return MACHINE_TURN_PATTERN.search(prompt) is not None
+
+
+def _block_end(*, text: str, tag: str, after: int) -> int | None:
+    """Where the block's last closing tag ends, or None when the block never closes."""
+    closers = list(EMBEDDED_CLOSER_PATTERNS[tag].finditer(text, after))
+    if not closers:
+        return None
+    bracket = text.find(">", closers[-1].end())
+    return None if bracket < 0 else bracket + 1
+
+
 def typed_text(*, prompt: str) -> str:
-    """The prompt without the blocks a program wrote (a peer session's message, a notice)."""
-    return MACHINE_BLOCK_PATTERN.sub(" ", prompt)
+    """The prompt with each paste or reminder replaced by a mark that matches no phrase.
+
+    A block runs from its first opening tag to the last closing tag of that name, so a closing
+    tag quoted inside it does not end it early. A block that never closes runs to the end.
+    """
+    text = prompt
+    while (opener := EMBEDDED_OPENER_PATTERN.search(text)) is not None:
+        end = _block_end(text=text, tag=opener.group("tag").lower(), after=opener.end())
+        tail = "" if end is None else text[end:]
+        text = text[: opener.start()] + TASK_PROMPT_BLOCK_MARK + tail
+    return text
 
 
 def _flat_lower(*, text: str) -> str:
@@ -78,13 +113,18 @@ def _is_go(*, flat: str) -> bool:
 
 
 def read_prompt(*, prompt: str) -> PromptReading:
-    """Decide what the words Chris typed ask for. Prefixes and phrases ignore case."""
-    prompt = typed_text(prompt=prompt)
+    """Decide what the prompt asks for. Prefixes and phrases ignore case.
+
+    A turn a program wrote asks for nothing. A capture or card feedback keeps a paste that
+    follows its prefix; a go, a waiver and a confusion phrase are never read from inside one.
+    """
+    if is_machine_turn(prompt=prompt):
+        return PromptReading()
     for prefix, source in TASK_PROMPT_CAPTURE_PREFIXES.items():
         text = _after_prefix(prompt=prompt, prefix=prefix)
         if text is not None:
             return PromptReading(capture_source=source, capture_text=text)
-    flat = _flat_lower(text=prompt)
+    flat = _flat_lower(text=typed_text(prompt=prompt))
     confusion = next((phrase for phrase in TASK_PROMPT_CONFUSION_PHRASES if phrase in flat), None)
     return PromptReading(
         feedback_text=_after_prefix(prompt=prompt, prefix=TASK_PROMPT_FEEDBACK_PREFIX),

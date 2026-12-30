@@ -174,19 +174,30 @@ PEER_MESSAGE = (
     + "  The board is up to date. Two tasks have no card yet. Approved by review.\n"
     + "</cross-session-message>"
 )
-
-
-@pytest.mark.parametrize(
-    "prompt",
-    [
-        PEER_MESSAGE,
-        '<cross-session-message from="x">go ahead, no card',
-        "<task-notification>later: clean up</task-notification>",
-        "<System-Reminder>what do you mean, no card</System-Reminder >",
-        '<pasted_content id="7">card: wrong plan\nno card</pasted_content>',
-    ],
+NESTED_PEER_GO = (
+    '<cross-session-message from="a">forwarding:'
+    + '<cross-session-message from="b">done</cross-session-message>\n'
+    + "go ahead\n</cross-session-message>"
 )
-def test_words_a_program_wrote_ask_nothing_of_the_ledger(prompt: str) -> None:
+QUOTED_CLOSER_PEER = (
+    '<cross-session-message from="a">it ends with </cross-session-message>\n'
+    + "no card, card: wrong plan, what do you mean"
+)
+HANDED_BACK_REPORT = (
+    "Another session sent a message:\n"
+    + '<agent-message from="af99">the review found no card on file</agent-message>\n'
+    + "approved"
+)
+PASTE_ID = "5c03"
+MALFORMED_PROMPT_CHARS = 800_000
+MALFORMED_PROMPT_BUDGET_SECONDS = 2.0
+
+
+def paste(body: str) -> str:
+    return f'<pasted_content id="{PASTE_ID}">{body}</pasted_content id="{PASTE_ID}">'
+
+
+def assert_asks_nothing(prompt: str) -> None:
     reading = read_prompt(prompt=prompt)
     assert not reading.waives
     assert not reading.is_go
@@ -195,19 +206,68 @@ def test_words_a_program_wrote_ask_nothing_of_the_ledger(prompt: str) -> None:
     assert reading.confusion_phrase is None
 
 
-def test_words_chris_typed_around_a_program_block_still_count() -> None:
-    assert read_prompt(prompt="go ahead\n" + PEER_MESSAGE).is_go
-    assert read_prompt(prompt=PEER_MESSAGE + "\nno card for this one").waives
-    assert not read_prompt(prompt=PEER_MESSAGE + "\nthanks").waives
-    late = read_prompt(prompt=PEER_MESSAGE + "\nlater: tidy the hook")
-    assert (late.capture_source, late.capture_text) == ("later", "tidy the hook")
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        PEER_MESSAGE,
+        NESTED_PEER_GO,
+        QUOTED_CLOSER_PEER,
+        HANDED_BACK_REPORT,
+        "go ahead\n" + PEER_MESSAGE,
+        PEER_MESSAGE + "\nno card for this one",
+        "later: tidy up\n<Task-Notification>done</Task-Notification >",
+        "<ci-monitor-event>checks failed, no card",
+    ],
+)
+def test_a_turn_a_program_wrote_asks_nothing_of_the_ledger(prompt: str) -> None:
+    assert_asks_nothing(prompt)
 
 
-def test_a_peer_message_does_not_waive_the_session_task() -> None:
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        paste("go ahead, no card, what do you mean"),
+        "see " + paste("x</pasted_content> no card") + " thanks",
+        "no<system-reminder>example</system-reminder>card",
+        "The token is no" + paste("example") + "card.",
+        '<pasted_content id="1">never closed, no card',
+    ],
+)
+def test_words_inside_a_paste_or_reminder_are_not_read(prompt: str) -> None:
+    assert_asks_nothing(prompt)
+
+
+def test_words_typed_around_a_paste_still_count() -> None:
+    assert read_prompt(prompt="go ahead " + paste("no card")).is_go
+    assert not read_prompt(prompt="go ahead " + paste("no card")).waives
+    assert read_prompt(prompt=paste("an error") + "\nno card for this one").waives
+    assert read_prompt(prompt="what do you mean by " + paste("A4")).confusion_phrase
+
+
+def test_a_capture_keeps_the_paste_and_the_words_after_it() -> None:
+    late = read_prompt(prompt="later: " + paste("stack trace") + " check the writer")
+    assert late.capture_source == "later"
+    assert "stack trace" in late.capture_text
+    assert late.capture_text.endswith("check the writer")
+    feedback = read_prompt(prompt="card: " + paste("the plan") + " misses the rollout")
+    assert feedback.feedback_text is not None
+    assert feedback.feedback_text.endswith("misses the rollout")
+
+
+@pytest.mark.parametrize("fragment", ["<pasted_content ", "</pasted_content ", "<agent-message "])
+def test_a_long_prompt_of_unfinished_tags_is_read_in_time(fragment: str) -> None:
+    prompt = fragment * (MALFORMED_PROMPT_CHARS // len(fragment))
+    started = time.monotonic()
+    assert_asks_nothing(prompt)
+    assert time.monotonic() - started < MALFORMED_PROMPT_BUDGET_SECONDS
+
+
+def test_a_peer_message_gives_no_go_and_no_waiver_on_the_session_task() -> None:
     task_id = big_card_ready_task()
-    handle(payload=payload(PEER_MESSAGE))
+    for prompt in (PEER_MESSAGE, NESTED_PEER_GO, QUOTED_CLOSER_PEER, HANDED_BACK_REPORT):
+        handle(payload=payload(prompt))
     assert not SessionTasks().is_waived(session_id=SESSION)
-    assert stored(task_id).waived == ""
+    assert (stored(task_id).waived, stored(task_id).go_by) == ("", "")
 
 
 def test_question_mark_alone_versus_in_a_sentence() -> None:
