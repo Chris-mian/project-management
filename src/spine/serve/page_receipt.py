@@ -97,10 +97,8 @@ function receiptDelay(){
   return fresh?RECEIPT_FAST_MS:RECEIPT_SLOW_MS;
 }
 
-// The other views are read again only while something is really in flight, so the watch
-// window after a write does not keep redrawing (and folding) the project page.
-const receiptReload=()=>keepingScroll(()=>Promise.all([loadTasks(),
-  ...(receiptWatched().some(Boolean)?pageHooks.reload.map(f=>f()):[])]));
+const receiptReload=()=>keepingScroll(()=>
+  Promise.all([loadTasks(),...pageHooks.reload.map(f=>f())]));
 
 // A cheap local check runs every few seconds and decides from the board on screen whether a
 // read is due, so a fresh go is watched at once. While a receipt is awaited the task repo's
