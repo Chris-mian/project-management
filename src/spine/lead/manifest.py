@@ -250,7 +250,7 @@ def read_manifest(*, text: str) -> Manifest:
     body = _final_block(text=normalized)
     try:
         payload = json.loads(body)
-    except ValueError as cause:
+    except (ValueError, RecursionError) as cause:
         raise ManifestError(f"the manifest is not JSON: {cause}") from cause
     return manifest_from_dict(payload=payload)
 

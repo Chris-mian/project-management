@@ -677,3 +677,10 @@ def test_a_linked_plan_file_is_refused(tmp_path: Path, monkeypatch: pytest.Monke
     with pytest.raises(OSError):
         write_plan_file(plan=_plan(), made_at="x")
     assert target.read_text(encoding="utf-8") == "---\nstatus: draft\n---\n"
+
+
+def test_a_manifest_nested_too_deep_is_a_manifest_error() -> None:
+    depth = 100_000
+    text = render_plan_file(plan=_plan(), made_at="x").replace('"order": 1', '"order": ' + "[" * depth + "1" + "]" * depth, 1)
+    with pytest.raises(ManifestError, match="not JSON"):
+        read_manifest(text=text)
