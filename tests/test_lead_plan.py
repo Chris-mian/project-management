@@ -647,3 +647,33 @@ def test_a_name_that_cannot_name_a_plan_file_is_refused(project: str, milestone:
 def test_the_manifest_command_refuses_an_unsafe_name(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["lead", "manifest", "--project", "../x", "--milestone", "m1"]) == 1
     assert "cannot name a plan file" in capsys.readouterr().err
+
+
+# ---- review follow-ups, final round -----------------------------------------------------------
+
+
+def test_a_linked_plans_folder_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    approved = elsewhere / "relay--milestone-1.md"
+    approved.write_text("---\nstatus: approved\n---\n", encoding="utf-8")
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    (tasks / "lead-plans").symlink_to(elsewhere)
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tasks))
+    with pytest.raises(OSError):
+        write_plan_file(plan=_plan(), made_at="x")
+    assert approved.read_text(encoding="utf-8") == "---\nstatus: approved\n---\n"
+    assert sorted(entry.name for entry in elsewhere.iterdir()) == ["relay--milestone-1.md"]
+
+
+def test_a_linked_plan_file_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path))
+    target = tmp_path / "target.md"
+    target.write_text("---\nstatus: draft\n---\n", encoding="utf-8")
+    path = plan_path(project=SLUG, milestone="milestone-1")
+    path.parent.mkdir()
+    path.symlink_to(target)
+    with pytest.raises(OSError):
+        write_plan_file(plan=_plan(), made_at="x")
+    assert target.read_text(encoding="utf-8") == "---\nstatus: draft\n---\n"
