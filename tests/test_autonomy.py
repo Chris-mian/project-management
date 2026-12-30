@@ -484,3 +484,14 @@ def test_this_machine_switched_off_still_reads_the_remote_runners_rule(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(settings), encoding="utf-8")
     assert local_autonomy().rule is not None
+
+
+def test_a_runner_name_with_spaces_is_found_as_the_runner_reads_it(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("spine.taskrun.config.machine_name", lambda: "dashboard-box")
+    settings = {"enabled_on": ["runner-box "], "autonomy": RULE}
+    path = isolated_env / "claude-config" / "task-runner.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    assert local_autonomy().rule is not None

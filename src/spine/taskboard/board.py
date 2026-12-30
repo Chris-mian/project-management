@@ -824,14 +824,19 @@ def _registered_projects() -> tuple[tuple[Project, ...], tuple[str, ...]]:
 def _named_machines(*, text: str) -> tuple[str, ...]:
     """Every machine the settings name: the shared `enabled_on`, then each machine entry and
     the machines it enables, before any one machine's override is applied."""
+    from ..taskrun.config import _strings
+
     raw = json.loads(text)
-    named = list(raw.get("enabled_on") or []) if isinstance(raw, dict) else []
-    entries = raw.get("machines") if isinstance(raw, dict) else None
-    for machine, entry in (entries or {}).items():
+    if not isinstance(raw, dict):
+        return ()
+    named = list(_strings(value=raw.get("enabled_on")))
+    entries = raw.get("machines")
+    for machine, entry in (entries if isinstance(entries, dict) else {}).items():
+        # Kept exact: it is the key the machine's own entry is looked up by.
         named.append(machine)
         if isinstance(entry, dict):
-            named.extend(entry.get("enabled_on") or [])
-    return tuple(dict.fromkeys(name for name in named if isinstance(name, str)))
+            named.extend(_strings(value=entry.get("enabled_on")))
+    return tuple(dict.fromkeys(named))
 
 
 def _runner_view(*, text: str) -> RunnerConfig | None:
