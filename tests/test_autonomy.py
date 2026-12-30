@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from spine.cli import main
 from spine.constants import TASK_SECTION_RESULT
 from spine.guard.hardstops import TRUST_FULL
 from spine.serve.page import render_page
@@ -27,7 +28,7 @@ from spine.taskboard.board import (
     local_autonomy,
 )
 from spine.taskrun.autonomy import Autonomy, is_rule_started, mark_decided
-from spine.taskrun.closing import closed_by_rule
+from spine.taskrun.closing import closed_by_rule, reopened, with_rule_result
 from spine.taskrun.config import RunnerConfig, parse_config
 from spine.taskrun.constants import (
     FIELD_CLOSED_BY,
@@ -866,3 +867,66 @@ def test_a_run_that_wrote_no_result_leaves_nothing_to_close(tmp_path: Path) -> N
 
 def test_a_task_closed_by_rule_keeps_its_reply_box() -> None:
     assert "!(t.decided&&t.decided.closed))return null;" in render_page()
+
+
+def _merge_into_store(*, task_id: str, base: Task, ours: Task, theirs: Task) -> None:
+    merged = merge_task_texts(
+        base=render_task(task=base), ours=render_task(task=ours), theirs=render_task(task=theirs)
+    )
+    assert merged is not None
+    TaskStore().path_for(task_id=task_id).write_text(merged, encoding="utf-8")
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_a_close_of_an_old_result_does_not_close_a_newer_one_merged_in(
+    tmp_path: Path, order: int
+) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    base = _stored(task_id=task_id)
+    closed = closed_by_rule(task=base, days=3)
+    newer = with_rule_result(
+        task=base.with_section(name=TASK_SECTION_RESULT, text="Found two, after your reply."),
+        has_result=True,
+    )
+    ours, theirs = (closed, newer) if order == 0 else (newer, closed)
+    _merge_into_store(task_id=task_id, base=base, ours=ours, theirs=theirs)
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step != "done"
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_a_done_made_after_a_reopen_on_the_other_machine_stands(tmp_path: Path, order: int) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    base = closed_by_rule(task=_stored(task_id=task_id), days=3)
+    replied = add_message(task=base, author=AUTHOR_YOU, text="one more thing")
+    runner_side = reopened(task=replied)
+    owner_side = replied.with_fields(fields={"step": "done", **settled_fields(step="done")})
+    owner_side = owner_side.with_fields(
+        fields={
+            "owner_closed": "done "
+            + (datetime.now().astimezone() + timedelta(seconds=5)).isoformat(timespec="seconds")
+        }
+    )
+    ours, theirs = (runner_side, owner_side) if order == 0 else (owner_side, runner_side)
+    _merge_into_store(task_id=task_id, base=replied, ours=ours, theirs=theirs)
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step == "done"
+
+
+def test_an_old_drop_is_not_brought_back_after_a_reopen(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    dropped = _stored(task_id=task_id).with_fields(
+        fields={"step": "dropped", **settled_fields(step="dropped")}
+    )
+    reopened_task = dropped.with_fields(fields={"step": "saved", **back_to_saved(step="saved")})
+    assert not reopened_task.field(key="owner_closed")
+
+
+def test_step_done_on_a_rule_closed_task_records_the_owners_done(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).field(key=FIELD_CLOSED_BY) == "rule"
+    assert main(["task", "step", "--id", task_id, "--step", "done"]) == 0
+    task = _stored(task_id=task_id)
+    assert not task.field(key=FIELD_CLOSED_BY) and task.field(key="owner_closed")

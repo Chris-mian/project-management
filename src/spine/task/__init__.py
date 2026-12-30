@@ -326,7 +326,12 @@ def settled_fields(*, step: str) -> dict[str, object]:
 def back_to_saved(*, step: str) -> dict[str, object]:
     """A task moved back to saved waits for a new go: the old go, or the rule's start, is
     cleared with it."""
-    from ..taskrun.constants import FIELD_CLOSED_BY, FIELD_GRANTED_CARD, FIELD_RULE_RESULT
+    from ..taskrun.constants import (
+        FIELD_CLOSED_BY,
+        FIELD_GRANTED_CARD,
+        FIELD_OWNER_CLOSED,
+        FIELD_RULE_RESULT,
+    )
 
     if step != TASK_STEP_SAVED:
         return {}
@@ -336,6 +341,7 @@ def back_to_saved(*, step: str) -> dict[str, object]:
         FIELD_GRANTED_CARD: "",
         FIELD_CLOSED_BY: "",
         FIELD_RULE_RESULT: "",
+        FIELD_OWNER_CLOSED: "",
     }
 
 
@@ -379,7 +385,9 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
     if args.step in (TASK_STEP_GO, TASK_STEP_DONE):
         check_no_required_open(task=task, action=args.step)
     task = task.with_fields(fields=updates)
-    if args.step in (TASK_STEP_DONE, TASK_STEP_DROPPED) and not was_done:
+    if args.step in (TASK_STEP_DONE, TASK_STEP_DROPPED) and (
+        not was_done or task.field(key="closed_by")
+    ):
         task = task.with_fields(fields=settled_fields(step=args.step))
     if args.step == TASK_STEP_NEEDS_YOU and task.open_question_count == 0:
         raise InvalidTaskValueError(NEEDS_YOU_WITHOUT_QUESTION.format(task_id=task.task_id))

@@ -60,8 +60,10 @@ from .closing import (
     close_refusal,
     closed_by_rule,
     is_objected,
+    owner_close_after_reopen,
     owner_disposition,
     reopened,
+    with_owner_close,
     with_owner_disposition,
 )
 from .config import RepoConfig, RunnerConfig, config_path
@@ -740,6 +742,16 @@ class Runner:
         """A task the rule closed goes back to review when anything came after the close, and
         keeps the owner's own Done or Drop where a merge brought one in."""
         for task in self.store.all():
+            if owner_close_after_reopen(task=task):
+                self._edit_quietly(
+                    task_id=task.task_id,
+                    message="owner's own close kept",
+                    change=lambda current: with_owner_close(task=current)
+                    if owner_close_after_reopen(task=current)
+                    else current,
+                    report=report,
+                )
+                continue
             if owner_disposition(task=task):
                 self._edit_quietly(
                     task_id=task.task_id,

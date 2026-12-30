@@ -25,8 +25,10 @@ from .constants import (
     CLOSED_BY_RULE,
     CLOSED_BY_RULE_EVENT,
     FIELD_CLOSED_BY,
+    FIELD_CLOSED_RESULT,
     FIELD_CLOSED_SEEN,
     FIELD_OWNER_CLOSED,
+    FIELD_REOPENED_AT,
     FIELD_RULE_RESULT,
     OWNER_DISPOSITION_EVENT,
     REOPENED_BY_REPLY_EVENT,
@@ -97,8 +99,14 @@ def close_refusal(*, task: Task, autonomy: Autonomy, now: datetime) -> str:
 
 
 def closed_by_rule(*, task: Task, days: int) -> Task:
+    """Done by rule, naming the exact result it closed."""
     return task.with_fields(
-        fields={"step": TASK_STEP_DONE, FIELD_CLOSED_BY: CLOSED_BY_RULE, FIELD_CLOSED_SEEN: ""}
+        fields={
+            "step": TASK_STEP_DONE,
+            FIELD_CLOSED_BY: CLOSED_BY_RULE,
+            FIELD_CLOSED_RESULT: task.field(key=FIELD_RULE_RESULT),
+            FIELD_CLOSED_SEEN: "",
+        }
     ).with_log_entry(event=CLOSED_BY_RULE_EVENT.format(days=days))
 
 
@@ -126,7 +134,8 @@ def is_objected(*, task: Task) -> bool:
     if owner_disposition(task=task):
         return False
     evidence = _evidence(task=task)
-    if evidence is None:
+    if evidence is None or task.field(key=FIELD_CLOSED_RESULT) != task.field(key=FIELD_RULE_RESULT):
+        # Unreadable, or a merge brought in another result than the one closed.
         return True
     _, digest, count = evidence
     return (
@@ -137,6 +146,48 @@ def is_objected(*, task: Task) -> bool:
 
 
 def reopened(*, task: Task) -> Task:
-    return task.with_fields(
-        fields={"step": TASK_STEP_IN_REVIEW, FIELD_CLOSED_BY: "", FIELD_RULE_RESULT: ""}
-    ).with_log_entry(event=REOPENED_BY_REPLY_EVENT)
+    """Back to review; the result stays, and keeps its own record only if it is still the one
+    the rule's work produced."""
+    is_same = result_digest(task=task) == (_evidence(task=task) or (None, "", 0))[1]
+    fields: dict[str, object] = {
+        "step": TASK_STEP_IN_REVIEW,
+        FIELD_CLOSED_BY: "",
+        FIELD_CLOSED_RESULT: "",
+        FIELD_REOPENED_AT: now_stamp(),
+        FIELD_RULE_RESULT: task.field(key=FIELD_RULE_RESULT) if is_same else "",
+    }
+    if task.field(key=FIELD_OWNER_CLOSED):
+        # Cleared only when there is one, so a Done made meanwhile on another machine merges in.
+        fields[FIELD_OWNER_CLOSED] = ""
+    return task.with_fields(fields=fields).with_log_entry(event=REOPENED_BY_REPLY_EVENT)
+
+
+def _stamp(*, text: str) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else None
+
+
+def owner_close_after_reopen(*, task: Task) -> str:
+    """The owner's own Done or Drop made after the rule last reopened this open task, which a
+    merge put beside that reopen; empty when there is none."""
+    reopened_at = _stamp(text=task.field(key=FIELD_REOPENED_AT))
+    step, _, stamp = task.field(key=FIELD_OWNER_CLOSED).partition(" ")
+    owner_at = _stamp(text=stamp)
+    if task.step in (TASK_STEP_DONE, TASK_STEP_DROPPED) or step not in (
+        TASK_STEP_DONE,
+        TASK_STEP_DROPPED,
+    ):
+        return ""
+    if reopened_at is None or owner_at is None or owner_at <= reopened_at:
+        return ""
+    return step
+
+
+def with_owner_close(*, task: Task) -> Task:
+    step = owner_close_after_reopen(task=task)
+    return task.with_fields(fields={"step": step}).with_log_entry(
+        event=OWNER_DISPOSITION_EVENT.format(step=step)
+    )
