@@ -542,7 +542,7 @@ function taskBrief(t,b){
   const acts=el('div','acts');
   const picks=[...new Set([b.recommendation,...(b.options||[])].filter(Boolean))];
   picks.forEach(p=>acts.append(taskButton((p===b.recommendation?'Accept: ':'')+p,()=>send(p))));
-  const form=el('form','kreply');
+  const form=el('form','kreply');form.dataset.briefFor=t.id+' '+b.id;
   const answerBox=document.createElement('input');answerBox.placeholder='or type an answer';
   answerBox.setAttribute('aria-label','Answer to '+b.question);
   // A draft belongs to the version typed against: a changed question starts empty.
@@ -824,25 +824,32 @@ async function loadTasks(){
   const load=++tasksLoad;
   try{
     const j=await readJson('/api/tasks');
-    if(j.error){if(load===tasksLoad&&load>tasksShown)swapIn(host,el('p','err',j.error));return}
+    if(j.error){if(load===tasksLoad&&load>tasksShown)boardFailed(host,j.error);return}
     if(load<tasksShown)return;
     tasksShown=load;
-    boardData=j;
+    boardData=j;boardError='';
     // Rebuilding the panel drops the focus; put it back in the reply box being typed in.
     const typing=document.activeElement&&document.activeElement.closest?
-      document.activeElement.closest('[data-reply-for]'):null;
+      document.activeElement.closest('[data-reply-for],[data-brief-for]'):null;
     renderTasks();
     if(selectedTask)renderTaskPanel();
-    const again=typing&&document.querySelector(
-      '[data-reply-for="'+CSS.escape(typing.dataset.replyFor)+'"] input');
+    const again=typing&&document.querySelector(typing.dataset.replyFor?
+      '#detail [data-reply-for="'+CSS.escape(typing.dataset.replyFor)+'"] input':
+      '#detail [data-brief-for="'+CSS.escape(typing.dataset.briefFor||'')+'"] input');
     if(again)again.focus({preventScroll:true});
     stats.textContent=taskStats(j);
     taskCounts();
     renderProjects();
+    pageHooks.redraw.forEach(f=>f());
   }catch(e){
-    if(load===tasksLoad&&load>tasksShown)
-      swapIn(host,el('p','err','Could not reach the server: '+e.message));
+    if(load===tasksLoad&&load>tasksShown)boardFailed(host,'Could not reach the server: '+e.message);
   }
+}
+
+// The latest read failed: the task list says so, and so does every view drawn from the board.
+let boardError='';
+function boardFailed(host,message){
+  boardError=message;swapIn(host,el('p','err',message));pageHooks.redraw.forEach(f=>f());
 }
 
 async function addTask(ev){
@@ -1357,7 +1364,7 @@ document.getElementById('tviews').addEventListener('click',ev=>{
 let savedView=null;try{savedView=JSON.parse(localStorage.getItem(VIEW_STATE_KEY)||'null')}catch(e){}
 if(location.hash)showViewHolding(location.hash.slice(1));
 else if(Array.isArray(savedView)&&document.getElementById('view-'+savedView[0]))showView(savedView[0],savedView[1]);
-else showView('tasks','all');
+else showView(document.getElementById('view-home')?'home':'tasks','all');
 loadTasks();
 loadTodos();
 loadProjects();
