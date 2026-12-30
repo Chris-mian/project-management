@@ -24,7 +24,7 @@ from spine.task.messages import unread
 from spine.task.model import InvalidTaskValueError, Task, parse_task, render_task
 from spine.task.store import TaskStore
 from spine.taskboard.actions import WrongStepError, apply_go, change_state
-from spine.taskboard.board import build_row
+from spine.taskboard.board import build_row, waits_on_you
 from spine.taskrun.results import RunOutput, settle_work
 
 from .test_start_receipt import _go, _runner, _stored
@@ -356,3 +356,27 @@ def test_the_page_answers_briefs_by_post_only() -> None:
     assert "function taskBrief(" in page and "'/api/task/answer'" in page
     assert "answer the required question first" in page
     assert "textContent=''" not in page
+
+
+def test_an_open_question_asked_again_as_required_becomes_required_in_place() -> None:
+    task_id = _go(title="Tidy")
+    _ask(task_id=task_id, question="Which store?")
+    first = _only_open(task_id=task_id)
+    _ask(task_id=task_id, question="Which store?", parts=FULL_PARTS)
+    again = _only_open(task_id=task_id)
+    assert again.brief_id == first.brief_id and again.required
+    assert again.revision != first.revision
+    assert main(["task", "done", "--id", task_id]) != 0
+
+
+def test_a_task_with_an_open_required_question_still_waits_on_you() -> None:
+    task_id = _go(title="Tidy")
+    _ask(task_id=task_id, question="One?")
+    _ask(task_id=task_id, question="Two?", parts=BriefParts(required=True))
+    first = open_briefs(task=_stored(task_id=task_id))[0]
+    task_answer_payload(
+        task_id=task_id, brief_id=first.brief_id, revision=first.revision, answer="a"
+    )
+    task = _stored(task_id=task_id)
+    assert unread(task=task)
+    assert waits_on_you(task=task, now=NOW)

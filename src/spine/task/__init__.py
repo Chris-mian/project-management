@@ -15,6 +15,7 @@ from pathlib import Path
 from ..cli import EXIT_OK
 from ..constants import (
     BRIEF_ANSWER_QUOTE_CHARS,
+    BRIEF_ID_PREFIX,
     TASK_AREAS,
     TASK_DEFAULT_CLI_SOURCE,
     TASK_FEEDBACK_GENERAL_LINE,
@@ -374,15 +375,31 @@ def _apply_ask(*, task: Task, question: str, parts: BriefParts | None = None) ->
         raise InvalidTaskValueError("a question cannot be empty")
     # A question already open is not asked twice: a run that keeps stopping on the same
     # error must not bury the list under copies of it.
-    if all(brief.question != question for brief in open_briefs(task=task)):
+    same = [brief for brief in open_briefs(task=task) if brief.question == question]
+    if not same:
         text = brief_text(question=question, parts=parts or BriefParts(), brief_id=new_brief_id())
         task = task.with_line_appended(
             name=TASK_SECTION_NEEDS_YOU, line=f"{UNANSWERED_QUESTION_PREFIX}{text}"
         )
+    elif parts is not None and parts.required and not same[0].required:
+        task = _made_required(task=task, brief=same[0], parts=parts)
     if parts is not None and parts.required and _awaits_go(task=task):
         # Go is refused until it is answered; the task keeps waiting for go meanwhile.
         return task.with_log_entry(event="asked")
     return task.with_fields(fields={"step": TASK_STEP_NEEDS_YOU}).with_log_entry(event="asked")
+
+
+def _made_required(*, task: Task, brief: Brief, parts: BriefParts) -> Task:
+    """The open question asked again as required: its line rewritten in place, id kept."""
+    old_line = f"{UNANSWERED_QUESTION_PREFIX}{task.questions()[brief.number - 1][1]}"
+    brief_id = brief.brief_id if brief.brief_id.startswith(BRIEF_ID_PREFIX) else new_brief_id()
+    new_line = UNANSWERED_QUESTION_PREFIX + brief_text(
+        question=brief.question, parts=parts, brief_id=brief_id
+    )
+    lines = task.section(name=TASK_SECTION_NEEDS_YOU).splitlines()
+    index = next(i for i, line in enumerate(lines) if line.strip() == old_line)
+    lines[index] = new_line
+    return task.with_section(name=TASK_SECTION_NEEDS_YOU, text="\n".join(lines))
 
 
 def _awaits_go(*, task: Task) -> bool:

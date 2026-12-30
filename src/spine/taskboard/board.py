@@ -33,7 +33,7 @@ from ..constants import (
 )
 from ..model import Project
 from ..paths import tasks_dir, visible_files
-from ..task.decision_briefs import open_briefs
+from ..task.decision_briefs import open_briefs, open_required
 from ..task.messages import messages, unread
 from ..task.model import Task
 from ..taskrun.api import held_commit, is_backlog_card, is_runner_carried, start_receipt
@@ -613,7 +613,10 @@ def _result_files(*, task_id: str) -> tuple[tuple[str, str, str], ...]:
 
 def waits_on_you(*, task: Task, now: datetime) -> bool:
     """True when the next move is Chris's: the task is in Needs you or has a result ready to
-    accept, and Chris has not replied since. A reply he sent puts the ball back with the agent."""
+    accept, and Chris has not replied since. A reply he sent puts the ball back with the agent;
+    an unanswered required question keeps it with him."""
+    if task.is_open and open_required(task=task):
+        return True
     if unread(task=task):
         return False
     return group_key(task=task, now=now) == GROUP_NEEDS_YOU or task.step == TASK_STEP_IN_REVIEW
