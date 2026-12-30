@@ -247,8 +247,14 @@ def _claimed(*, task: Task) -> Task:
 
 
 def _apply_start(*, task: Task, updates: dict[str, str], session_id: str) -> Task:
-    """Owner and flags; step becomes working unless the task is big with no go yet."""
+    """Owner and flags; step becomes working unless the task is big with no go yet. A session
+    starting a task drops any earlier owner close, so it is not restored over the session."""
+    from ..taskrun.constants import FIELD_OWNER_CLOSED, FIELD_REOPEN_SAW
+
     task = _claimed(task=task).with_fields(fields=updates)
+    stale = {key: "" for key in (FIELD_OWNER_CLOSED, FIELD_REOPEN_SAW) if task.field(key=key)}
+    if stale:
+        task = task.with_fields(fields=stale)
     if not (task.size == TASK_SIZE_BIG and not task.go_by):
         task = task.with_fields(fields={"step": TASK_STEP_WORKING})
     return task.with_log_entry(event=f"started by session {session_id}")

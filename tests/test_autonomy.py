@@ -970,3 +970,31 @@ def test_a_drop_after_done_records_the_drop(tmp_path: Path) -> None:
     assert main(["task", "done", "--id", task_id]) == 0
     assert main(["task", "step", "--id", task_id, "--step", "dropped"]) == 0
     assert _stored(task_id=task_id).field(key="owner_closed").startswith("dropped ")
+
+
+def test_a_session_started_after_an_owner_done_is_not_closed_again(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    reopened_task = reopened(task=closed_by_rule(task=_stored(task_id=task_id), days=3))
+    TaskStore().path_for(task_id=task_id).write_text(
+        render_task(task=reopened_task), encoding="utf-8"
+    )
+    assert main(["task", "done", "--id", task_id]) == 0
+    assert main(["task", "start", "--id", task_id, "--session", "laptop-session"]) == 0
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step == "working"
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_a_session_result_merged_against_a_close_goes_to_review(tmp_path: Path, order: int) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    base = _stored(task_id=task_id)
+    closed = closed_by_rule(task=base, days=3)
+    session = (
+        _apply_start(task=base, updates={}, session_id="laptop")
+        .with_section(name=TASK_SECTION_RESULT, text="A better answer.")
+        .with_fields(fields={"step": "in_review"})
+    )
+    ours, theirs = (closed, session) if order == 0 else (session, closed)
+    _merge_into_store(task_id=task_id, base=base, ours=ours, theirs=theirs)
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step == "in_review"

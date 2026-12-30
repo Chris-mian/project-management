@@ -152,13 +152,17 @@ def is_objected(*, task: Task) -> bool:
     )
 
 
+def _step_after_reopen(*, task: Task, is_same: bool) -> str:
+    """Review, unless a session took the task meanwhile and has not filed another result."""
+    return TASK_STEP_WORKING if has_new_claim(task=task) and is_same else TASK_STEP_IN_REVIEW
+
+
 def reopened(*, task: Task) -> Task:
     """Back to review; the result stays, and keeps its own record only if it is still the one
     the rule's work produced."""
     is_same = result_digest(task=task) == (_evidence(task=task) or (None, "", 0))[1]
     fields: dict[str, object] = {
-        # A session that took the task meanwhile is working it.
-        "step": TASK_STEP_WORKING if has_new_claim(task=task) else TASK_STEP_IN_REVIEW,
+        "step": _step_after_reopen(task=task, is_same=is_same),
         FIELD_CLOSED_BY: "",
         FIELD_CLOSED_RESULT: "",
         FIELD_REOPENED_AT: now_stamp(),
@@ -174,7 +178,7 @@ def owner_close_after_reopen(*, task: Task) -> str:
     saw = task.field(key=FIELD_REOPEN_SAW)
     owner_closed = task.field(key=FIELD_OWNER_CLOSED)
     step = owner_closed.partition(" ")[0]
-    if task.step in (TASK_STEP_DONE, TASK_STEP_DROPPED) or not saw:
+    if task.step in (TASK_STEP_DONE, TASK_STEP_DROPPED) or not saw or has_new_claim(task=task):
         return ""
     if step not in (TASK_STEP_DONE, TASK_STEP_DROPPED) or owner_closed == saw:
         return ""
