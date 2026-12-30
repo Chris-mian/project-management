@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from ..constants import (
@@ -43,6 +43,7 @@ LOG_STEP = re.compile(
     r"|(?P<go>go) from \S+)\s*$"
 )
 ELLIPSIS = "…"
+GO_EVENT = "go"
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +86,8 @@ def moved_line(*, task: Task, since: datetime, now: datetime) -> str:
         is_recent = _within(stamp=finished_at(task=task), since=since, now=now)
         return f"{task.task_id} finished: {task.title}" if is_recent else ""
     step = _last_step_since(task=task, since=since, now=now)
+    if step == GO_EVENT:
+        return f"{task.task_id} go given: {task.title}"
     return f"{task.task_id} now {step.replace('_', ' ')}: {task.title}" if step else ""
 
 
@@ -252,6 +255,10 @@ def build_briefing(
     """The briefing over these projects and tasks, with other modules' lines added; what could
     not be read comes first, so a broken read never looks like a quiet morning."""
     added, has_run = extra_lines(now=now, sources=sources)
+    slugs = {project.slug for project in projects}
+    added = [
+        line if line.project_slug in slugs else replace(line, project_slug="") for line in added
+    ]
     lines = own_lines(
         projects=projects, tasks=tasks, plans=plans, now=now, with_waits=not has_run
     )

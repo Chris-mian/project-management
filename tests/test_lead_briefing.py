@@ -351,7 +351,7 @@ def test_a_pinned_plan_with_no_milestones_and_an_unreadable_folder_are_reported(
 
 @pytest.mark.parametrize(
     ("event", "said"),
-    [("dropped", "now dropped"), ("dropped from dashboard", "now dropped"), ("go from cli", "now go")],
+    [("dropped", "now dropped"), ("dropped from dashboard", "now dropped"), ("go from cli", "go given")],
 )
 def test_drops_and_gos_as_the_writers_log_them_count_as_moved(event: str, said: str) -> None:
     since = NOW - timedelta(hours=24)
@@ -370,3 +370,24 @@ def test_a_pinned_plan_whose_folder_is_gone_is_reported(tmp_path: Path) -> None:
 
     gone = Project(slug="g", name="Gone", docs_dir=tmp_path / "gone", plan_doc="README.md")
     assert _pin_problems(projects=(gone,), plans={}) == ["Gone: its pinned plan README.md is missing"]
+
+
+# ---- review follow-ups, round 4 -------------------------------------------------------------
+
+
+def test_a_go_on_a_running_task_says_go_given_not_a_step() -> None:
+    since = NOW - timedelta(hours=24)
+    task = _task(task_id="T14", step="working", log=(f"- {OLD} step working", f"- {RECENT} go from cli"))
+    assert moved_line(task=task, since=since, now=NOW) == "T14 go given: title T14"
+
+
+def test_a_source_line_for_an_unregistered_project_lands_under_no_project(stalled_module) -> None:
+    stalled_module.briefing_lines = lambda *, now: (
+        SimpleNamespace(project_slug="retired", section="waits", text="T15: Q?"),
+    )
+    unfiled = _task(task_id="T15", step="needs_you", log=(f"- {RECENT} step needs_you",)).with_fields(
+        fields={"goal": "retired"}
+    )
+    text = _briefing(tasks=(unfiled,), sources=("fake_stalled:briefing_lines",))
+    assert text.count("no project") == 1
+    assert "retired" not in text.splitlines()[0]
