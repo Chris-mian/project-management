@@ -130,6 +130,9 @@ NEEDS_YOU_WITHOUT_QUESTION = (
 
 Handler = Callable[[argparse.Namespace], int]
 
+# Logged when a finished task is edited and stays finished; it is not a finish.
+DONE_TASK_EDITED_EVENT = "edited while done"
+
 
 def _guarded(handler: Handler) -> Handler:
     """Turn the store's errors into one stderr line and a distinct exit code."""
@@ -319,9 +322,15 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
     updates = _field_updates(
         args=args, names=("step", "pr", "branch", "worktree", "ticket", *PLANNING_FIELDS)
     )
+    was_done = task.step == TASK_STEP_DONE
     task = task.with_fields(fields=updates)
     if args.step == TASK_STEP_NEEDS_YOU and task.open_question_count == 0:
         raise InvalidTaskValueError(NEEDS_YOU_WITHOUT_QUESTION.format(task_id=task.task_id))
+    if was_done and task.step == TASK_STEP_DONE:
+        # An edit to a finished task keeps when it finished, rather than finishing it again.
+        from ..taskboard.actions import keep_finish_time
+
+        return keep_finish_time(task=task).with_log_entry(event=DONE_TASK_EDITED_EVENT)
     return task.with_log_entry(event=f"step {task.step}")
 
 
