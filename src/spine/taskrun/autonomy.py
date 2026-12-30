@@ -20,6 +20,7 @@ from .constants import (
     AUTONOMY_DEFAULT_KINDS,
     AUTONOMY_KEY,
     FIELD_BACKLOG,
+    FIELD_CLOSED_SEEN,
     FIELD_GRANTED_BY,
     FIELD_GRANTED_CARD,
     FIELD_GRANTED_SEEN,
@@ -209,4 +210,7 @@ def mark_decided(*, task: Task, reverse: bool) -> Task:
     if reverse:
         task = add_message(task=task, author=AUTHOR_YOU, text=REVERSAL_MESSAGE)
     event = "reversal asked of work the rule started" if reverse else "rule start seen"
-    return task.with_fields(fields={FIELD_GRANTED_SEEN: now_stamp()}).with_log_entry(event=event)
+    seen = now_stamp()
+    return task.with_fields(
+        fields={FIELD_GRANTED_SEEN: seen, FIELD_CLOSED_SEEN: seen}
+    ).with_log_entry(event=event)

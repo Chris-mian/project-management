@@ -1,0 +1,113 @@
+"""Closing by rule: a result the rule's own work produced closes after quiet days, and a reply
+after that reopens it.
+
+Only the exact result recorded when the run finished can close: a later result, a new owner
+message, an open question, a pull request or evidence that cannot be read keeps the task open.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import datetime, timedelta
+
+from ..constants import (
+    TASK_SECTION_RESULT,
+    TASK_STEP_DONE,
+    TASK_STEP_IN_REVIEW,
+)
+from ..task.decision_briefs import open_briefs
+from ..task.messages import owner_message_count, unread
+from ..task.model import Task, now_stamp
+from .autonomy import Autonomy, is_rule_started, rule_resume_refusal
+from .constants import (
+    CLOSED_BY_RULE,
+    CLOSED_BY_RULE_EVENT,
+    FIELD_CLOSED_BY,
+    FIELD_CLOSED_SEEN,
+    FIELD_RULE_RESULT,
+    REOPENED_BY_REPLY_EVENT,
+    RULE_RESULT_DIGEST_HEX,
+    RULE_RESULT_TEMPLATE,
+)
+
+RULE_RESULT_PATTERN = re.compile(
+    r"^at=(?P<at>\S+) result=(?P<digest>[0-9a-f]+) msgs=(?P<count>\d+)$"
+)
+
+
+def result_digest(*, task: Task) -> str:
+    text = task.section(name=TASK_SECTION_RESULT).strip()
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:RULE_RESULT_DIGEST_HEX]
+
+
+def with_rule_result(*, task: Task) -> Task:
+    """The task with the evidence a close by rule needs, when the rule's own work just finished
+    with a result to review; otherwise with no evidence, so nothing older can close it."""
+    is_closable = (
+        is_rule_started(task=task)
+        and task.step == TASK_STEP_IN_REVIEW
+        and not task.pr
+        and not open_briefs(task=task)
+    )
+    evidence = (
+        RULE_RESULT_TEMPLATE.format(
+            at=now_stamp(), digest=result_digest(task=task), count=owner_message_count(task=task)
+        )
+        if is_closable
+        else ""
+    )
+    return task.with_fields(fields={FIELD_RULE_RESULT: evidence})
+
+
+def _evidence(*, task: Task) -> tuple[datetime, str, int] | None:
+    """The recorded finish time, result digest and owner message count; None when unreadable."""
+    found = RULE_RESULT_PATTERN.match(task.field(key=FIELD_RULE_RESULT))
+    if found is None:
+        return None
+    try:
+        at = datetime.fromisoformat(found["at"])
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        return None
+    return at, found["digest"], int(found["count"])
+
+
+def close_refusal(*, task: Task, autonomy: Autonomy, now: datetime) -> str:
+    """Empty when the rule closes this task's result now; otherwise why it stays open."""
+    if task.step != TASK_STEP_IN_REVIEW or task.pr or open_briefs(task=task) or unread(task=task):
+        return "it is not a quiet result with nothing open"
+    refusal = rule_resume_refusal(task=task, autonomy=autonomy, now=now)
+    if refusal or autonomy.rule is None:
+        return refusal or "autonomy is off"
+    evidence = _evidence(task=task)
+    if evidence is None:
+        return "no readable record of the result the rule's work produced"
+    at, digest, count = evidence
+    if digest != result_digest(task=task) or count != owner_message_count(task=task):
+        return "the result or the messages changed since the rule's work finished"
+    if now - at < timedelta(days=autonomy.rule.close_after_days):
+        return "not quiet long enough yet"
+    return ""
+
+
+def closed_by_rule(*, task: Task, days: int) -> Task:
+    return task.with_fields(
+        fields={"step": TASK_STEP_DONE, FIELD_CLOSED_BY: CLOSED_BY_RULE, FIELD_CLOSED_SEEN: ""}
+    ).with_log_entry(event=CLOSED_BY_RULE_EVENT.format(days=days))
+
+
+def is_objected(*, task: Task) -> bool:
+    """Whether a task the rule closed has an owner message the close did not cover. Evidence
+    that cannot be read counts as an objection."""
+    if task.step != TASK_STEP_DONE or task.field(key=FIELD_CLOSED_BY) != CLOSED_BY_RULE:
+        return False
+    evidence = _evidence(task=task)
+    return evidence is None or owner_message_count(task=task) > evidence[2]
+
+
+def reopened(*, task: Task) -> Task:
+    return task.with_fields(
+        fields={"step": TASK_STEP_IN_REVIEW, FIELD_CLOSED_BY: "", FIELD_RULE_RESULT: ""}
+    ).with_log_entry(event=REOPENED_BY_REPLY_EVENT)

@@ -48,7 +48,8 @@ const homeNeeds=()=>openRows().filter(t=>t.waiting_on_you||(t.briefs||[]).length
   (t.decided&&t.decided.held));
 // Work the autonomy rule started that Chris has not looked at yet, and work it held back.
 const homeDecided=()=>openRows().concat(doneRows()).filter(t=>t.decided&&
-  ((t.decided.by&&!t.decided.seen)||(!t.decided.current&&t.decided.wait&&t.step==='card_ready')));
+  ((t.decided.by&&!t.decided.seen)||(t.decided.closed&&!t.decided.closed_seen)||
+   (!t.decided.current&&t.decided.wait&&t.step==='card_ready')));
 pageHooks.redraw.push(()=>{
   setCount('n-home',homeNeeds().length,homeNeeds().some(t=>(t.briefs||[]).some(b=>b.required)));
   if(shownView==='home')renderHome();
@@ -77,7 +78,8 @@ function homeDecidedItem(t){
   const item=el('div','hitem');item.append(homeTitle(t));
   const d=t.decided;
   if(!d.by){item.append(el('span','meta','Not started by rule: '+d.wait));return item}
-  item.append(el('span','meta','Started by rule with no go ('+d.by+') · '+(t.status||t.step)));
+  item.append(el('span','meta',d.closed?'Closed by rule after quiet days; reply on it to reopen':
+    'Started by rule with no go ('+d.by+') · '+(t.status||t.step)));
   const acts=el('span','acts');
   acts.append(taskButton('OK',()=>taskAct('/api/task/decided',{id:t.id})));
   if(TASK_CLOSED_STEPS.includes(t.step)){item.append(acts);return item}

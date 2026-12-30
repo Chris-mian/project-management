@@ -135,3 +135,13 @@ REVERSAL_MESSAGE = (
     "Reverse this: it was started by the autonomy rule, not by my go. Stop, undo what it "
     "changed, and say what was undone."
 )
+# Closing by rule: what a rule-started run's finished result was (when, a digest of its text, how
+# many owner messages there were), so only that exact result closes after the quiet days.
+FIELD_RULE_RESULT = "rule_result"
+RULE_RESULT_TEMPLATE = "at={at} result={digest} msgs={count}"
+RULE_RESULT_DIGEST_HEX = 12
+FIELD_CLOSED_BY = "closed_by"
+CLOSED_BY_RULE = "rule"
+FIELD_CLOSED_SEEN = "closed_seen"
+CLOSED_BY_RULE_EVENT = "closed by rule after {days} quiet days"
+REOPENED_BY_REPLY_EVENT = "reopened: a reply came after the close by rule"

@@ -41,6 +41,9 @@ from ..taskrun.api import held_commit, is_backlog_card, is_runner_carried, start
 from ..taskrun.autonomy import Autonomy, is_rule_started, rule_resume_refusal
 from ..taskrun.config import RunnerConfig
 from ..taskrun.constants import (
+    CLOSED_BY_RULE,
+    FIELD_CLOSED_BY,
+    FIELD_CLOSED_SEEN,
     FIELD_GRANTED_BY,
     FIELD_GRANTED_SEEN,
     FIELD_RULE_WAIT,
@@ -569,6 +572,8 @@ def _decided(
         "wait": waited,
         # A reply the rule's work has not taken yet, and something says why: show it.
         "held": needs_go or (is_pending and bool(waited)),
+        "closed": task.step == TASK_STEP_DONE and task.field(key=FIELD_CLOSED_BY) == CLOSED_BY_RULE,
+        "closed_seen": bool(task.field(key=FIELD_CLOSED_SEEN)),
     }
 
 
