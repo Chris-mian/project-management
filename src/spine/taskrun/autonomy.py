@@ -19,7 +19,6 @@ from .constants import (
     AUTONOMY_DEFAULT_CLOSE_DAYS,
     AUTONOMY_DEFAULT_KINDS,
     AUTONOMY_KEY,
-    CARD_OPEN_QUESTIONS_LABEL,
     FIELD_BACKLOG,
     FIELD_GRANTED_BY,
     FIELD_GRANTED_CARD,
@@ -27,6 +26,7 @@ from .constants import (
     FIELD_INTAKE,
     INTAKE_TEMPLATE,
     REVERSAL_MESSAGE,
+    REVERSIBLE_STEPS,
 )
 
 
@@ -150,9 +150,10 @@ def is_owner_filed(*, task: Task) -> bool:
 
 
 def _card_asks(*, task: Task) -> bool:
-    return any(
-        line.strip().startswith(CARD_OPEN_QUESTIONS_LABEL) for line in task.card.splitlines()
-    )
+    """Whether the card asks anything, read as the board reads its Open questions."""
+    from ..taskboard.board import card_questions
+
+    return bool(card_questions(card=task.card))
 
 
 def _waits_on_owner(*, task: Task, has_session: bool) -> str:
@@ -201,8 +202,10 @@ def mark_decided(*, task: Task, reverse: bool) -> Task:
     as a message the work resumes on."""
     if not task.field(key=FIELD_GRANTED_BY):
         raise InvalidTaskValueError(f"{task.task_id} was not started by the autonomy rule")
-    if reverse and not task.is_open:
-        raise InvalidTaskValueError(f"{task.task_id} is closed: reopen it to ask for a reversal")
+    if reverse and (not is_rule_started(task=task) or task.step not in REVERSIBLE_STEPS):
+        raise InvalidTaskValueError(
+            f"{task.task_id} is not work the rule has under way: reply on the task instead"
+        )
     if reverse:
         task = add_message(task=task, author=AUTHOR_YOU, text=REVERSAL_MESSAGE)
     event = "reversal asked of work the rule started" if reverse else "rule start seen"

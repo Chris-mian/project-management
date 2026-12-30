@@ -540,7 +540,9 @@ def _go_clause(*, task: Task) -> str:
     return BACKGROUND_GO_CLAUSE
 
 
-def _decided(*, task: Task, autonomy: Autonomy, now: datetime) -> dict[str, object] | None:
+def _decided(
+    *, task: Task, autonomy: Autonomy | None, now: datetime
+) -> dict[str, object] | None:
     """What the rule did: started the work (and whether Chris has seen that), or why it did
     not start work it otherwise covers. None when the rule never touched the task."""
     granted_by = task.field(key=FIELD_GRANTED_BY)
@@ -549,7 +551,8 @@ def _decided(*, task: Task, autonomy: Autonomy, now: datetime) -> dict[str, obje
         return None
     is_current = is_rule_started(task=task)
     needs_go = (
-        is_current
+        autonomy is not None
+        and is_current
         and task.is_open
         and bool(unread(task=task))
         and bool(rule_resume_refusal(task=task, autonomy=autonomy, now=now))
@@ -660,7 +663,8 @@ def build_row(
     *, task: Task, now: datetime, project_area: str = "", autonomy: Autonomy | None = None
 ) -> BoardRow:
     """The board's view of one task."""
-    decided = _decided(task=task, autonomy=autonomy or Autonomy(), now=now)
+    # Without the rule in force at hand, the row never claims the rule stopped covering it.
+    decided = _decided(task=task, autonomy=autonomy, now=now)
     updated = parse_stamp(text=task.updated_at)
     stale = (
         task.step in ACTIVE_STEPS
@@ -815,7 +819,7 @@ def _registered_projects() -> tuple[tuple[Project, ...], tuple[str, ...]]:
         return (), (str(error),)
 
 
-def _local_autonomy() -> Autonomy:
+def local_autonomy() -> Autonomy:
     """The autonomy rule in this machine's runner settings, or why there is none."""
     from ..taskrun.config import RunnerConfigError, load_config
 
@@ -839,7 +843,7 @@ def load_board(*, now: datetime | None = None) -> Board:
         now=now or datetime.now().astimezone(),
         problems=(*(str(problem) for problem in store.problems()), *registry_problems),
         projects=projects,
-        autonomy=_local_autonomy(),
+        autonomy=local_autonomy(),
     )
 
 

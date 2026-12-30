@@ -126,8 +126,8 @@ FIELD_RULE_WAIT = "rule_wait"
 # these, never the ones a card run chose.
 FIELD_INTAKE = "intake"
 INTAKE_TEMPLATE = "kind={kind} goal={goal}"
-# The card line that lists its open questions; a card with one never starts by rule.
-CARD_OPEN_QUESTIONS_LABEL = "Open questions:"
+# Steps at which rule-started work can still be asked to reverse what it did.
+REVERSIBLE_STEPS = ("working", "needs_you", "in_review")
 # The locked self-test's result, kept apart from the full-trust one so neither re-runs the other.
 RULE_SELFTEST_RESULT_NAME = "rule-selftest.json"
 RULE_PROOF_FAILED = "the sandbox could not be proven on the runner's machine"

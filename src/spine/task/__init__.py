@@ -311,8 +311,13 @@ def _handle_card(args: argparse.Namespace) -> int:
 
 
 def back_to_saved(*, step: str) -> dict[str, object]:
-    """A task moved back to saved waits for a new go: the old one is cleared with it."""
-    return {"go_by": "", FIELD_GO_CARD: ""} if step == TASK_STEP_SAVED else {}
+    """A task moved back to saved waits for a new go: the old go, or the rule's start, is
+    cleared with it."""
+    from ..taskrun.constants import FIELD_GRANTED_CARD
+
+    if step != TASK_STEP_SAVED:
+        return {}
+    return {"go_by": "", FIELD_GO_CARD: "", FIELD_GRANTED_CARD: ""}
 
 
 def _apply_go(*, task: Task, by: str) -> Task:

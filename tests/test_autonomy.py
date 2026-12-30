@@ -10,7 +10,7 @@ import pytest
 
 from spine.guard.hardstops import TRUST_FULL
 from spine.serve.page_home import HOME_VIEW
-from spine.task import _apply_ask, _apply_owner_answer
+from spine.task import _apply_ask, _apply_owner_answer, back_to_saved
 from spine.task.merge import merge_task_texts
 from spine.task.messages import AUTHOR_YOU, add_message, unread
 from spine.task.model import InvalidTaskValueError, Task, parse_task, render_task
@@ -230,7 +230,9 @@ def test_a_go_given_run_keeps_full_trust(tmp_path: Path) -> None:
         # Not a project or kind the rule covers.
         ("investigation", "elsewhere", _card(goal="elsewhere")),
         ("design", PROJECT, _card(kind="design")),
-        # The card asks something.
+        # The card asks something, in any form the board reads as a question.
+        ("investigation", PROJECT, _card(card=CARD_TEXT + "\n**Open questions:** Which box?")),
+        ("investigation", PROJECT, _card(card=CARD_TEXT + "\n### Open questions\n- Which box?")),
         ("investigation", PROJECT, _card(card=CARD_TEXT + "\nOpen questions: which box?")),
     ],
 )
@@ -387,3 +389,57 @@ def test_home_lists_decided_work_with_ok_and_reverse() -> None:
     assert "Decided for you" in script and "/api/task/decided" in script
     assert "Ask to reverse" in script and "boardData.autonomy" in script
     assert "go_to_resume" in script
+
+
+def test_a_card_written_before_intake_was_recorded_never_qualifies(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    legacy = _stored(task_id=task_id)
+    TaskStore().edit(
+        task_id=task_id,
+        message="as an older version left it",
+        change=lambda task: task.with_fields(fields={FIELD_INTAKE: ""}),
+    )
+    assert legacy.field(key=FIELD_INTAKE)
+    _say(task_id=task_id, text="rewrite the card")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert launcher.started[-1].policy.phase == "card"
+    launcher.finish(runs=RunStore(), task_id=task_id, structured=_card())
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert task.step == "card_ready" and not task.field(key=FIELD_INTAKE)
+    assert launcher.started[-1].policy.phase == "card"
+
+
+def test_a_runner_switched_off_here_starts_no_rule_work(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    started = len(launcher.started)
+    elsewhere = parse_config(
+        text=json.dumps({"enabled_on": ["another-machine"], "trust": TRUST_FULL, "autonomy": RULE})
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path, fresh=elsewhere).tick()
+    assert len(launcher.started) == started
+    assert _stored(task_id=task_id).step == "card_ready"
+
+
+def test_a_row_without_the_rule_at_hand_never_offers_go(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    _say(task_id=task_id, text="look in the attic too")
+    row = build_row(task=_stored(task_id=task_id), now=NOW)
+    assert row.decided is not None and not row.decided["go_to_resume"]
+    assert row.status != RULE_RESUME_CLAUSE
+
+
+def test_reopened_rule_work_loses_its_grant_and_cannot_be_reversed(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    TaskStore().edit(
+        task_id=task_id,
+        message="done then reopened",
+        change=lambda task: task.with_fields(
+            fields={"step": "saved", **back_to_saved(step="saved")}
+        ),
+    )
+    reopened = _stored(task_id=task_id)
+    assert not is_rule_started(task=reopened)
+    with pytest.raises(InvalidTaskValueError):
+        mark_decided(task=reopened, reverse=True)
+    assert mark_decided(task=reopened, reverse=False).field(key=FIELD_GRANTED_SEEN)

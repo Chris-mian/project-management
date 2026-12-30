@@ -893,7 +893,7 @@ class Runner:
         if plan.by_rule:
             # A rule may have been removed or run out while the run was made ready.
             config, now = self.fresh_config(), self.clock()
-            if config is None:
+            if config is None or not config.is_enabled_here:
                 return False
         has_session = bool(self.sessions.sessions_for(task_id=task.task_id))
         current = plan_for(task=task, config=config, has_session=has_session, now=now)
