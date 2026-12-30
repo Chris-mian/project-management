@@ -8,9 +8,10 @@ file is only what a session gets wrong when nobody tells it.
 - New change, new worktree from the latest `origin/main`. Never edit in the primary checkout.
 - This repo is public. No company names, internal project names or people's names from work in
   code, tests, commit messages or PR text.
-- A task on the board comes first: `spine task current` shows the session's task. Work that is
-  bigger than a one-line fix needs its card and a go before the first edit; the edit guard refuses
-  otherwise.
+- A task on the board comes first: `spine task current --session <session id>` shows the
+  session's task. The task gate (`hooks/spine-task-gate.sh`) refuses edits until the task is on
+  record: a tiny task passes straight away, a small one once its card is on file, a big one only
+  after a go.
 
 ## Code
 
@@ -20,10 +21,11 @@ file is only what a session gets wrong when nobody tells it.
 - Functions are single-purpose, 40 lines at most. Call with named parameters.
 - Types over prose. A docstring says what the code does and stops: no design history, no names,
   no dates.
-- The dashboard is one self-contained page. Add to it through a `PagePart`
+- The main dashboard (`/`) is one self-contained page. Add to it through a `PagePart`
   (`serve/page_part.py`, registered in `serve/page_parts.py`), not by editing the base page. The
   base script exposes `pageHooks` (`rows`, `chips`, `where`, `panel`, `redraw`, `reload`).
-- The page never sets `textContent=''`; a test enforces it.
+  `/reviews` is a separate page with its own renderer; a `PagePart` does not reach it.
+- The main dashboard never sets `textContent=''`; a test enforces it.
 
 ## Tests and lint
 
@@ -40,10 +42,14 @@ file is only what a session gets wrong when nobody tells it.
 - A push or a PR create is its own shell command, and needs an independent review of the exact
   commit first. Every new commit needs a new review. Never force-push.
 - Merge your own PR once the review findings are dealt with, then tick the item in the project's
-  tracker and update the task (`spine task step --result … --pr …`, then `spine task done`).
-- The installed tool is separate from the checkout. After a merge that changes the dashboard or a
-  hook, reinstall it (`uv tool install --force --reinstall --no-cache .` from the primary checkout
-  at the new main) and restart the dashboard service, or the change is not live.
+  tracker and update the task (`spine task step --id <id> --result … --pr …`, then
+  `spine task done --id <id>`).
+- The installed `spine` may be a snapshot, separate from the checkout (README, "install it
+  editable"). After a merge that changes Python code, bring the primary checkout to the new main,
+  then: an editable install needs only a restart of the dashboard service; a snapshot install
+  needs a reinstall first, with the same extras it was installed with
+  (`uv tool install --force --reinstall --no-cache --with anthropic .`), or the change is not
+  live. The shell scripts in `hooks/` are linked to the primary checkout and need no reinstall.
 
 ## When you stop
 
