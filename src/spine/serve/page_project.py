@@ -80,7 +80,7 @@ let taskMilestonesLoad=0;
 async function loadTaskMilestones(){
   const load=++taskMilestonesLoad;
   try{
-    const j=await fetch('/api/task-milestones').then(r=>r.json());
+    const j=await readJson('/api/task-milestones');
     if(load!==taskMilestonesLoad)return;
     taskMilestones=j.task_milestones||{};
     if(shownView==='tasks')renderTasks();
@@ -117,7 +117,7 @@ async function loadProjectPage(){
   const isCurrent=()=>load===projectLoad&&slug===projectSlug;
   const host=document.getElementById('project-body');
   try{
-    const j=await fetch('/api/project?slug='+encodeURIComponent(slug)).then(r=>r.json());
+    const j=await readJson('/api/project?slug='+encodeURIComponent(slug));
     if(!isCurrent())return;
     if(j.error){projectFailed(host,j.error);return}
     projectPage=j;renderProjectPage();

@@ -290,6 +290,10 @@ async function keepingScroll(reload){
   requestAnimationFrame(()=>window.scrollTo(0,before));
 }
 
+// A read the server never answers gives up after this long, so the next read can go out.
+const READ_TIMEOUT_MS=15*1000;
+const readJson=path=>fetch(path,{signal:AbortSignal.timeout(READ_TIMEOUT_MS)}).then(r=>r.json());
+
 function postForm(path,fields){
   return fetch(path,{method:'POST',
     headers:{'Content-Type':'application/x-www-form-urlencoded'},
@@ -782,7 +786,7 @@ async function loadTasks(){
   const stats=document.getElementById('taskstats');
   const load=++tasksLoad;
   try{
-    const j=await fetch('/api/tasks').then(r=>r.json());
+    const j=await readJson('/api/tasks');
     if(j.error){if(load===tasksLoad&&load>tasksShown)swapIn(host,el('p','err',j.error));return}
     if(load<tasksShown)return;
     tasksShown=load;
