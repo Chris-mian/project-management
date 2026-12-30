@@ -824,10 +824,10 @@ async function loadTasks(){
   const load=++tasksLoad;
   try{
     const j=await readJson('/api/tasks');
-    if(j.error){if(load===tasksLoad&&load>tasksShown)swapIn(host,el('p','err',j.error));return}
+    if(j.error){if(load===tasksLoad&&load>tasksShown)boardFailed(host,j.error);return}
     if(load<tasksShown)return;
     tasksShown=load;
-    boardData=j;
+    boardData=j;boardError='';
     // Rebuilding the panel drops the focus; put it back in the reply box being typed in.
     const typing=document.activeElement&&document.activeElement.closest?
       document.activeElement.closest('[data-reply-for],[data-brief-for]'):null;
@@ -842,9 +842,14 @@ async function loadTasks(){
     renderProjects();
     pageHooks.redraw.forEach(f=>f());
   }catch(e){
-    if(load===tasksLoad&&load>tasksShown)
-      swapIn(host,el('p','err','Could not reach the server: '+e.message));
+    if(load===tasksLoad&&load>tasksShown)boardFailed(host,'Could not reach the server: '+e.message);
   }
+}
+
+// The latest read failed: the task list says so, and so does every view drawn from the board.
+let boardError='';
+function boardFailed(host,message){
+  boardError=message;swapIn(host,el('p','err',message));pageHooks.redraw.forEach(f=>f());
 }
 
 async function addTask(ev){

@@ -38,3 +38,16 @@ def test_an_answer_box_keeps_its_focus_across_a_redraw() -> None:
     assert "form.dataset.briefFor=t.id+' '+b.id" in page
     assert "'#view-home [data-brief-for=\"'" in page
     assert "textContent=''" not in page
+
+
+def test_home_says_when_the_board_could_not_be_read() -> None:
+    page = render_page()
+    assert "function boardFailed(host,message)" in page
+    assert "boardError+' What follows is from the last read.'" in page
+    assert "boardError||'Reading the board…'" in page
+
+
+def test_a_long_home_section_opens_in_place() -> None:
+    page = render_page()
+    assert "homeExpanded.add(title);renderHome()" in page
+    assert "showView('tasks',filter)" not in page

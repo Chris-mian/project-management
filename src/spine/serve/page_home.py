@@ -73,14 +73,17 @@ function homeRunningItem(t){
   return item;
 }
 
-function homeSection(title,rows,render,filter){
+// A long section shows its first rows; "Show all" opens the rest here and stays open.
+const homeExpanded=new Set();
+function homeSection(title,rows,render){
   const box=el('section','hsec');
   const head=el('h2',null,title);head.append(el('span','meta',String(rows.length)));
-  box.append(head,...rows.slice(0,HOME_SHOWN_PER_SECTION).map(render));
+  const isOpen=homeExpanded.has(title);
+  box.append(head,...(isOpen?rows:rows.slice(0,HOME_SHOWN_PER_SECTION)).map(render));
   if(!rows.length)box.append(el('p','meta','Nothing here.'));
-  if(rows.length>HOME_SHOWN_PER_SECTION){
-    const more=el('button','hmore','All '+rows.length+' on the task list');more.type='button';
-    more.addEventListener('click',()=>showView('tasks',filter));box.append(more);
+  if(rows.length>HOME_SHOWN_PER_SECTION&&!isOpen){
+    const more=el('button','hmore','Show all '+rows.length);more.type='button';
+    more.addEventListener('click',()=>{homeExpanded.add(title);renderHome()});box.append(more);
   }
   return box;
 }
@@ -108,12 +111,18 @@ function renderHome(){
   const typing=document.activeElement&&document.activeElement.closest?
     document.activeElement.closest('[data-brief-for]'):null;
   const running=openRows().filter(t=>HOME_RUNNING_STEPS.includes(t.step));
-  const parts=[homeSection('Needs you',homeNeeds(),homeNeedItem,'you'),
-    homeSection('Running',running,homeRunningItem,'all'),homeProjects()];
+  const parts=[homeSection('Needs you',homeNeeds(),homeNeedItem),
+    homeSection('Running',running,homeRunningItem),homeProjects()];
   const done=doneRows().length;
   const doneLink=el('button','hmore',done+' done this week');doneLink.type='button';
   doneLink.addEventListener('click',()=>showView('tasks','done'));
   parts.push(doneLink);
+  if(!tasksShown){
+    swapIn(document.getElementById('home-body'),
+      [el('p',boardError?'err':'meta',boardError||'Reading the board…')]);
+    return;
+  }
+  if(boardError)parts.unshift(el('p','err',boardError+' What follows is from the last read.'));
   if((boardData.problems||[]).length)
     parts.unshift(el('p','err',boardData.problems.length+' task files could not be read; '+
       'the lists below leave them out.'));
