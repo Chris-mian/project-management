@@ -391,7 +391,10 @@ def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
             card_mark=_first(params=params, name=CARD_MARK_PARAM),
         )
     if path == TASK_RESUME_PATH:
-        return task_resume_payload(task_id=_first(params=params, name=ID_PARAM))
+        return task_resume_payload(
+            task_id=_first(params=params, name=ID_PARAM),
+            updated_at=_first(params=params, name=UPDATED_AT_PARAM),
+        )
     if path == TASK_STATE_PATH:
         return task_state_payload(
             task_id=_first(params=params, name=ID_PARAM),

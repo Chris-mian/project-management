@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -23,7 +24,7 @@ if TYPE_CHECKING:
 __all__ = ["NotifyReport", "notify_pass", "register_subcommand", "run_notify"]
 
 OFF_NO_SETTINGS = "notify off: no runner settings"
-OFF_OTHER_MACHINE = "notify off on this machine (not the first machine in enabled_on)"
+OFF_OTHER_MACHINE = "notify off on this machine (not the first machine in the shared enabled_on)"
 BUSY = "notify: another pass is running on this machine"
 OFF_NO_COMMAND = "notify off: the runner settings name no notify_command"
 MORNING_MODULE = "spine.lead.briefing"
@@ -69,6 +70,21 @@ def _pass_lock() -> Iterator[bool]:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def _elected_sender(*, fallback: tuple[str, ...]) -> str:
+    """The first machine in the shared `enabled_on`, read before any machine's overrides, so
+    two machines that each list themselves locally cannot both send."""
+    from ..taskrun.config import config_path
+
+    try:
+        raw = json.loads(config_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    shared = raw.get("enabled_on") if isinstance(raw, dict) else None
+    names = [name for name in shared if isinstance(name, str)] if isinstance(shared, list) else []
+    chosen = names or list(fallback)
+    return chosen[0] if chosen else ""
+
+
 def _sender_config() -> tuple[RunnerConfig | None, str]:
     """The runner settings when this machine is the one sender, else None and why not. The
     sender is the first machine in `enabled_on`, so two listed machines never both send."""
@@ -81,7 +97,7 @@ def _sender_config() -> tuple[RunnerConfig | None, str]:
         return None, f"notify off: {problem}"
     if config is None:
         return None, OFF_NO_SETTINGS
-    if not config.enabled_on or config.enabled_on[0] != machine_name():
+    if _elected_sender(fallback=config.enabled_on) != machine_name():
         return None, OFF_OTHER_MACHINE
     if not config.notify_command:
         return None, OFF_NO_COMMAND

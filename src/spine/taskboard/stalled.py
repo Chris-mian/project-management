@@ -37,6 +37,7 @@ SECTION_WAITS = "waits"
 LOG_LINE_PREFIX = "- "
 AGE_SUFFIX = " ago"
 OWNER_SEPARATOR = ":"
+STALL_KEY_SESSION_PREFIX = "session "
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +77,8 @@ def stall_reason(
         return ""
     if updated is None:
         return TASK_STALL_UNTIMED
-    if _session_ended(task=task, ended_sessions=ended_sessions):
+    is_left_quiet = now - updated >= timedelta(hours=TASK_STALL_SESSION_GONE_HOURS)
+    if is_left_quiet and _session_ended(task=task, ended_sessions=ended_sessions):
         return TASK_STALL_SESSION_ENDED
     if now - updated >= timedelta(hours=TASK_STALE_AFTER_HOURS):
         return TASK_STALL_QUIET
@@ -129,11 +131,13 @@ def _aware(*, text: str) -> datetime | None:
 
 
 def stall_key(*, task: Task, reason: str) -> str:
-    """What one stall is known by, so it is reported once: the session that left it, or the
-    last change before the quiet. A later edit to a left task is the same stall."""
-    if reason == TASK_STALL_SESSION_ENDED:
-        return f"{TASK_STALL_SESSION_ENDED} {owner_session(task=task)}"
-    return task.updated_at if reason else ""
+    """What one stall is known by, so it is reported once whatever its reason reads as: the
+    session that holds the task, else the last change before the quiet. A task that moves
+    again leaves the list, so its next stall is reported anew."""
+    if not reason:
+        return ""
+    session = owner_session(task=task)
+    return f"{STALL_KEY_SESSION_PREFIX}{session}" if session else task.updated_at
 
 
 def stall_line(*, row: BoardRow) -> str:

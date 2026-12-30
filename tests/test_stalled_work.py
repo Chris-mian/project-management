@@ -96,7 +96,7 @@ def test_a_task_left_by_an_ended_session_with_work_missing_stalls_at_once() -> N
     task = _task(
         task_id="T1",
         step="working",
-        hours_ago=1,
+        hours_ago=3,
         go_by=GO_BY,
         owner="devbox:abc12345-0000-full-id",
     ).with_section(name=TASK_SECTION_MISSING, text="tests for the parser")
@@ -198,7 +198,7 @@ def test_only_the_runner_machine_with_a_command_sends(tmp_path: Path) -> None:
     (config_dir / "task-runner.json").write_text(
         json.dumps({"enabled_on": ["some-other-machine"], "notify_command": ["true"]})
     )
-    assert notify_pass(is_dry_run=True) == ["notify off on this machine (not the first machine in enabled_on)"]
+    assert notify_pass(is_dry_run=True) == ["notify off on this machine (not the first machine in the shared enabled_on)"]
 
 
 def test_the_settings_read_the_notify_command_and_the_morning_hour() -> None:
@@ -227,7 +227,7 @@ def test_the_command_sender_passes_the_text_and_reports_a_failed_exit() -> None:
 ENDED = frozenset({"s-ended"})
 
 
-def _left(*, hours_ago: float | None = 1, **fields: str) -> Task:
+def _left(*, hours_ago: float | None = 3, **fields: str) -> Task:
     return _task(
         task_id="T1", step="working", hours_ago=hours_ago, go_by=GO_BY, owner="box:s-ended", **fields
     ).with_section(name=TASK_SECTION_MISSING, text="tests for the parser")
@@ -240,7 +240,7 @@ def test_an_unreadable_time_is_untimed_even_when_the_session_ended() -> None:
 
 def test_an_edit_to_a_task_its_session_left_is_not_a_new_stall(tmp_path: Path) -> None:
     state, sender = tmp_path / "_notify.json", FakeSender()
-    for task in (_left(hours_ago=1), _left(hours_ago=0.1, priority="high")):
+    for task in (_left(hours_ago=3), _left(hours_ago=2.5, priority="high")):
         run_notify(
             board=build_board(tasks=[task], now=NOW, ended=ENDED),
             now=NOW, sender=sender, state_path=state, digest_hour=23, morning=None, is_dry_run=False,
@@ -295,10 +295,64 @@ def test_resume_hands_the_task_to_the_runner() -> None:
     held = _task(
         task_id="T1", step="working", hours_ago=30, go_by=GO_BY, owner="box:s1",
         session_claim="2026-12-08T09:00:00-05:00 c1",
-    )
+    ).with_section(name="Card", text="Goal: x")
     assert is_session_held(task=held)
-    resumed = apply_resume(task=held)
+    resumed = apply_resume(task=held, seen_updated_at=held.updated_at)
     assert not is_session_held(task=resumed) and is_runner_carried(task=resumed)
     assert resumed.owner == "" and "Resume:" in render_task(task=resumed)
     with pytest.raises(WrongStepError):
-        apply_resume(task=_task(task_id="T2", step="saved", hours_ago=30))
+        no_card = _task(task_id="T2", step="working", hours_ago=30, go_by=GO_BY)
+        apply_resume(task=no_card, seen_updated_at=no_card.updated_at)
+
+
+def test_resume_refuses_a_task_that_changed_since_the_page_loaded() -> None:
+    from spine.taskboard.actions import CardChangedError, apply_resume
+
+    task = _task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY).with_section(
+        name="Card", text="Goal: x"
+    )
+    with pytest.raises(CardChangedError):
+        apply_resume(task=task, seen_updated_at="2026-12-01T00:00:00-05:00")
+
+
+def test_a_session_that_wrote_the_task_lately_is_not_taken_as_ended() -> None:
+    board = build_board(tasks=[_left(hours_ago=0.5)], now=NOW, ended=ENDED)
+    assert not _row(board, "T1").stalled
+
+
+def test_a_stall_whose_reason_flips_is_reported_once(tmp_path: Path) -> None:
+    state, sender = tmp_path / "_notify.json", FakeSender()
+    task = _left(hours_ago=30)
+    for ended in (ENDED, frozenset(), ENDED):
+        run_notify(
+            board=build_board(tasks=[task], now=NOW, ended=ended),
+            now=NOW, sender=sender, state_path=state, digest_hour=23, morning=None, is_dry_run=False,
+        )
+    assert len(sender.sent) == 1
+
+
+def test_a_morning_with_unread_files_and_nothing_to_say_is_tried_again(tmp_path: Path) -> None:
+    state = tmp_path / "_notify.json"
+    run_notify(
+        board=build_board(tasks=[], now=NOW, problems=("T9.md: cannot read",)),
+        now=NOW, sender=FakeSender(), state_path=state, digest_hour=9, morning=None,
+        is_dry_run=False,
+    )
+    assert load_state(path=state).digest_day == ""
+
+
+def test_a_machine_that_lists_itself_only_in_its_overrides_does_not_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from spine.task import store
+
+    monkeypatch.setattr(store, "machine_name", lambda: "laptop")
+    config_dir = tmp_path / "claude-config"
+    config_dir.mkdir()
+    (config_dir / "task-runner.json").write_text(json.dumps({
+        "enabled_on": ["box"], "notify_command": ["true"],
+        "machines": {"laptop": {"enabled_on": ["laptop"]}},
+    }))
+    assert notify_pass(is_dry_run=True) == [
+        "notify off on this machine (not the first machine in the shared enabled_on)"
+    ]

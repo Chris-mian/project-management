@@ -99,11 +99,14 @@ RESUME_TEXT = (
 RESUME_EVENT = "handed to the runner to resume, from dashboard"
 
 
-def apply_resume(*, task: Task) -> Task:
+def apply_resume(*, task: Task, seen_updated_at: str) -> Task:
     """Hand stalled approved work to the runner: release the session's claim, mark it a
-    background run, and leave the owner's message the runner resumes on."""
-    if not task.is_open or not task.go_by:
-        raise WrongStepError(f"{task.task_id} has no go on file to resume")
+    background run, and leave the owner's message the runner resumes on. Refused when the task
+    changed since the page showed it (a session may have taken it up) or has no card."""
+    if task.updated_at != seen_updated_at:
+        raise CardChangedError(f"{task.task_id} changed since the page loaded; look again")
+    if not task.is_open or not task.go_by or not task.has_card:
+        raise WrongStepError(f"{task.task_id} needs a card and a go before the runner can resume it")
     if task.go_by.startswith(GO_BY_SESSION):
         raise WrongStepError(f"{task.task_id}: its go was given inside a session; say go again")
     released = task.with_fields(
@@ -114,10 +117,12 @@ def apply_resume(*, task: Task) -> Task:
     )
 
 
-def resume_task(*, task_id: str, store: TaskStore | None = None) -> Task:
+def resume_task(*, task_id: str, seen_updated_at: str, store: TaskStore | None = None) -> Task:
     """Apply `apply_resume` under the store's lock."""
     return (store or TaskStore()).edit(
-        task_id=task_id, message=RESUME_EVENT, change=lambda task: apply_resume(task=task)
+        task_id=task_id,
+        message=RESUME_EVENT,
+        change=lambda task: apply_resume(task=task, seen_updated_at=seen_updated_at),
     )
 
 

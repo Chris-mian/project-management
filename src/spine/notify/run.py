@@ -133,12 +133,15 @@ def _send_stalls(
 
 
 def _send_digest(
-    *, text: str, sender: Sender, state: NotifyState, now: datetime
+    *, text: str, sender: Sender, state: NotifyState, now: datetime, is_complete: bool
 ) -> tuple[NotifyState, str | None]:
-    """Send the morning message; a day with nothing to say counts as sent."""
+    """Send the morning message. A day with nothing to say counts as sent, but only when every
+    task file was read: a file that failed to read may hold the question it should carry."""
     failure = None
     if text:
         state, failure = _deliver(text=text, sender=sender, state=state, now=now)
+    elif not is_complete:
+        return state, None
     if failure is None:
         state = replace(state, digest_day=now.date().isoformat())
     return state, failure
@@ -171,9 +174,13 @@ def run_notify(
     state, stall_failure = _send_stalls(batches=batches, sender=sender, state=state, now=now)
     digest_failure = None
     if is_due:
-        state, digest_failure = _send_digest(text=digest_text, sender=sender, state=state, now=now)
+        state, digest_failure = _send_digest(
+            text=digest_text, sender=sender, state=state, now=now, is_complete=not board.problems
+        )
     failures = tuple(f for f in (stall_failure, digest_failure) if f)
-    state = _with_outcome(state=state, failures=failures, has_sent=bool(batches or digest_text), now=now)
+    is_owed = is_digest_due(now=now, hour=digest_hour, state=state)
+    has_sent = bool(batches or digest_text) and not is_owed
+    state = _with_outcome(state=state, failures=failures, has_sent=has_sent, now=now)
     return NotifyReport(
         stall_text=stall_text,
         digest_text=digest_text,
