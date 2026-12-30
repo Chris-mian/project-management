@@ -495,3 +495,20 @@ def test_a_runner_name_with_spaces_is_found_as_the_runner_reads_it(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(settings), encoding="utf-8")
     assert local_autonomy().rule is not None
+
+
+def test_a_sandbox_check_that_raises_holds_rule_work_and_lets_the_rest_start(
+    tmp_path: Path,
+) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    started = len(launcher.started)
+    other = TaskStore().add(title="Other", request="other", source="t")
+
+    def broken() -> str:
+        raise PermissionError("rule-selftest.json is read-only")
+
+    runner = _runner(launcher=launcher, tmp_path=tmp_path)
+    runner.rule_check = broken
+    runner.tick()
+    assert "could not run" in _stored(task_id=task_id).field(key=FIELD_RULE_WAIT)
+    assert [spec.task_id for spec in launcher.started[started:]] == [other.task_id]

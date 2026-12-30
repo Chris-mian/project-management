@@ -825,7 +825,11 @@ class Runner:
         if self.rule_check is None:
             return ""
         if self._rule_problem is None:
-            self._rule_problem = self.rule_check()
+            try:
+                self._rule_problem = self.rule_check()
+            except Exception as problem:  # noqa: BLE001
+                # A check that cannot run proves nothing; other work goes on.
+                self._rule_problem = f"the check could not run: {problem}"
         return self._rule_problem
 
     def _note_rule_wait(self, *, task_id: str, reason: str) -> None:
