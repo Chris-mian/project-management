@@ -14,7 +14,7 @@ from spine.constants import TASK_SECTION_RESULT
 from spine.guard.hardstops import TRUST_FULL
 from spine.serve.page import render_page
 from spine.serve.page_home import HOME_VIEW
-from spine.task import _apply_ask, _apply_owner_answer, back_to_saved, settled_fields
+from spine.task import _apply_ask, _apply_owner_answer, _apply_start, back_to_saved, settled_fields
 from spine.task.merge import merge_task_texts
 from spine.task.messages import AUTHOR_YOU, add_message, unread
 from spine.task.model import InvalidTaskValueError, Task, parse_task, render_task
@@ -951,3 +951,22 @@ def test_a_close_by_rule_counts_as_a_finish_and_stays_in_view_until_seen(tmp_pat
     assert group_key(task=task, now=much_later) == "done_this_week"
     seen = mark_decided(task=task, reverse=False)
     assert group_key(task=seen, now=much_later) is None
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_a_session_that_took_the_task_is_not_closed_under(tmp_path: Path, order: int) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    base = _stored(task_id=task_id)
+    closed = closed_by_rule(task=base, days=3)
+    taken = _apply_start(task=base, updates={}, session_id="laptop-session")
+    ours, theirs = (closed, taken) if order == 0 else (taken, closed)
+    _merge_into_store(task_id=task_id, base=base, ours=ours, theirs=theirs)
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step == "working"
+
+
+def test_a_drop_after_done_records_the_drop(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    assert main(["task", "done", "--id", task_id]) == 0
+    assert main(["task", "step", "--id", task_id, "--step", "dropped"]) == 0
+    assert _stored(task_id=task_id).field(key="owner_closed").startswith("dropped ")

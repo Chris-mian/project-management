@@ -385,8 +385,8 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
     if args.step in (TASK_STEP_GO, TASK_STEP_DONE):
         check_no_required_open(task=task, action=args.step)
     task = task.with_fields(fields=updates)
-    if args.step in (TASK_STEP_DONE, TASK_STEP_DROPPED) and (
-        not was_done or task.field(key="closed_by")
+    if args.step == TASK_STEP_DROPPED or (
+        args.step == TASK_STEP_DONE and (not was_done or task.field(key="closed_by"))
     ):
         task = task.with_fields(fields=settled_fields(step=args.step))
     if args.step == TASK_STEP_SAVED:

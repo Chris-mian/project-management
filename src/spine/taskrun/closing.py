@@ -16,10 +16,12 @@ from ..constants import (
     TASK_STEP_DONE,
     TASK_STEP_DROPPED,
     TASK_STEP_IN_REVIEW,
+    TASK_STEP_WORKING,
 )
 from ..task.decision_briefs import open_briefs
 from ..task.messages import owner_message_count, unread
 from ..task.model import Task, now_stamp
+from .api import has_new_claim
 from .autonomy import Autonomy, is_rule_started, rule_resume_refusal
 from .constants import (
     CLOSED_BY_RULE,
@@ -86,6 +88,8 @@ def close_refusal(*, task: Task, autonomy: Autonomy, now: datetime) -> str:
     """Empty when the rule closes this task's result now; otherwise why it stays open."""
     if task.step != TASK_STEP_IN_REVIEW or task.pr or open_briefs(task=task) or unread(task=task):
         return "it is not a quiet result with nothing open"
+    if has_new_claim(task=task):
+        return "a session has taken the task"
     refusal = rule_resume_refusal(task=task, autonomy=autonomy, now=now)
     if refusal or autonomy.rule is None:
         return refusal or "autonomy is off"
@@ -144,6 +148,7 @@ def is_objected(*, task: Task) -> bool:
         owner_message_count(task=task) > count
         or digest != result_digest(task=task)
         or bool(task.pr or task.go_by or open_briefs(task=task))
+        or has_new_claim(task=task)
     )
 
 
@@ -152,7 +157,8 @@ def reopened(*, task: Task) -> Task:
     the rule's work produced."""
     is_same = result_digest(task=task) == (_evidence(task=task) or (None, "", 0))[1]
     fields: dict[str, object] = {
-        "step": TASK_STEP_IN_REVIEW,
+        # A session that took the task meanwhile is working it.
+        "step": TASK_STEP_WORKING if has_new_claim(task=task) else TASK_STEP_IN_REVIEW,
         FIELD_CLOSED_BY: "",
         FIELD_CLOSED_RESULT: "",
         FIELD_REOPENED_AT: now_stamp(),
