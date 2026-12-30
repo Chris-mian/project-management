@@ -1,0 +1,389 @@
+"""Autonomy by rule: work the runner starts with no go, only as the owner's settings allow."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from spine.guard.hardstops import TRUST_FULL
+from spine.serve.page_home import HOME_VIEW
+from spine.task import _apply_ask, _apply_owner_answer
+from spine.task.merge import merge_task_texts
+from spine.task.messages import AUTHOR_YOU, add_message, unread
+from spine.task.model import InvalidTaskValueError, Task, parse_task, render_task
+from spine.task.store import TaskStore, machine_name
+from spine.taskboard.actions import go_task
+from spine.taskboard.board import RULE_RESUME_CLAUSE, build_board, build_row
+from spine.taskrun.autonomy import Autonomy, is_rule_started, mark_decided
+from spine.taskrun.config import RunnerConfig, parse_config
+from spine.taskrun.constants import (
+    FIELD_GRANTED_BY,
+    FIELD_GRANTED_SEEN,
+    FIELD_INTAKE,
+    FIELD_RULE_WAIT,
+    REVERSAL_MESSAGE,
+)
+from spine.taskrun.launch import LaunchSpec, build_command
+from spine.taskrun.state import Run, RunStore
+from spine.taskrun.tick import Runner, plan_for
+
+NOW = datetime.fromisoformat("2026-12-10T12:00:00-08:00")
+PROJECT = "project-spine"
+RULE = {
+    "projects": [PROJECT],
+    "kinds": ["investigation", "doc"],
+    "until": "2026-12-17T00:00:00-08:00",
+}
+CARD_TEXT = "Problem: the box is lost.\nGoal: find it.\nHow: look.\nSuccess criteria:\n- [ ] found"
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("SPINE_HOME", str(tmp_path / "spine-home"))
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path / "tasks"))
+    monkeypatch.setenv("SPINE_CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    monkeypatch.delenv("SPINE_TASK_PREFIX", raising=False)
+    return tmp_path
+
+
+def _config(*, autonomy: object = RULE, trust: str = TRUST_FULL) -> RunnerConfig:
+    settings: dict[str, object] = {"enabled_on": [machine_name()], "trust": trust}
+    if autonomy is not None:
+        settings["autonomy"] = autonomy
+    return parse_config(text=json.dumps(settings))
+
+
+class FakeLauncher:
+    """Records what would start; `finish` writes a run's output."""
+
+    def __init__(self) -> None:
+        self.started: list[LaunchSpec] = []
+        self.alive: set[str] = set()
+
+    def start(self, *, spec: LaunchSpec, runs: RunStore, claude_binary: str) -> Run:
+        self.started.append(spec)
+        self.alive.add(spec.task_id)
+        folder = runs.work_dir(task_id=spec.task_id)
+        return Run(
+            task_id=spec.task_id,
+            phase=spec.policy.phase,
+            pid=4242,
+            session_id=spec.session_id,
+            started_at=NOW.isoformat(timespec="seconds"),
+            cwd=str(spec.cwd),
+            output_path=str(folder / "output.json"),
+            error_path=str(folder / "error.log"),
+            policy_path=str(folder / "policy.json"),
+            prompt_path=str(folder / "prompt.txt"),
+        )
+
+    def is_alive(self, *, run: Run) -> bool:
+        return run.task_id in self.alive
+
+    def stop(self, *, run: Run) -> None:
+        self.alive.discard(run.task_id)
+
+    def finish(self, *, runs: RunStore, task_id: str, structured: dict[str, object]) -> None:
+        self.alive.discard(task_id)
+        run = runs.get(task_id=task_id)
+        assert run is not None
+        payload = {"is_error": False, "total_cost_usd": 0.1, "structured_output": structured}
+        Path(run.output_path).write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _runner(
+    *,
+    launcher: FakeLauncher,
+    tmp_path: Path,
+    config: RunnerConfig | None = None,
+    fresh: RunnerConfig | None = None,
+    proof: str = "",
+    clock: datetime = NOW,
+) -> Runner:
+    config = config or _config()
+    return Runner(
+        config=config,
+        store=TaskStore(),
+        runs=RunStore(),
+        launcher=launcher,
+        now=NOW,
+        projects_dir=tmp_path / "projects",
+        rule_check=lambda: proof,
+        fresh_config=lambda: fresh if fresh is not None else config,
+        clock=lambda: clock,
+    )
+
+
+def _card(*, kind: str = "investigation", goal: str = PROJECT, card: str = CARD_TEXT) -> dict:
+    return {
+        "title": "Find the box",
+        "kind": kind,
+        "size": "small",
+        "goal": goal,
+        "repo": "",
+        "card": card,
+    }
+
+
+def _carded(
+    *,
+    tmp_path: Path,
+    kind: str = "investigation",
+    goal: str | None = PROJECT,
+    card: dict | None = None,
+) -> tuple[str, FakeLauncher]:
+    """A task filed with this kind and project, its card written by a real card run."""
+    task = TaskStore().add(
+        title="Find the box", request="find it", source="t", kind=kind, goal=goal
+    )
+    launcher = FakeLauncher()
+    _runner(launcher=launcher, tmp_path=tmp_path, config=_config(autonomy=None)).tick()
+    launcher.finish(runs=RunStore(), task_id=task.task_id, structured=card or _card())
+    _runner(launcher=launcher, tmp_path=tmp_path, config=_config(autonomy=None)).tick()
+    return task.task_id, launcher
+
+
+def _stored(*, task_id: str) -> Task:
+    task = TaskStore().get(task_id=task_id)
+    assert task is not None
+    return task
+
+
+# --- settings ---------------------------------------------------------------------------
+
+
+def test_without_an_autonomy_block_autonomy_is_off() -> None:
+    autonomy = _config(autonomy=None).autonomy
+    assert autonomy.rule is None
+    assert "no autonomy block" in autonomy.status(now=NOW)
+
+
+@pytest.mark.parametrize(
+    ("block", "said"),
+    [
+        ("yes", "not an object"),
+        ({"projects": []}, "projects is empty"),
+        ({"projects": [PROJECT], "kinds": ["code"]}, "cannot cover code"),
+        ({"projects": [PROJECT], "kinds": ["message"]}, "cannot cover message"),
+        ({"projects": [PROJECT], "until": "2026-12-17T00:00:00"}, "offset"),
+        ({"projects": [PROJECT], "close_after_days": 0}, "close_after_days"),
+    ],
+)
+def test_a_block_that_cannot_be_used_turns_autonomy_off_not_the_runner(
+    block: object, said: str
+) -> None:
+    config = _config(autonomy=block)
+    assert config.autonomy.rule is None and said in config.autonomy.problem
+    assert config.is_full_trust
+
+
+def test_the_rule_ends_at_its_end_time() -> None:
+    rule = _config().autonomy.rule
+    assert rule is not None and rule.is_on(now=NOW)
+    assert not rule.is_on(now=NOW + timedelta(days=7))
+
+
+# --- starting by rule -------------------------------------------------------------------
+
+
+def test_a_filed_investigation_starts_by_rule_sandboxed_under_full_trust(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    assert _stored(task_id=task_id).step == "card_ready"
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    spec = launcher.started[-1]
+    assert spec.task_id == task_id and spec.policy.phase == "work"
+    assert not spec.policy.is_full_trust
+    command = build_command(spec=spec, claude_binary="claude", spine="/bin/spine")
+    settings = json.loads(command[command.index("--settings") + 1])
+    assert settings["sandbox"]["enabled"] is True
+    assert command[command.index("--permission-mode") + 1] != "bypassPermissions"
+    assert "not sandboxed" not in spec.prompt
+    task = _stored(task_id=task_id)
+    assert task.step == "working" and not task.go_by
+    assert task.field(key=FIELD_GRANTED_BY).startswith(f"rule {PROJECT}")
+    assert is_rule_started(task=task)
+
+
+def test_a_go_given_run_keeps_full_trust(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path, goal="elsewhere")
+    go_task(
+        task_id=task_id,
+        seen_updated_at=_stored(task_id=task_id).updated_at,
+        seen_card=_stored(task_id=task_id).card_mark,
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert launcher.started[-1].policy.is_full_trust
+
+
+@pytest.mark.parametrize(
+    ("kind", "goal", "card"),
+    [
+        # Kind and project chosen by the card run, not when the task was filed.
+        ("unset", None, _card()),
+        ("unset", PROJECT, _card()),
+        ("investigation", None, _card()),
+        # The card run changed the filed kind.
+        ("doc", PROJECT, _card(kind="investigation")),
+        # Not a project or kind the rule covers.
+        ("investigation", "elsewhere", _card(goal="elsewhere")),
+        ("design", PROJECT, _card(kind="design")),
+        # The card asks something.
+        ("investigation", PROJECT, _card(card=CARD_TEXT + "\nOpen questions: which box?")),
+    ],
+)
+def test_the_rule_starts_nothing_the_owner_did_not_file_for_it(
+    tmp_path: Path, kind: str, goal: str | None, card: dict
+) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path, kind=kind, goal=goal, card=card)
+    started = len(launcher.started)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert len(launcher.started) == started
+    assert _stored(task_id=task_id).step == "card_ready"
+
+
+def test_an_open_question_or_a_session_keeps_it_waiting(tmp_path: Path) -> None:
+    task_id, _ = _carded(tmp_path=tmp_path)
+    asked = _apply_ask(task=_stored(task_id=task_id), question="Which shelf?")
+    waiting = asked.with_fields(fields={"step": "card_ready"})
+    assert plan_for(task=waiting, config=_config(), has_session=False, now=NOW) is None
+    assert (
+        plan_for(task=_stored(task_id=task_id), config=_config(), has_session=True, now=NOW) is None
+    )
+    plan = plan_for(task=_stored(task_id=task_id), config=_config(), has_session=False, now=NOW)
+    assert plan is not None and plan.by_rule
+
+
+def test_a_rule_removed_or_ended_while_the_run_was_made_ready_starts_nothing(
+    tmp_path: Path,
+) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    started = len(launcher.started)
+    _runner(launcher=launcher, tmp_path=tmp_path, fresh=_config(autonomy=None)).tick()
+    _runner(launcher=launcher, tmp_path=tmp_path, clock=NOW + timedelta(days=8)).tick()
+    assert len(launcher.started) == started
+    assert _stored(task_id=task_id).step == "card_ready"
+
+
+def test_an_unproven_sandbox_holds_rule_work_back_and_says_why(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    started = len(launcher.started)
+    other = TaskStore().add(title="Other", request="other", source="t")
+    _runner(launcher=launcher, tmp_path=tmp_path, proof="the sandbox let a write through").tick()
+    task = _stored(task_id=task_id)
+    assert task.step == "card_ready" and "could not be proven" in task.field(key=FIELD_RULE_WAIT)
+    # The other task's card run still started in the same pass.
+    assert [spec.task_id for spec in launcher.started[started:]] == [other.task_id]
+    row = build_row(task=task, now=NOW, autonomy=_config().autonomy)
+    assert row.decided is not None and "could not be proven" in str(row.decided["wait"])
+
+
+# --- after the start ----------------------------------------------------------------------
+
+
+def _rule_started_in_review(*, tmp_path: Path) -> tuple[str, FakeLauncher]:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "Found it.", "questions": []},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert _stored(task_id=task_id).step == "in_review"
+    return task_id, launcher
+
+
+def _say(*, task_id: str, text: str) -> None:
+    TaskStore().edit(
+        task_id=task_id,
+        message="say",
+        change=lambda task: add_message(task=task, author=AUTHOR_YOU, text=text),
+    )
+
+
+def test_a_reply_resumes_rule_work_while_the_rule_covers_it(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    _say(task_id=task_id, text="look in the attic too")
+    plan = plan_for(task=_stored(task_id=task_id), config=_config(), has_session=False, now=NOW)
+    assert plan is not None and plan.is_resume and plan.by_rule
+
+
+def test_after_the_rule_is_removed_a_reply_waits_for_go_and_says_so(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    _say(task_id=task_id, text="look in the attic too")
+    off = _config(autonomy=None)
+    task = _stored(task_id=task_id)
+    assert plan_for(task=task, config=off, has_session=False, now=NOW) is None
+    row = build_row(task=task, now=NOW, autonomy=off.autonomy)
+    assert row.status == RULE_RESUME_CLAUSE and row.decided and row.decided["go_to_resume"]
+    go_task(task_id=task_id, seen_updated_at=task.updated_at, seen_card=task.card_mark)
+    plan = plan_for(task=_stored(task_id=task_id), config=off, has_session=False, now=NOW)
+    assert plan is not None and plan.is_resume and not plan.by_rule
+
+
+def test_an_answer_on_rule_work_goes_to_the_run_not_back_to_the_card(tmp_path: Path) -> None:
+    task_id, _ = _carded(tmp_path=tmp_path)
+    _runner(launcher=FakeLauncher(), tmp_path=tmp_path).tick()
+    asked = _apply_ask(task=_stored(task_id=task_id), question="Which shelf?")
+    answered = _apply_owner_answer(task=asked, number=1, answer="the top one")
+    assert answered.step != "card_ready"
+    assert unread(task=answered) and "the top one" in unread(task=answered)[-1].text
+
+
+def test_seen_and_reverse(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    seen = mark_decided(task=_stored(task_id=task_id), reverse=False)
+    assert seen.field(key=FIELD_GRANTED_SEEN) and not unread(task=seen)
+    reversed_ = mark_decided(task=_stored(task_id=task_id), reverse=True)
+    assert unread(task=reversed_)[-1].text == REVERSAL_MESSAGE
+    plan = plan_for(task=reversed_, config=_config(), has_session=False, now=NOW)
+    assert plan is not None and plan.is_resume and plan.by_rule
+    closed = reversed_.with_fields(fields={"step": "done"})
+    with pytest.raises(InvalidTaskValueError):
+        mark_decided(task=closed, reverse=True)
+    with pytest.raises(InvalidTaskValueError):
+        mark_decided(task=TaskStore().add(title="x", request="x", source="t"), reverse=False)
+
+
+def test_seen_on_one_machine_and_a_result_on_the_other_both_survive_a_merge(
+    tmp_path: Path,
+) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    base = _stored(task_id=task_id)
+    laptop = mark_decided(task=base, reverse=False)
+    devbox = base.with_fields(fields={"step": "in_review"}).with_section(
+        name="Result", text="Found it."
+    )
+    merged_text = merge_task_texts(
+        base=render_task(task=base), ours=render_task(task=devbox), theirs=render_task(task=laptop)
+    )
+    assert merged_text is not None
+    merged = parse_task(text=merged_text)
+    assert merged.field(key=FIELD_GRANTED_SEEN) and merged.step == "in_review"
+    assert merged.field(key=FIELD_GRANTED_BY)
+
+
+def test_intake_is_written_once_and_never_by_a_later_card(tmp_path: Path) -> None:
+    task_id, _ = _carded(tmp_path=tmp_path, kind="unset", goal=None)
+    assert _stored(task_id=task_id).field(key=FIELD_INTAKE) == "kind=unset goal="
+
+
+# --- board and page ---------------------------------------------------------------------
+
+
+def test_the_board_says_whether_autonomy_is_on() -> None:
+    on = build_board(tasks=[], now=NOW, autonomy=_config().autonomy)
+    assert on.autonomy.startswith(f"Autonomy is on for {PROJECT} until")
+    off = build_board(tasks=[], now=NOW, autonomy=Autonomy(problem="the block is broken"))
+    assert off.as_dict()["autonomy"] == "Autonomy is off: the block is broken."
+
+
+def test_home_lists_decided_work_with_ok_and_reverse() -> None:
+    script = HOME_VIEW.script
+    assert "Decided for you" in script and "/api/task/decided" in script
+    assert "Ask to reverse" in script and "boardData.autonomy" in script
+    assert "go_to_resume" in script

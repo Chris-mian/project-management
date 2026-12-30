@@ -6,6 +6,12 @@ import argparse
 import os
 import sys
 import time
+from collections.abc import Callable
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .config import RunnerConfig
 
 EXIT_OK = 0
 EXIT_PROBLEM = 1
@@ -26,6 +32,34 @@ def _wait_for_exit(*, pid: int) -> None:
         except PermissionError:
             pass
         time.sleep(AFTER_PID_POLL_SECONDS)
+
+
+def _fresh_config() -> RunnerConfig | None:
+    """The settings as they are on disk now; None when they are gone or cannot be read."""
+    from .config import RunnerConfigError, load_config
+
+    try:
+        return load_config()
+    except RunnerConfigError:
+        return None
+
+
+def _rule_check(*, config: RunnerConfig) -> Callable[[], str] | None:
+    """The proof a rule start needs: a sandboxed run holds here. Under locked trust the guard
+    check already proves it; under full trust the locked self-test runs, cached apart."""
+    if not config.is_full_trust:
+        return None
+    from .constants import RULE_SELFTEST_RESULT_NAME
+    from .selftest import guard_problem
+    from .tick import read_roots
+
+    return lambda: guard_problem(
+        claude_binary=config.claude_binary,
+        read=read_roots(config=config),
+        is_full_trust=False,
+        hard_stops=config.hard_stops,
+        result_name=RULE_SELFTEST_RESULT_NAME,
+    )
 
 
 def _handle_tick(args: argparse.Namespace) -> int:
@@ -63,6 +97,9 @@ def _handle_tick(args: argparse.Namespace) -> int:
             hard_stops=config.hard_stops,
         ),
         publisher=publish,
+        rule_check=_rule_check(config=config),
+        fresh_config=_fresh_config,
+        clock=lambda: datetime.now().astimezone(),
     ).tick()
     for line in report.lines:
         print(line)

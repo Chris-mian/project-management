@@ -55,6 +55,7 @@ from .api import (
     is_card_run_unwanted,
     is_runner_carried,
 )
+from .autonomy import is_rule_started, rule_resume_refusal, rule_start_refusal
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     BACKLOG_QUIET_HOURS,
@@ -65,9 +66,13 @@ from .constants import (
     FIELD_CLAIM,
     FIELD_CLAIM_SEEN,
     FIELD_GO_CARD,
+    FIELD_GRANTED_BY,
+    FIELD_GRANTED_CARD,
+    FIELD_GRANTED_SEEN,
     FIELD_MACHINE,
     FIELD_READ_BEFORE,
     FIELD_REPO,
+    FIELD_RULE_WAIT,
     FIELD_RUN,
     FIELD_SEEN_AT,
     FIELD_SEEN_GO,
@@ -77,11 +82,13 @@ from .constants import (
     FIELD_STATE,
     FIELD_WAIT,
     GO_BY_SESSION,
+    GRANTED_BY_RULE,
     HANDED_OVER_SOURCES,
     HELD_FILE_NAME,
     HELD_TIP_KEY,
     OUTCOME_DONE,
     RESULTS_DIR_NAME,
+    RULE_PROOF_FAILED,
     RUN_BACKGROUND,
     STATE_PREPARING,
     STATE_WORKING,
@@ -175,6 +182,8 @@ class Plan:
     is_resume: bool = False
     # A card for a task nobody handed over: it starts last and does not wait on Chris.
     is_backlog: bool = False
+    # Work the autonomy rule starts or resumes with no go on file. It always runs sandboxed.
+    by_rule: bool = False
 
 
 @dataclass(slots=True)
@@ -278,7 +287,7 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
         and has_new_reply
         and not has_leftovers(task=task)
         and (
-            (ours and not (task.has_card and task.go_by))
+            (ours and not (task.has_card and (task.go_by or is_rule_started(task=task))))
             or (has_failed_card(task=task) and not task.go_by)
         )
     ):
@@ -308,10 +317,36 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
         return None
     if not ours:
         return None
+    return _carded_plan(
+        task=task,
+        config=config,
+        pending=pending,
+        has_new_reply=has_new_reply,
+        has_session=has_session,
+        now=now,
+    )
+
+
+def _carded_plan(
+    *,
+    task: Task,
+    config: RunnerConfig,
+    pending: tuple[str, ...],
+    has_new_reply: bool,
+    has_session: bool,
+    now: datetime,
+) -> Plan | None:
+    """What to start for a carded task the runner carries: a new card, or its work."""
     if task.step in STEPS_BEFORE_GO:
-        return Plan(task=task, phase=PHASE_CARD, messages=pending) if has_new_reply else None
-    if not task.go_by:
-        # Work never starts without a go on file, whatever step the task says it is at.
+        if has_new_reply:
+            return Plan(task=task, phase=PHASE_CARD, messages=pending)
+        refusal = rule_start_refusal(
+            task=task, autonomy=config.autonomy, has_session=has_session, now=now
+        )
+        return None if refusal else Plan(task=task, phase=PHASE_WORK, by_rule=True)
+    by_rule = not task.go_by
+    if by_rule and rule_resume_refusal(task=task, autonomy=config.autonomy, now=now):
+        # Work never starts without a go on file or a rule that still covers it.
         return None
     if _is_go_outdated(task=task):
         return None
@@ -319,9 +354,11 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
         # Go may have been given on another machine before a required question reached it.
         return None
     if task.step == TASK_STEP_GO:
-        return Plan(task=task, phase=PHASE_WORK, messages=pending)
+        return Plan(task=task, phase=PHASE_WORK, messages=pending, by_rule=by_rule)
     if task.step in STEPS_AFTER_GO and has_new_reply:
-        return Plan(task=task, phase=PHASE_WORK, messages=pending, is_resume=True)
+        return Plan(
+            task=task, phase=PHASE_WORK, messages=pending, is_resume=True, by_rule=by_rule
+        )
     return None
 
 
@@ -382,6 +419,9 @@ class Runner:
         projects_dir: Path | None = None,
         guard_check: Callable[[], str] | None = None,
         publisher: Publisher | None = None,
+        rule_check: Callable[[], str] | None = None,
+        fresh_config: Callable[[], RunnerConfig | None] | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.config = config
         self.store = store
@@ -396,6 +436,12 @@ class Runner:
         # Pushes a finished run's branch and opens its draft pull request. None: nothing is.
         self.publisher = publisher
         self._read_roots: tuple[str, ...] | None = None
+        # Returns why a sandboxed run cannot be proven here, or empty. Rule starts need it.
+        self.rule_check = rule_check
+        self._rule_problem: str | None = None
+        # The settings and time as they are at launch, read again for a start by rule.
+        self.fresh_config = fresh_config or (lambda: self.config)
+        self.clock = clock or (lambda: self.now)
 
     @property
     def read_roots(self) -> tuple[str, ...]:
@@ -774,9 +820,34 @@ class Runner:
                 report.note(text=f"nothing started, the guard check failed: {self._guard_problem}")
         return not self._guard_problem
 
+    def _rule_proof(self) -> str:
+        """Why a sandboxed run cannot be proven on this machine, or empty. Asked once a pass."""
+        if self.rule_check is None:
+            return ""
+        if self._rule_problem is None:
+            self._rule_problem = self.rule_check()
+        return self._rule_problem
+
+    def _note_rule_wait(self, *, task_id: str, reason: str) -> None:
+        """Say on the task why the rule did not start it, once per reason."""
+
+        def change(task: Task) -> Task:
+            if task.field(key=FIELD_RULE_WAIT) == reason:
+                return task
+            return task.with_fields(fields={FIELD_RULE_WAIT: reason}).with_log_entry(
+                event=f"not started by rule: {reason}"
+            )
+
+        self.store.edit(task_id=task_id, message="not started by rule", change=change)
+
     def _start(self, *, plan: Plan, report: TickReport) -> bool:
         task_id = plan.task.task_id
         is_card = plan.phase == PHASE_CARD
+        if plan.by_rule and self._rule_proof():
+            reason = f"{RULE_PROOF_FAILED}: {self._rule_proof()}"
+            self._note_rule_wait(task_id=task_id, reason=reason)
+            report.note(text=f"{task_id}: not started by rule, {reason}")
+            return False
         plan = plan if is_card else self._with_repo(plan=plan)
         try:
             spec = self._card_spec(plan=plan) if is_card else self._work_spec(plan=plan)
@@ -818,11 +889,18 @@ class Runner:
         task = self.store.get(task_id=plan.task.task_id)
         if task is None:
             return False
+        config, now = self.config, self.now
+        if plan.by_rule:
+            # A rule may have been removed or run out while the run was made ready.
+            config, now = self.fresh_config(), self.clock()
+            if config is None:
+                return False
         has_session = bool(self.sessions.sessions_for(task_id=task.task_id))
-        current = plan_for(task=task, config=self.config, has_session=has_session, now=self.now)
+        current = plan_for(task=task, config=config, has_session=has_session, now=now)
         return (
             current is not None
             and current.phase == plan.phase
+            and current.by_rule == plan.by_rule
             and current.messages == plan.messages
             and current.task.card == plan.task.card
         )
@@ -852,10 +930,10 @@ class Runner:
         neutral.mkdir(exist_ok=True)
         return neutral
 
-    def _trusted(self, *, policy: RunPolicy) -> RunPolicy:
-        """`policy` with the settings' trust level; under full trust, also the repositories,
-        the hard stops and the files that decide what the guard allows."""
-        if not self.config.is_full_trust:
+    def _trusted(self, *, policy: RunPolicy, is_full_trust: bool) -> RunPolicy:
+        """`policy` at the given trust level; under full trust, also the repositories, the
+        hard stops and the files that decide what the guard allows."""
+        if not is_full_trust:
             return policy
         repos = tuple(
             RepoRule(path=repo.path, base=repo.base.removeprefix(REMOTE_PREFIX), own=repo.own)
@@ -891,6 +969,7 @@ class Runner:
             schema=CARD_SCHEMA,
             limits=limits,
             policy=self._trusted(
+                is_full_trust=self.config.is_full_trust,
                 policy=RunPolicy(
                     task_id=task.task_id,
                     phase=PHASE_CARD,
@@ -911,6 +990,8 @@ class Runner:
 
     def _work_spec(self, *, plan: Plan) -> LaunchSpec:
         task = plan.task
+        # Work the rule started runs sandboxed whatever the settings' trust.
+        is_full_trust = self.config.is_full_trust and not plan.by_rule
         results = self._results_dir(task_id=task.task_id)
         results.mkdir(parents=True, exist_ok=True)
         repo_key = task.field(key=FIELD_REPO)
@@ -961,7 +1042,7 @@ class Runner:
                 test_commands=bash_allow,
                 reading_root=reading_root,
                 domains=sandbox.domains,
-                is_full_trust=self.config.is_full_trust,
+                is_full_trust=is_full_trust,
             )
         )
         limits = self.config.work
@@ -972,6 +1053,7 @@ class Runner:
             schema=WORK_SCHEMA,
             limits=limits,
             policy=self._trusted(
+                is_full_trust=is_full_trust,
                 policy=RunPolicy(
                     task_id=task.task_id,
                     phase=PHASE_WORK,
@@ -1066,6 +1148,18 @@ def _started_receipt(*, task: Task, run: Run) -> dict[str, object]:
     return {FIELD_SEEN_GO: seen_go, FIELD_SEEN_AT: first_seen or run.started_at, FIELD_WAIT: ""}
 
 
+def _granted(*, task: Task, run: Run) -> dict[str, object]:
+    """The rule's start, kept apart from `go_by`. A resume keeps the first start's record."""
+    if task.field(key=FIELD_GRANTED_CARD) == task.card_mark:
+        return {FIELD_RULE_WAIT: ""}
+    return {
+        FIELD_GRANTED_BY: f"{GRANTED_BY_RULE} {task.goal} {run.started_at}",
+        FIELD_GRANTED_CARD: task.card_mark,
+        FIELD_GRANTED_SEEN: "",
+        FIELD_RULE_WAIT: "",
+    }
+
+
 def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
     """Record on the task that a run has it, and that the run was given Chris's messages."""
     is_card = plan.phase == PHASE_CARD
@@ -1086,7 +1180,10 @@ def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
         fields[FIELD_READ_BEFORE] = plan.task.field(key=FIELD_READ_BEFORE) or str(read_so_far)
     if not is_card:
         fields.update({"step": TASK_STEP_WORKING, FIELD_SESSION: run.session_id})
-        fields.update(_started_receipt(task=plan.task, run=run))
+        if plan.by_rule:
+            fields.update(_granted(task=plan.task, run=run))
+        else:
+            fields.update(_started_receipt(task=plan.task, run=run))
         if plan.task.field(key=FIELD_REPO):
             fields[FIELD_REPO] = plan.task.field(key=FIELD_REPO)
         if run.worktree:
@@ -1099,4 +1196,6 @@ def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
                 name=TASK_SECTION_FEEDBACK,
                 line=f"- {now_stamp()} {TASK_FEEDBACK_GENERAL_LINE}: {message.text}",
             )
+    if plan.by_rule and not plan.is_resume:
+        return task.with_log_entry(event=f"background {plan.phase} run started by rule, no go")
     return task.with_log_entry(event=f"background {plan.phase} run started")
