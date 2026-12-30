@@ -75,39 +75,66 @@ def plan_schema() -> dict[str, object]:
     )
 
 
+def check_shape(*, value: object, schema: dict[str, object], where: str) -> None:
+    """Refuse an object whose keys are not exactly the schema's, at every level of the plan."""
+    if schema.get("type") == "array":
+        for index, item in enumerate(value if isinstance(value, list) else ()):
+            check_shape(value=item, schema=schema["items"], where=f"{where}[{index}]")
+        return
+    if schema.get("type") != "object":
+        return
+    if not isinstance(value, dict):
+        raise PlanResponseError(f"{where} must be an object")
+    expected = set(schema["properties"])
+    if set(value) != expected:
+        missing = sorted(expected - set(value))
+        extra = sorted(set(value) - expected)
+        raise PlanResponseError(f"{where} keys differ: missing {missing}, unexpected {extra}")
+    for key, inner in schema["properties"].items():
+        check_shape(value=value[key], schema=inner, where=f"{where}.{key}")
+
+
+def _encodable(*, text: str, where: str) -> str:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as cause:
+        raise PlanResponseError(f"{where} holds text that cannot be written") from cause
+    return text
+
+
 def _cell(*, entry: object, name: str, column: str) -> str:
     value = entry.get(column) if isinstance(entry, dict) else None
     if not isinstance(value, str):
         raise PlanResponseError(f"{name}.{column} must be text in every entry")
-    return " ".join(value.split())
+    return " ".join(_encodable(text=value, where=f"{name}.{column}").split())
 
 
 def _section_rows(*, decoded: dict[str, object], name: str, columns: tuple[str, ...]):
-    """Every entry of one section; an entry that is not the schema's shape refuses the plan."""
+    """Every entry of one section with some text in it; a wholly blank entry is left out."""
     entries = decoded.get(name)
     if not isinstance(entries, list):
         raise PlanResponseError(f"{name} must be a list")
-    return tuple(
+    rows = (
         tuple(_cell(entry=entry, name=name, column=column) for column in columns)
         for entry in entries
     )
+    return tuple(row for row in rows if any(row))
 
 
 def _summary(*, decoded: dict[str, object]) -> str:
     summary = decoded.get(SUMMARY_FIELD)
     if not isinstance(summary, str):
         raise PlanResponseError("summary must be text")
-    return summary.strip()
+    return _encodable(text=summary, where="summary").strip()
 
 
 def parse_plan(*, payload: str, facts: MilestoneFacts) -> LeadPlan:
     """The plan from the model's JSON, with its manifest checked."""
     try:
         decoded = json.loads(payload)
-    except json.JSONDecodeError as cause:
+    except ValueError as cause:
         raise PlanResponseError(f"the plan is not JSON: {cause}") from cause
-    if not isinstance(decoded, dict):
-        raise PlanResponseError("the plan must be a JSON object")
+    check_shape(value=decoded, schema=plan_schema(), where="plan")
     try:
         manifest = manifest_from_dict(
             payload={
