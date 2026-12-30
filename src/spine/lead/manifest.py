@@ -24,9 +24,7 @@ from ..constants import (
 )
 
 TASK_KEY = re.compile(LEAD_TASK_KEY_PATTERN)
-FENCE = re.compile(
-    rf"^```{re.escape(LEAD_MANIFEST_FENCE_INFO)}[ \t]*\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL
-)
+FENCE_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 USABLE_KINDS = tuple(kind for kind in TASK_KINDS if kind != TASK_UNSET)
 USABLE_SIZES = tuple(size for size in TASK_SIZES if size != TASK_UNSET)
 
@@ -169,7 +167,8 @@ def manifest_from_dict(*, payload: object) -> Manifest:
     """A checked manifest from its decoded JSON."""
     if not isinstance(payload, dict):
         raise ManifestError("the manifest must be a JSON object")
-    if payload.get("version") != LEAD_MANIFEST_VERSION:
+    version = payload.get("version")
+    if isinstance(version, bool) or version != LEAD_MANIFEST_VERSION:
         raise ManifestError(f"manifest version must be {LEAD_MANIFEST_VERSION}")
     entries = payload.get("tasks")
     if not isinstance(entries, list) or not entries:
@@ -186,9 +185,44 @@ def manifest_from_dict(*, payload: object) -> Manifest:
     )
 
 
+def _closes(*, line: str, opener: str) -> bool:
+    match = FENCE_LINE.match(line)
+    return (
+        match is not None
+        and match.group(1)[0] == opener[0]
+        and len(match.group(1)) >= len(opener)
+        and not match.group(2).strip()
+    )
+
+
+def manifest_bodies(*, text: str) -> list[str]:
+    """The body of every fenced block whose info string is the manifest's, as Markdown reads them."""
+    bodies: list[str] = []
+    opener = ""
+    body: list[str] | None = None
+    for line in text.splitlines():
+        if opener:
+            if _closes(line=line, opener=opener):
+                if body is not None:
+                    bodies.append("\n".join(body))
+                opener, body = "", None
+            elif body is not None:
+                body.append(line)
+            continue
+        match = FENCE_LINE.match(line)
+        if match is None or (match.group(1)[0] == "`" and "`" in match.group(2)):
+            continue
+        opener = match.group(1)
+        is_manifest = match.group(2).strip() == LEAD_MANIFEST_FENCE_INFO
+        body = [] if is_manifest else None
+    if body is not None:
+        bodies.append("\n".join(body))
+    return bodies
+
+
 def read_manifest(*, text: str) -> Manifest:
     """The one manifest block in a plan file, checked."""
-    blocks = FENCE.findall(text)
+    blocks = manifest_bodies(text=text)
     if len(blocks) != 1:
         raise ManifestError(
             f"expected one ```{LEAD_MANIFEST_FENCE_INFO} block, found {len(blocks)}"

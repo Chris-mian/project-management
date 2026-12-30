@@ -75,15 +75,29 @@ def plan_schema() -> dict[str, object]:
     )
 
 
+def _cell(*, entry: object, name: str, column: str) -> str:
+    value = entry.get(column) if isinstance(entry, dict) else None
+    if not isinstance(value, str):
+        raise PlanResponseError(f"{name}.{column} must be text in every entry")
+    return " ".join(value.split())
+
+
 def _section_rows(*, decoded: dict[str, object], name: str, columns: tuple[str, ...]):
-    entries = decoded.get(name, [])
+    """Every entry of one section; an entry that is not the schema's shape refuses the plan."""
+    entries = decoded.get(name)
     if not isinstance(entries, list):
         raise PlanResponseError(f"{name} must be a list")
     return tuple(
-        tuple(" ".join(str(entry.get(column, "")).split()) for column in columns)
+        tuple(_cell(entry=entry, name=name, column=column) for column in columns)
         for entry in entries
-        if isinstance(entry, dict)
     )
+
+
+def _summary(*, decoded: dict[str, object]) -> str:
+    summary = decoded.get(SUMMARY_FIELD)
+    if not isinstance(summary, str):
+        raise PlanResponseError("summary must be text")
+    return summary.strip()
 
 
 def parse_plan(*, payload: str, facts: MilestoneFacts) -> LeadPlan:
@@ -109,7 +123,7 @@ def parse_plan(*, payload: str, facts: MilestoneFacts) -> LeadPlan:
         project=facts.project_slug,
         milestone=facts.key,
         milestone_title=facts.title,
-        summary=str(decoded.get(SUMMARY_FIELD, "")).strip(),
+        summary=_summary(decoded=decoded),
         sections=tuple(
             (name, _section_rows(decoded=decoded, name=name, columns=columns))
             for name, _, columns in SECTIONS
@@ -119,14 +133,16 @@ def parse_plan(*, payload: str, facts: MilestoneFacts) -> LeadPlan:
 
 
 class AnthropicLead:
-    """Plans a milestone with one model call; the client is injectable for tests."""
+    """Plans a milestone with one model request, never retried; the client is injectable."""
 
     def __init__(self, *, client: object | None = None) -> None:
         self._client = client
 
     def _ensure_client(self) -> object:
         if self._client is None:
-            self._client = load_anthropic_client()
+            client = load_anthropic_client()
+            with_options = getattr(client, "with_options", None)
+            self._client = with_options(max_retries=0) if callable(with_options) else client
         return self._client
 
     def plan(self, *, facts: MilestoneFacts) -> LeadPlan:
