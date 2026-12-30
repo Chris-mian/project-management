@@ -124,7 +124,7 @@ def parse_plan(*, payload: str, facts: MilestoneFacts) -> LeadPlan:
     """The plan from the model's JSON, with its manifest checked."""
     try:
         decoded = json.loads(payload)
-    except json.JSONDecodeError as cause:
+    except ValueError as cause:
         raise PlanResponseError(f"the plan is not JSON: {cause}") from cause
     check_shape(value=decoded, schema=plan_schema(), where="plan")
     try:

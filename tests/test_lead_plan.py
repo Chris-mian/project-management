@@ -513,3 +513,9 @@ def test_the_documents_open_questions_reach_the_prompt() -> None:
     facts = milestone_facts(view=_view(), key="milestone-1", docs=(_doc(), questions), now=NOW)
     assert "Can support own rollback?" in facts.open_questions
     assert "- Can support own rollback?" in lead_prompt(facts=facts)
+
+
+def test_a_number_too_long_to_decode_is_a_manifest_error() -> None:
+    text = render_plan_file(plan=_plan(), made_at="x").replace('"order": 1', '"order": ' + "9" * 5000, 1)
+    with pytest.raises(ManifestError, match="not JSON"):
+        read_manifest(text=text)
