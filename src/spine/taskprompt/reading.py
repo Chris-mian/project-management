@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
 from dataclasses import dataclass
 
 from ..constants import (
@@ -32,8 +31,9 @@ EMBEDDED_OPENER_PATTERN = re.compile(
     "<(?P<tag>" + "|".join(re.escape(tag) for tag in TASK_PROMPT_EMBEDDED_TAGS) + ")" + TAG_END,
     TAG_FLAGS,
 )
-# A paste that carries an id closes with the same id, which text inside it cannot guess.
-PASTE_ID = r'\s+id="(?P<paste_id>[^"<>]*)"\s*>'
+# A paste that carries an id closes with the same id, which text inside it cannot guess. Both
+# tags are matched exactly as they are written around a paste; a variant spelling is plain text.
+PASTE_ID = r' id="(?P<paste_id>[^"<>]*)">'
 PASTE_OPENER_PATTERN = re.compile("<" + re.escape(TASK_PROMPT_PASTE_TAG) + PASTE_ID, TAG_FLAGS)
 PASTE_CLOSER_PATTERN = re.compile("</" + re.escape(TASK_PROMPT_PASTE_TAG) + PASTE_ID, TAG_FLAGS)
 EMBEDDED_CLOSER_PATTERNS: dict[str, re.Pattern[str]] = {
@@ -92,21 +92,38 @@ def _block_end(*, text: str, tag: str, after: int) -> int | None:
     return None if bracket < 0 else bracket + 1
 
 
+def _first_end_after(*, closes: list[int], cursors: dict[str, int], paste_id: str, after: int) -> int | None:
+    """Where the first closing tag of `paste_id` past `after` ends, or None.
+
+    `cursors` remembers how far each id's closing tags were read, so the tags are walked once.
+    """
+    index = cursors.get(paste_id, 0)
+    while index < len(closes) and closes[index] <= after:
+        index += 1
+    cursors[paste_id] = index
+    return closes[index] if index < len(closes) else None
+
+
 def _without_pastes(*, text: str) -> str:
     """`text` with each paste that opens and closes with the same id marked out.
 
     An opening tag whose id never closes is left in place for `_without_named_blocks`.
     """
     ends = _paste_ends(text=text)
+    cursors: dict[str, int] = {}
     kept: list[str] = []
     position = 0
     for opener in PASTE_OPENER_PATTERN.finditer(text):
-        closes = ends.get(opener.group("paste_id"), [])
-        after = bisect_right(closes, opener.end())
-        if opener.start() < position or after == len(closes):
+        if opener.start() < position:
+            continue
+        paste_id = opener.group("paste_id")
+        end = _first_end_after(
+            closes=ends.get(paste_id, []), cursors=cursors, paste_id=paste_id, after=opener.end()
+        )
+        if end is None:
             continue
         kept += [text[position : opener.start()], TASK_PROMPT_BLOCK_MARK]
-        position = closes[after]
+        position = end
     return "".join([*kept, text[position:]])
 
 
@@ -116,10 +133,13 @@ def _without_named_blocks(*, text: str) -> str:
     Such a block runs from its first opening tag to the last closing tag of that name, so a
     closing tag quoted inside it does not end it early. With no closing tag it runs to the end.
     Words typed between two such blocks are lost with them: the text alone cannot tell two
-    blocks from one block that quotes a closing tag.
+    blocks from one block that quotes a closing tag. A paste whose opening tag carries an id
+    here was cut short, since its own closing tag is missing, so it runs to the end as well.
     """
     while (opener := EMBEDDED_OPENER_PATTERN.search(text)) is not None:
-        end = _block_end(text=text, tag=opener.group("tag").lower(), after=opener.end())
+        cut_short = PASTE_OPENER_PATTERN.match(text, opener.start()) is not None
+        tag = opener.group("tag").lower()
+        end = None if cut_short else _block_end(text=text, tag=tag, after=opener.end())
         tail = "" if end is None else text[end:]
         text = text[: opener.start()] + TASK_PROMPT_BLOCK_MARK + tail
     return text

@@ -263,6 +263,17 @@ def test_a_paste_that_quotes_paste_tags_stays_closed() -> None:
     assert_asks_nothing(paste(body) + " please summarize")
 
 
+def test_a_paste_cut_short_hides_everything_after_its_opening_tag() -> None:
+    assert_asks_nothing(
+        f'<pasted_content id="{PASTE_ID}">log </pasted_content> no card, what do you mean'
+    )
+
+
+def test_a_closing_tag_spelled_differently_does_not_end_a_paste() -> None:
+    variant = f'</pasted_content id="{PASTE_ID}" >'
+    assert_asks_nothing(paste("log " + variant + " no card, what do you mean") + " summarize")
+
+
 def test_a_peer_tag_inside_a_paste_does_not_cancel_typed_words() -> None:
     quoted = paste('<agent-message from="x">no card</agent-message>')
     reading = read_prompt(prompt="go ahead " + quoted)
@@ -285,8 +296,17 @@ def test_a_capture_keeps_the_paste_and_the_words_after_it() -> None:
     assert feedback.feedback_text.endswith("misses the rollout")
 
 
-@pytest.mark.parametrize("fragment", ["<pasted_content ", "</pasted_content ", "<agent-message "])
-def test_a_long_prompt_of_unfinished_tags_is_read_in_time(fragment: str) -> None:
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        "<pasted_content ",
+        "</pasted_content ",
+        "<agent-message ",
+        '<pasted_content id="a">',
+        '<pasted_content id="a">x</pasted_content id="a">',
+    ],
+)
+def test_a_long_prompt_of_repeated_tags_is_read_in_time(fragment: str) -> None:
     prompt = fragment * (MALFORMED_PROMPT_CHARS // len(fragment))
     started = time.monotonic()
     assert_asks_nothing(prompt)
