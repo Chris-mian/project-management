@@ -1,0 +1,131 @@
+"""The Home view: what needs Chris, what is running, and how each project stands, on one page."""
+
+from __future__ import annotations
+
+from .page_part import PagePart
+
+_STYLE = """
+.hsec{margin-top:18px}
+.hsec>h2{font-size:13.5px;font-weight:650;margin:0 0 6px;display:flex;gap:8px;align-items:baseline}
+.hsec>h2 .meta{font-weight:400;color:var(--muted);font-size:12.5px}
+.hitem{border:1px solid var(--rule);border-radius:8px;padding:8px 10px;margin-top:8px;
+  background:var(--surface);display:flex;flex-direction:column;gap:6px}
+.hitem .htitle{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px}
+.hitem .htitle button.link{background:none;border:0;padding:0;color:var(--ink);font-weight:600;
+  cursor:pointer;text-align:left}
+.hitem .htitle button.link:hover{color:var(--accent)}
+.hitem .htitle .meta{color:var(--muted);font-size:12px}
+.hmore{background:none;border:0;padding:0;margin-top:8px;color:var(--accent);font-size:12.5px;
+  cursor:pointer}
+.hproj{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12.5px;color:var(--muted);
+  padding:4px 0}
+.hproj b{color:var(--ink);font-weight:600;cursor:pointer}
+.hproj .prog{flex:0 0 120px;margin:0}
+"""
+
+_VIEW = """
+  <section class="view" id="view-home" hidden>
+    <div class="top">
+      <div class="title"><h1>Home</h1><span class="sub" id="home-sub"></span></div>
+    </div>
+    <div class="content" id="home-body"></div>
+  </section>
+"""
+
+_NAV = (
+    '<button type="button" class="nav" data-show="home">Home'
+    + '<span class="n" id="n-home"></span></button>'
+)
+
+_SCRIPT = """
+// ---- Home: needs you, running, projects, done this week -------------------------------------
+const HOME_SHOWN_PER_SECTION=12;
+const HOME_RUNNING_STEPS=['go','working'];
+const homeNeeds=()=>openRows().filter(t=>t.waiting_on_you||(t.briefs||[]).length);
+pageHooks.redraw.push(()=>{
+  setCount('n-home',homeNeeds().length,homeNeeds().some(t=>(t.briefs||[]).some(b=>b.required)));
+  if(shownView==='home')renderHome();
+});
+
+function homeTitle(t){
+  const line=el('div','htitle');
+  const open=el('button','link',t.title);open.type='button';
+  open.addEventListener('click',()=>{showView('tasks','all');openTask(t.id)});
+  line.append(el('span','meta',t.id),open);
+  if(t.goal){const p=projectNamed(t.goal);
+    const chip=el('span','meta',p?p.name:t.goal);chip.dataset.project=t.goal;line.append(chip)}
+  return line;
+}
+
+// A task that needs Chris: its open briefs with their one-click answers, else the move it waits on.
+function homeNeedItem(t){
+  const item=el('div','hitem');item.append(homeTitle(t));
+  const briefs=t.briefs||[];
+  if(briefs.length)briefs.forEach(b=>item.append(taskBrief(t,b)));
+  else{const acts=taskMainActions(t);item.append(acts||el('span','meta',t.status||''))}
+  return item;
+}
+
+function homeRunningItem(t){
+  const item=el('div','hitem');item.append(homeTitle(t));
+  const receipt=typeof receiptLine==='function'?receiptLine(t):null;
+  item.append(receipt||el('span','meta',t.status||''));
+  return item;
+}
+
+function homeSection(title,rows,render,filter){
+  const box=el('section','hsec');
+  const head=el('h2',null,title);head.append(el('span','meta',String(rows.length)));
+  box.append(head,...rows.slice(0,HOME_SHOWN_PER_SECTION).map(render));
+  if(!rows.length)box.append(el('p','meta','Nothing here.'));
+  if(rows.length>HOME_SHOWN_PER_SECTION){
+    const more=el('button','hmore','All '+rows.length+' on the task list');more.type='button';
+    more.addEventListener('click',()=>showView('tasks',filter));box.append(more);
+  }
+  return box;
+}
+
+function homeProject(p){
+  const line=el('div','hproj');
+  const name=el('b',null,p.name);name.dataset.project=p.slug;
+  const total=p.open+p.done;
+  line.append(name,progressBar(p.done,total),el('span',null,p.done+' of '+total+' done'));
+  if(p.waiting_on_you)line.append(el('span',null,p.waiting_on_you+' waiting on you'));
+  return line;
+}
+
+function homeProjects(){
+  const projects=(boardData.projects||[]).filter(p=>p.open+p.done);
+  const box=el('section','hsec');
+  box.append(el('h2',null,'Projects'),...projects.map(homeProject));
+  if(!projects.length)box.append(el('p','meta','No project has tasks yet.'));
+  return box;
+}
+
+// Drawn from the board already loaded, so it is redrawn each time the board is read again. The
+// answer box being typed in keeps its focus and its draft.
+function renderHome(){
+  const typing=document.activeElement&&document.activeElement.closest?
+    document.activeElement.closest('[data-brief-for]'):null;
+  const running=openRows().filter(t=>HOME_RUNNING_STEPS.includes(t.step));
+  const parts=[homeSection('Needs you',homeNeeds(),homeNeedItem,'you'),
+    homeSection('Running',running,homeRunningItem,'all'),homeProjects()];
+  const done=doneRows().length;
+  const doneLink=el('button','hmore',done+' done this week');doneLink.type='button';
+  doneLink.addEventListener('click',()=>showView('tasks','done'));
+  parts.push(doneLink);
+  if((boardData.problems||[]).length)
+    parts.unshift(el('p','err',boardData.problems.length+' task files could not be read; '+
+      'the lists below leave them out.'));
+  swapIn(document.getElementById('home-body'),parts);
+  document.getElementById('home-sub').textContent=homeNeeds().length+' need you · '+
+    running.length+' running';
+  const again=typing&&document.querySelector(
+    '#view-home [data-brief-for="'+CSS.escape(typing.dataset.briefFor)+'"] input');
+  if(again)again.focus({preventScroll:true});
+}
+"""
+
+HOME_VIEW = PagePart(
+    name="home", style=_STYLE, script=_SCRIPT, view=_VIEW, nav=_NAV, nav_first=True
+)
