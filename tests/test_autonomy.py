@@ -592,3 +592,63 @@ def test_a_rule_start_that_cannot_prepare_its_folder_lets_the_rest_start(
     monkeypatch.setattr(Runner, "_work_spec", failing)
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert [spec.task_id for spec in launcher.started[started:]] == [other.task_id]
+
+
+def test_the_rule_start_is_on_file_before_the_run_exists(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    seen_at_launch: list[str] = []
+    real_start = launcher.start
+
+    def start(*, spec: LaunchSpec, runs: RunStore, claude_binary: str) -> Run:
+        seen_at_launch.append(_stored(task_id=task_id).field(key="granted_card"))
+        return real_start(spec=spec, runs=runs, claude_binary=claude_binary)
+
+    launcher.start = start  # type: ignore[method-assign]
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert seen_at_launch == [_stored(task_id=task_id).card_mark]
+
+
+def test_a_rule_start_whose_grant_cannot_be_saved_does_not_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    started = len(launcher.started)
+    real_edit = TaskStore.edit
+
+    def edit(self: TaskStore, *, task_id: str, message: str, change):
+        if message == "started by rule":
+            raise TimeoutError("task lock")
+        return real_edit(self, task_id=task_id, message=message, change=change)
+
+    monkeypatch.setattr(TaskStore, "edit", edit)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert len(launcher.started) == started
+    assert not _stored(task_id=task_id).field(key=FIELD_GRANTED_BY)
+
+
+def test_a_failure_that_cannot_be_recorded_does_not_stop_the_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    started = len(launcher.started)
+    other = TaskStore().add(title="Other", request="other", source="t")
+
+    def failing_spec(self: Runner, *, plan):
+        raise PermissionError("run folder")
+
+    def failing_fail(self: Runner, **_: object) -> None:
+        raise PermissionError("run folder again")
+
+    original_spec = Runner._work_spec
+    monkeypatch.setattr(
+        Runner,
+        "_work_spec",
+        lambda self, *, plan: (
+            failing_spec(self, plan=plan)
+            if plan.task.task_id == task_id
+            else original_spec(self, plan=plan)
+        ),
+    )
+    monkeypatch.setattr(Runner, "_fail", failing_fail)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert [spec.task_id for spec in launcher.started[started:]] == [other.task_id]

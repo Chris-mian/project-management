@@ -844,32 +844,46 @@ class Runner:
 
         self.store.edit(task_id=task_id, message="not started by rule", change=change)
 
-    def _start(self, *, plan: Plan, report: TickReport) -> bool:
-        task_id = plan.task.task_id
-        is_card = plan.phase == PHASE_CARD
-        if _is_sandboxed(plan=plan) and self._rule_proof():
-            reason = f"{RULE_PROOF_FAILED}: {self._rule_proof()}"
-            try:
-                self._note_rule_wait(task_id=task_id, reason=reason)
-            except Exception as problem:  # noqa: BLE001
-                report.note(text=f"{task_id}: could not record why it waits: {problem}")
-            report.note(text=f"{task_id}: not started by rule, {reason}")
+    def _held_for_proof(self, *, plan: Plan, report: TickReport) -> bool:
+        """Whether sandboxed work waits because the sandbox is not proven here; says why."""
+        if not _is_sandboxed(plan=plan) or not self._rule_proof():
             return False
-        plan = plan if is_card else self._with_repo(plan=plan)
+        task_id = plan.task.task_id
+        reason = f"{RULE_PROOF_FAILED}: {self._rule_proof()}"
         try:
-            spec = self._card_spec(plan=plan) if is_card else self._work_spec(plan=plan)
-            if not self._is_still_planned(plan=plan):
-                report.note(text=f"{task_id}: changed while its run was made ready, not started")
-                return False
-            run = self.launcher.start(
-                spec=spec, runs=self.runs, claude_binary=self.config.claude_binary
+            self._note_rule_wait(task_id=task_id, reason=reason)
+        except Exception as problem:  # noqa: BLE001
+            report.note(text=f"{task_id}: could not record why it waits: {problem}")
+        report.note(text=f"{task_id}: not started by rule, {reason}")
+        return True
+
+    def _recorded_grant(self, *, plan: Plan, report: TickReport) -> bool:
+        """Put the rule's start on the task before the run exists, so its card stays sandboxed
+        whatever happens next. False, and nothing starts, when that cannot be written."""
+        try:
+            self.store.edit(
+                task_id=plan.task.task_id,
+                message="started by rule",
+                change=lambda task: task.with_fields(
+                    fields=_granted(task=task, started_at=now_stamp())
+                ),
             )
-        except (LaunchError, WorktreeError, OSError) as problem:
-            # Remember how many replies this try had: only a later reply asks for another try,
-            # and every unread reply still goes to the next run that starts.
+        except Exception as problem:  # noqa: BLE001
+            report.note(
+                text=f"{plan.task.task_id}: not started, the rule's start not saved: {problem}"
+            )
+            return False
+        return True
+
+    def _failed_start(self, *, plan: Plan, problem: Exception, report: TickReport) -> None:
+        """Say on the task that its run could not start. Remember how many replies this try had:
+        only a later reply asks for another try, and every unread reply goes to the next run."""
+        task_id = plan.task.task_id
+        report.note(text=f"{task_id}: could not start: {problem}")
+        try:
             self._fail(
                 task_id=task_id,
-                is_card=is_card,
+                is_card=plan.phase == PHASE_CARD,
                 detail=str(problem),
                 fields={
                     FIELD_START_FAILED_AT: str(owner_message_count(task=plan.task)),
@@ -877,7 +891,28 @@ class Runner:
                     FIELD_CLAIM_SEEN: plan.task.field(key=FIELD_CLAIM),
                 },
             )
-            report.note(text=f"{task_id}: could not start: {problem}")
+        except Exception as failure:  # noqa: BLE001
+            # The rest of the pass still runs; the next pass tries this task again.
+            report.note(text=f"{task_id}: could not record the failure: {failure}")
+
+    def _start(self, *, plan: Plan, report: TickReport) -> bool:
+        task_id = plan.task.task_id
+        is_card = plan.phase == PHASE_CARD
+        if self._held_for_proof(plan=plan, report=report):
+            return False
+        plan = plan if is_card else self._with_repo(plan=plan)
+        try:
+            spec = self._card_spec(plan=plan) if is_card else self._work_spec(plan=plan)
+            if not self._is_still_planned(plan=plan):
+                report.note(text=f"{task_id}: changed while its run was made ready, not started")
+                return False
+            if plan.by_rule and not self._recorded_grant(plan=plan, report=report):
+                return False
+            run = self.launcher.start(
+                spec=spec, runs=self.runs, claude_binary=self.config.claude_binary
+            )
+        except (LaunchError, WorktreeError, OSError) as problem:
+            self._failed_start(plan=plan, problem=problem, report=report)
             return False
         run = replace(run, is_backlog=plan.is_backlog)
         self.runs.save(run=run)
@@ -1169,12 +1204,12 @@ def _is_sandboxed(*, plan: Plan) -> bool:
     return plan.by_rule or task.field(key=FIELD_GRANTED_CARD) == task.card_mark
 
 
-def _granted(*, task: Task, run: Run) -> dict[str, object]:
+def _granted(*, task: Task, started_at: str) -> dict[str, object]:
     """The rule's start, kept apart from `go_by`. A resume keeps the first start's record."""
     if task.field(key=FIELD_GRANTED_CARD) == task.card_mark:
         return {FIELD_RULE_WAIT: ""}
     return {
-        FIELD_GRANTED_BY: f"{GRANTED_BY_RULE} {task.goal} {run.started_at}",
+        FIELD_GRANTED_BY: f"{GRANTED_BY_RULE} {task.goal} {started_at}",
         FIELD_GRANTED_CARD: task.card_mark,
         FIELD_GRANTED_SEEN: "",
         FIELD_RULE_WAIT: "",
@@ -1202,7 +1237,7 @@ def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
     if not is_card:
         fields.update({"step": TASK_STEP_WORKING, FIELD_SESSION: run.session_id})
         if plan.by_rule:
-            fields.update(_granted(task=plan.task, run=run))
+            fields.update(_granted(task=task, started_at=run.started_at))
         else:
             fields.update(_started_receipt(task=plan.task, run=run))
         if plan.task.field(key=FIELD_REPO):
