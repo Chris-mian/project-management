@@ -356,3 +356,55 @@ def test_a_machine_that_lists_itself_only_in_its_overrides_does_not_send(
     assert notify_pass(is_dry_run=True) == [
         "notify off on this machine (not the first machine in the shared enabled_on)"
     ]
+
+
+def test_a_morning_waits_for_unread_files_then_goes_out_anyway(tmp_path: Path) -> None:
+    state, sender = tmp_path / "_notify.json", FakeSender()
+    tasks = [_task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY)]
+    for hour_offset in (0, 3):
+        run_notify(
+            board=build_board(tasks=tasks, now=NOW, problems=("T9.md: cannot read",)),
+            now=NOW + timedelta(hours=hour_offset), sender=sender, state_path=state,
+            digest_hour=12, morning=None, is_dry_run=False,
+        )
+    assert [text.startswith("Morning") for text in sender.sent] == [False, True]
+
+
+def test_a_left_task_edited_in_its_grace_is_not_reported_again(tmp_path: Path) -> None:
+    state, sender = tmp_path / "_notify.json", FakeSender()
+    for task in (_left(hours_ago=3), _left(hours_ago=0.1, priority="high"), _left(hours_ago=3)):
+        run_notify(
+            board=build_board(tasks=[task], now=NOW, ended=ENDED),
+            now=NOW, sender=sender, state_path=state, digest_hour=23, morning=None, is_dry_run=False,
+        )
+    assert len(sender.sent) == 1
+
+
+def test_resume_refuses_a_task_whose_session_is_live(monkeypatch: pytest.MonkeyPatch) -> None:
+    from spine.taskboard import actions
+    from spine.taskboard.actions import WrongStepError, apply_resume
+
+    monkeypatch.setattr(actions, "live_sessions", lambda: frozenset({"s1"}))
+    task = _task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY, owner="box:s1").with_section(
+        name="Card", text="Goal: x"
+    )
+    with pytest.raises(WrongStepError):
+        apply_resume(task=task, seen_updated_at=task.updated_at)
+
+
+@pytest.mark.parametrize(
+    ("settings", "machine", "is_sender"),
+    [
+        ({"enabled_on": [" box "]}, "box", True),
+        ({"machines": {"box": {"enabled_on": ["box"]}}}, "box", False),
+    ],
+)
+def test_the_sender_is_the_first_shared_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: dict, machine: str, is_sender: bool
+) -> None:
+    from spine.notify import _elected_sender
+
+    config_dir = tmp_path / "claude-config"
+    config_dir.mkdir()
+    (config_dir / "task-runner.json").write_text(json.dumps({**settings, "notify_command": ["true"]}))
+    assert (_elected_sender() == machine) is is_sender

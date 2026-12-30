@@ -122,6 +122,16 @@ def ended_sessions(*, now: datetime) -> frozenset[str]:
     )
 
 
+def live_sessions() -> frozenset[str]:
+    """Session ids that reported to this machine recently; empty when the store is broken."""
+    try:
+        from ..live.store import LiveStore
+
+        return frozenset(session.session_id for session in LiveStore().live_sessions())
+    except Exception:  # noqa: BLE001 - a broken session store must not break a write.
+        return frozenset()
+
+
 def _aware(*, text: str) -> datetime | None:
     try:
         stamp = datetime.fromisoformat(text)
@@ -198,6 +208,7 @@ __all__ = [
     "ended_sessions",
     "last_line",
     "lines_from_rows",
+    "live_sessions",
     "owner_session",
     "stall_key",
     "stall_line",

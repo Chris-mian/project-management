@@ -654,6 +654,8 @@ NOTIFY_HOURS_IN_DAY = 24
 # A session silent this long is taken as ended: there is no session-end signal to read.
 TASK_STALL_SESSION_GONE_HOURS = 2
 NOTIFY_LOCK_FILE_NAME = "notify.lock"
+# Hours past the morning hour the digest waits for task files that failed to read.
+NOTIFY_DIGEST_WAIT_HOURS = 3
 NOTIFY_STALL_LINES_MAX = 10
 NOTIFY_DIGEST_LINES_PER_PROJECT = 7
 NOTIFY_ERROR_MAX_CHARS = 300

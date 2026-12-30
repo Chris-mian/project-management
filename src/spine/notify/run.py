@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ..constants import (
     NOTIFY_DIGEST_LINES_PER_PROJECT,
+    NOTIFY_DIGEST_WAIT_HOURS,
     NOTIFY_NO_PROJECT,
     NOTIFY_STALL_LINES_MAX,
     TASK_STEP_DONE,
@@ -60,8 +61,8 @@ def stall_message(*, rows: Sequence[BoardRow]) -> str:
 
 def still_reported(*, rows: Sequence[BoardRow], state: NotifyState) -> dict[str, str]:
     """Reported stalls minus tasks the board shows moving again or closed. A task the board
-    could not read this pass keeps its record, so it is not reported twice."""
-    moving = {row.task_id for row in rows if not row.stalled}
+    could not read this pass, or whose session is still gone, keeps its record."""
+    moving = {row.task_id for row in rows if not row.stalled and not row.owner_ended}
     return {task_id: key for task_id, key in state.reported.items() if task_id not in moving}
 
 
@@ -132,6 +133,12 @@ def _send_stalls(
     return state, None
 
 
+def _is_digest_ready(*, board: Board, now: datetime, hour: int) -> bool:
+    """A complete read, or NOTIFY_DIGEST_WAIT_HOURS past the hour: a file that failed to read
+    may hold a question the morning message should carry."""
+    return not board.problems or now.hour >= hour + NOTIFY_DIGEST_WAIT_HOURS
+
+
 def _send_digest(
     *, text: str, sender: Sender, state: NotifyState, now: datetime, is_complete: bool
 ) -> tuple[NotifyState, str | None]:
@@ -173,7 +180,7 @@ def run_notify(
         )
     state, stall_failure = _send_stalls(batches=batches, sender=sender, state=state, now=now)
     digest_failure = None
-    if is_due:
+    if is_due and _is_digest_ready(board=board, now=now, hour=digest_hour):
         state, digest_failure = _send_digest(
             text=digest_text, sender=sender, state=state, now=now, is_complete=not board.problems
         )

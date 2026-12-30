@@ -31,6 +31,7 @@ from ..taskrun.constants import (
     RUN_BACKGROUND,
 )
 from .board import logged_done_at, parse_stamp
+from .stalled import live_sessions, owner_session
 
 DASHBOARD_GO_BY = "dashboard"
 DASHBOARD_SOURCE = "dashboard"
@@ -107,6 +108,8 @@ def apply_resume(*, task: Task, seen_updated_at: str) -> Task:
         raise CardChangedError(f"{task.task_id} changed since the page loaded; look again")
     if not task.is_open or not task.go_by or not task.has_card:
         raise WrongStepError(f"{task.task_id} needs a card and a go before the runner can resume it")
+    if owner_session(task=task) in live_sessions():
+        raise WrongStepError(f"{task.task_id}: its session is live again; leave it to that session")
     if task.go_by.startswith(GO_BY_SESSION):
         raise WrongStepError(f"{task.task_id}: its go was given inside a session; say go again")
     released = task.with_fields(

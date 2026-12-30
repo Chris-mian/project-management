@@ -46,7 +46,7 @@ from ..taskrun.constants import (
     STATE_QUEUED,
     STATE_WORKING,
 )
-from .stalled import ended_sessions, last_line, stall_key, stall_reason
+from .stalled import ended_sessions, last_line, owner_session, stall_key, stall_reason
 
 # Board-only limits; candidates to move into constants.py.
 TASKBOARD_DONE_WINDOW_DAYS = 7
@@ -174,6 +174,8 @@ class BoardRow:
     last_line: str = ""
     # What this stall is known by, so a message reports it once.
     stall_key: str = ""
+    # The session that holds the task is known to have ended (its stall record is kept).
+    owner_ended: bool = False
     # When a done task was finished (its done log line, else its last change), else "".
     finished_at: str = ""
 
@@ -714,6 +716,7 @@ def build_row(
         last_line=last_line(task=task) if reason else "",
         finished_at=_finished_text(task=task),
         stall_key=stall_key(task=task, reason=reason),
+        owner_ended=task.is_open and owner_session(task=task) in ended,
     )
 
 

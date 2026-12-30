@@ -70,19 +70,18 @@ def _pass_lock() -> Iterator[bool]:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def _elected_sender(*, fallback: tuple[str, ...]) -> str:
+def _elected_sender() -> str:
     """The first machine in the shared `enabled_on`, read before any machine's overrides, so
-    two machines that each list themselves locally cannot both send."""
-    from ..taskrun.config import config_path
+    two machines that each list themselves locally cannot both send; "" when it lists none."""
+    from ..taskrun.config import _strings, config_path
 
     try:
         raw = json.loads(config_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raw = {}
     shared = raw.get("enabled_on") if isinstance(raw, dict) else None
-    names = [name for name in shared if isinstance(name, str)] if isinstance(shared, list) else []
-    chosen = names or list(fallback)
-    return chosen[0] if chosen else ""
+    names = _strings(value=shared)
+    return names[0] if names else ""
 
 
 def _sender_config() -> tuple[RunnerConfig | None, str]:
@@ -97,7 +96,7 @@ def _sender_config() -> tuple[RunnerConfig | None, str]:
         return None, f"notify off: {problem}"
     if config is None:
         return None, OFF_NO_SETTINGS
-    if _elected_sender(fallback=config.enabled_on) != machine_name():
+    if _elected_sender() != machine_name():
         return None, OFF_OTHER_MACHINE
     if not config.notify_command:
         return None, OFF_NO_COMMAND
