@@ -339,6 +339,31 @@ def task_say_payload(*, task_id: str, text: str) -> dict[str, object]:
     )
 
 
+def task_answer_payload(
+    *, task_id: str, brief_id: str, revision: str, answer: str
+) -> dict[str, object]:
+    """Answer one open question from the board, refused if it changed since the page loaded."""
+    if not task_id.strip():
+        return {ERROR_FIELD: NO_TASK_NAMED_MESSAGE}
+    if not answer.strip():
+        return {ERROR_FIELD: EMPTY_TASK_MESSAGE_TEXT}
+    from ..task import answer_brief
+    from ..task.store import TaskStore
+
+    return _kick_after(
+        payload=_task_write(
+            write=lambda: TaskStore().edit(
+                task_id=task_id.strip(),
+                message=f"answer {brief_id} from dashboard",
+                change=lambda task: answer_brief(
+                    task=task, brief_id=brief_id.strip(), revision=revision.strip(), answer=answer
+                ),
+            ),
+            task_id=task_id,
+        )
+    )
+
+
 def task_state_payload(*, task_id: str, action: str) -> dict[str, object]:
     """keep, discard, done, drop or reopen one task."""
     from ..taskboard.actions import STATE_ACTIONS, change_state

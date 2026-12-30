@@ -35,6 +35,7 @@ from ..guard.hardstops import TRUST_FULL, RepoRule
 from ..guard.worker import PHASE_CARD, PHASE_WORK, RunPolicy, hard_stops_logged
 from ..paths import claude_config_dir, task_cards_dir, tasks_dir, visible_files
 from ..task import _apply_ask
+from ..task.decision_briefs import open_required, owner_words
 from ..task.messages import (
     AUTHOR_YOU,
     MESSAGES_READ_FIELD,
@@ -248,10 +249,10 @@ def _names_in(*, text: str, known: set[str]) -> set[str]:
 
 def _repo_named_in(*, texts: tuple[str, ...], config: RunnerConfig) -> str:
     """The repository the latest text to name any names, or empty when it names several or one
-    this runner does not know."""
+    this runner does not know. An answer counts by its own words, not the question it quotes."""
     keys = {repo.key.lower(): repo.key for repo in config.repos}
     for text in reversed(texts):
-        names = _names_in(text=text, known=set(keys))
+        names = _names_in(text=owner_words(text=text), known=set(keys))
         if names:
             return keys.get(names.pop(), "") if len(names) == 1 else ""
     return ""
@@ -313,6 +314,9 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
         # Work never starts without a go on file, whatever step the task says it is at.
         return None
     if _is_go_outdated(task=task):
+        return None
+    if open_required(task=task):
+        # Go may have been given on another machine before a required question reached it.
         return None
     if task.step == TASK_STEP_GO:
         return Plan(task=task, phase=PHASE_WORK, messages=pending)

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ..cli import EXIT_OK
 from ..constants import (
+    BRIEF_ID_PREFIX,
     TASK_AREAS,
     TASK_DEFAULT_CLI_SOURCE,
     TASK_FEEDBACK_GENERAL_LINE,
@@ -55,6 +56,18 @@ from ..taskrun.constants import (
     STATE_WORKING,
 )
 from ..todo.dates import UnparseableDueDateError, parse_due
+from .decision_briefs import (
+    Brief,
+    BriefParts,
+    answer_message,
+    brief_text,
+    check_no_required_open,
+    clean_part,
+    find_open_brief,
+    new_brief_id,
+    open_briefs,
+    parse_brief,
+)
 from .merge import merge_task_texts
 from .messages import AUTHOR_YOU, Message, add_message, mark_read, unread
 from .model import (
@@ -97,6 +110,7 @@ __all__ = [
     "TaskSource",
     "TaskStep",
     "TaskStore",
+    "answer_brief",
     "current_task_view",
     "machine_name",
     "new_task",
@@ -296,7 +310,13 @@ def _handle_card(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def back_to_saved(*, step: str) -> dict[str, object]:
+    """A task moved back to saved waits for a new go: the old one is cleared with it."""
+    return {"go_by": "", FIELD_GO_CARD: ""} if step == TASK_STEP_SAVED else {}
+
+
 def _apply_go(*, task: Task, by: str) -> Task:
+    check_no_required_open(task=task, action="go")
     task = task.with_fields(fields={"go_by": f"{by} {now_stamp()}", FIELD_GO_CARD: task.card_mark})
     if task.step in TASK_PRE_GO_STEPS:
         task = task.with_fields(fields={"step": TASK_STEP_GO})
@@ -323,6 +343,8 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
         args=args, names=("step", "pr", "branch", "worktree", "ticket", *PLANNING_FIELDS)
     )
     was_done = task.step == TASK_STEP_DONE
+    if args.step in (TASK_STEP_GO, TASK_STEP_DONE):
+        check_no_required_open(task=task, action=args.step)
     task = task.with_fields(fields=updates)
     if args.step == TASK_STEP_NEEDS_YOU and task.open_question_count == 0:
         raise InvalidTaskValueError(NEEDS_YOU_WITHOUT_QUESTION.format(task_id=task.task_id))
@@ -351,24 +373,63 @@ def _handle_step(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _apply_ask(*, task: Task, question: str) -> Task:
-    question = " ".join(question.split())
+def _apply_ask(*, task: Task, question: str, parts: BriefParts | None = None) -> Task:
+    """The question added as a brief under Needs you; the step becomes needs_you."""
+    question = clean_part(text=question)
     if not question:
         raise InvalidTaskValueError("a question cannot be empty")
     # A question already open is not asked twice: a run that keeps stopping on the same
     # error must not bury the list under copies of it.
-    if (False, question) not in task.questions():
+    same = [brief for brief in open_briefs(task=task) if brief.question == question]
+    if not same:
+        text = brief_text(question=question, parts=parts or BriefParts(), brief_id=new_brief_id())
         task = task.with_line_appended(
-            name=TASK_SECTION_NEEDS_YOU, line=f"{UNANSWERED_QUESTION_PREFIX}{question}"
+            name=TASK_SECTION_NEEDS_YOU, line=f"{UNANSWERED_QUESTION_PREFIX}{text}"
         )
+    elif parts is not None and parts.required and not same[0].required:
+        task = _made_required(task=task, brief=same[0], parts=parts)
+    if parts is not None and parts.required and _awaits_go(task=task):
+        # Go is refused until it is answered; the task keeps waiting for go meanwhile.
+        return task.with_log_entry(event="asked")
     return task.with_fields(fields={"step": TASK_STEP_NEEDS_YOU}).with_log_entry(event="asked")
+
+
+def _made_required(*, task: Task, brief: Brief, parts: BriefParts) -> Task:
+    """The open question asked again as required: its line rewritten in place, id kept."""
+    old_line = f"{UNANSWERED_QUESTION_PREFIX}{task.questions()[brief.number - 1][1]}"
+    brief_id = brief.brief_id if brief.brief_id.startswith(BRIEF_ID_PREFIX) else new_brief_id()
+    new_line = UNANSWERED_QUESTION_PREFIX + brief_text(
+        question=brief.question, parts=parts, brief_id=brief_id
+    )
+    lines = task.section(name=TASK_SECTION_NEEDS_YOU).splitlines()
+    index = next(i for i, line in enumerate(lines) if line.strip() == old_line)
+    lines[index] = new_line
+    return task.with_section(name=TASK_SECTION_NEEDS_YOU, text="\n".join(lines))
+
+
+def _awaits_go(*, task: Task) -> bool:
+    return task.has_card and not task.go_by and task.step in (TASK_STEP_CARD_READY, TASK_STEP_SAVED)
+
+
+def _ask_parts(*, args: argparse.Namespace) -> BriefParts:
+    return BriefParts(
+        recommendation=args.rec or "",
+        options=tuple(args.option or ()),
+        if_wrong=args.if_wrong or "",
+        blocks=args.blocks or "",
+        details=args.details or "",
+        required=bool(args.required),
+    )
 
 
 @_guarded
 def _handle_ask(args: argparse.Namespace) -> int:
     question = " ".join(args.question.split())
+    parts = _ask_parts(args=args)
     task = TaskStore().edit(
-        task_id=args.id, message="ask", change=lambda task: _apply_ask(task=task, question=question)
+        task_id=args.id,
+        message="ask",
+        change=lambda task: _apply_ask(task=task, question=question, parts=parts),
     )
     print(f"{task.task_id}{FIELD_SEPARATOR}{len(task.questions())}")
     return EXIT_OK
@@ -404,18 +465,37 @@ def _apply_answer(*, task: Task, number: int, answer: str) -> Task:
 
 
 def _apply_owner_answer(*, task: Task, number: int, answer: str) -> Task:
-    """The question answered. When it is one the runner asks for a reply to, and can close
-    itself, the answer is also that reply, on file even if the runner closes the question on
-    another machine first. Before go the task then waits where it is, for a new card."""
+    """Chris's answer to question `number`: the line marked answered and, after go on a
+    task the runner carries, sent to it as his message so the run resumes. A question about the card's own run
+    gets the bare answer, as the reply it asks for, and before go the task waits where it was."""
+    from ..taskrun.api import is_runner_carried
     from ..taskrun.results import CARD_QUESTION_OPENINGS
 
+    answer = clean_part(text=answer)
+    if not answer:
+        raise InvalidTaskValueError("an answer cannot be empty")
     answered = _apply_answer(task=task, number=number, answer=answer)
-    _, question = task.questions()[number - 1]
-    if not question.startswith(CARD_QUESTION_OPENINGS):
+    is_answered, text = task.questions()[number - 1]
+    brief = parse_brief(text=text, answered=is_answered, number=number)
+    if text.startswith(CARD_QUESTION_OPENINGS):
+        if not task.go_by:
+            answered = answered.with_fields(fields={"step": task.step})
+        return add_message(task=answered, author=AUTHOR_YOU, text=answer)
+    if not is_runner_carried(task=task):
+        # A session reads its answers under Needs you.
         return answered
     if not task.go_by:
-        answered = answered.with_fields(fields={"step": task.step})
-    return add_message(task=answered, author=AUTHOR_YOU, text=answer)
+        # No run to resume: a carded task waits for go again once nothing is left to answer.
+        is_settled = task.has_card and answered.step == TASK_STEP_WORKING
+        return answered.with_fields(fields={"step": TASK_STEP_CARD_READY}) if is_settled else answered
+    message = answer_message(brief=brief, answer=answer)
+    return add_message(task=answered, author=AUTHOR_YOU, text=message)
+
+
+def answer_brief(*, task: Task, brief_id: str, revision: str, answer: str) -> Task:
+    """The dashboard's answer: the open question with this id, refused if it changed since."""
+    brief = find_open_brief(task=task, brief_id=brief_id, revision=revision)
+    return _apply_owner_answer(task=task, number=brief.number, answer=answer)
 
 
 @_guarded
@@ -439,8 +519,12 @@ def _settle(
     def apply(task: Task) -> Task:
         if only_from is not None and task.step != only_from:
             raise _WrongStepError(f"{task_id} is {task.step}, not {only_from}")
+        if step == TASK_STEP_DONE:
+            check_no_required_open(task=task, action="done")
         fields = {"step": step, "owner": ""} if clear_owner else {"step": step}
-        return task.with_fields(fields=fields).with_log_entry(event=event)
+        return task.with_fields(fields={**fields, **back_to_saved(step=step)}).with_log_entry(
+            event=event
+        )
 
     try:
         task = TaskStore().edit(task_id=task_id, message=event, change=apply)
@@ -694,6 +778,14 @@ def _register_progress(verbs: argparse._SubParsersAction) -> None:
     asker = verbs.add_parser("ask", help="Add a question for Chris; the step becomes needs_you.")
     asker.add_argument("--id", required=True)
     asker.add_argument("--question", required=True)
+    asker.add_argument("--rec", default=None, help="The answer you recommend.")
+    asker.add_argument("--option", action="append", default=None, help="One possible answer.")
+    asker.add_argument("--if-wrong", default=None, help="What a wrong answer costs.")
+    asker.add_argument("--blocks", default=None, help="What waits on the answer.")
+    asker.add_argument("--details", default=None)
+    asker.add_argument(
+        "--required", action="store_true", help="Go and done are refused until it is answered."
+    )
     asker.set_defaults(handler=_handle_ask)
 
     answerer = verbs.add_parser("answer", help="Answer question N (1-based) under Needs you.")

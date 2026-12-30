@@ -663,3 +663,15 @@ TASK_GATE_TEMP_ROOTS: tuple[str, ...] = (
 SUBAGENT_TRANSCRIPT_DIR_NAME = "subagents"
 SUBAGENT_TRANSCRIPT_PREFIX = "agent-"
 TRANSCRIPT_FILE_SUFFIX = ".jsonl"
+
+# Decision briefs: a question under a task's Needs you, kept on one line (`task/decision_briefs.py`).
+BRIEF_SEPARATOR = " ¦ "
+BRIEF_OPTION_SEPARATOR = " | "
+BRIEF_REQUIRED_MARK = "required"
+BRIEF_ID_PREFIX = "b"
+BRIEF_LEGACY_ID_PREFIX = "r"
+BRIEF_ID_HEX = 8
+BRIEF_REVISION_HEX = 7
+BRIEF_MAX_LINES = 7
+BRIEF_LINE_CHARS = 200
+BRIEF_MAX_OPTIONS = 5

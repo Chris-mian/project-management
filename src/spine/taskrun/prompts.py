@@ -23,6 +23,37 @@ CARD_SCHEMA: dict[str, object] = {
     "additionalProperties": False,
 }
 
+# One question for Chris, as a brief he can answer once. Empty strings and lists when unused.
+QUESTION_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "question": {"type": "string", "description": "One line Chris can answer."},
+        "recommendation": {"type": "string", "description": "The answer you would pick."},
+        "options": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "The possible answers, at most five, the recommended one first.",
+        },
+        "if_wrong": {"type": "string", "description": "What a wrong answer would cost."},
+        "blocks": {"type": "string", "description": "What waits on the answer."},
+        "details": {"type": "string", "description": "One more sentence, only if needed."},
+        "required": {
+            "type": "boolean",
+            "description": "True when go and done must wait for this answer.",
+        },
+    },
+    "required": [
+        "question",
+        "recommendation",
+        "options",
+        "if_wrong",
+        "blocks",
+        "details",
+        "required",
+    ],
+    "additionalProperties": False,
+}
+
 WORK_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
@@ -41,7 +72,7 @@ WORK_SCHEMA: dict[str, object] = {
         },
         "questions": {
             "type": "array",
-            "items": {"type": "string"},
+            "items": QUESTION_SCHEMA,
             "description": "Only what the task cannot be finished without. Usually empty.",
         },
     },
