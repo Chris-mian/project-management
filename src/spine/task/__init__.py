@@ -310,6 +310,11 @@ def _handle_card(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def back_to_saved(*, step: str) -> dict[str, object]:
+    """A task moved back to saved waits for a new go: the old one is cleared with it."""
+    return {"go_by": "", FIELD_GO_CARD: ""} if step == TASK_STEP_SAVED else {}
+
+
 def _apply_go(*, task: Task, by: str) -> Task:
     check_no_required_open(task=task, action="go")
     task = task.with_fields(fields={"go_by": f"{by} {now_stamp()}", FIELD_GO_CARD: task.card_mark})
@@ -513,7 +518,9 @@ def _settle(
         if step == TASK_STEP_DONE:
             check_no_required_open(task=task, action="done")
         fields = {"step": step, "owner": ""} if clear_owner else {"step": step}
-        return task.with_fields(fields=fields).with_log_entry(event=event)
+        return task.with_fields(fields={**fields, **back_to_saved(step=step)}).with_log_entry(
+            event=event
+        )
 
     try:
         task = TaskStore().edit(task_id=task_id, message=event, change=apply)

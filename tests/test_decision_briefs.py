@@ -428,3 +428,22 @@ def test_a_quote_and_colon_in_the_answer_stay_in_the_answer() -> None:
     brief = parse_brief(text='Which "repo"?', answered=False, number=1)
     message = answer_message(brief=brief, answer='Use alpha. The "mirror": beta is read-only.')
     assert _repo_named_in(texts=(message,), config=config) == ""
+
+
+@pytest.mark.parametrize("from_board", [True, False])
+def test_a_reopened_task_waits_for_a_new_go_before_an_answer_restarts_it(
+    tmp_path: Path, from_board: bool
+) -> None:
+    task_id = _go(title="Tidy")
+    change_state(task_id=task_id, action="done")
+    if from_board:
+        change_state(task_id=task_id, action="reopen")
+    else:
+        assert main(["task", "reopen", "--id", task_id]) == 0
+    assert not _stored(task_id=task_id).go_by
+    _ask(task_id=task_id, question="Which store?", parts=BriefParts(required=True))
+    assert main(["task", "answer", "--id", task_id, "--n", "1", "--text", "SQLite"]) == 0
+    assert not unread(task=_stored(task_id=task_id))
+    launcher = FakeLauncher()
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert not launcher.started
