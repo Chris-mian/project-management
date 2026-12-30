@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import fcntl
+import os
 import sys
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from ..constants import (
@@ -18,12 +21,15 @@ from ..constants import (
     REGISTRY_KEY_MUST_READ,
     REGISTRY_KEY_NAME,
     REGISTRY_KEY_PATH_GLOBS,
+    REGISTRY_KEY_PLAN_DOC,
     REGISTRY_KEY_PRIORITY,
     REGISTRY_KEY_REPOS,
     REGISTRY_KEY_TARGET,
     REGISTRY_KEY_TICKET_PREFIXES,
     REGISTRY_KEY_TITLE_TERMS,
+    REGISTRY_LOCK_SUFFIX,
     REGISTRY_PROJECTS_TABLE,
+    REGISTRY_TEMP_SUFFIX,
 )
 from ..model import Project
 from ..paths import registry_path
@@ -45,9 +51,7 @@ class TomlProjectRegistry:
         return self._path if self._path is not None else registry_path()
 
     def all_projects(self) -> tuple[Project, ...]:
-        tables = self._read_project_tables()
-        projects = [_project_from_table(slug=slug, table=table) for slug, table in tables.items()]
-        return tuple(sorted(projects, key=lambda project: project.slug))
+        return _projects_in(tables=self._read_project_tables(path=self.path))
 
     def get(self, slug: str) -> Project | None:
         for project in self.all_projects():
@@ -57,20 +61,51 @@ class TomlProjectRegistry:
 
     def add_project(self, *, project: Project) -> None:
         """Insert the project, replacing any existing definition with the same slug."""
-        kept = [known for known in self.all_projects() if known.slug != project.slug]
-        self._write_projects(projects=(*kept, project))
+        with self._writing() as path:
+            known = _projects_in(tables=self._read_project_tables(path=path))
+            kept = [other for other in known if other.slug != project.slug]
+            self._write_projects(path=path, projects=(*kept, project))
+
+    def update_project(
+        self, *, slug: str, change: Callable[[Project], Project]
+    ) -> Project | None:
+        """Apply `change` to the project as it stands under the lock and write it back. None,
+        with nothing written, when the project is not registered by then."""
+        with self._writing() as path:
+            known = _projects_in(tables=self._read_project_tables(path=path))
+            current = next((project for project in known if project.slug == slug), None)
+            if current is None:
+                return None
+            changed = change(current)
+            kept = [project for project in known if project.slug != slug]
+            self._write_projects(path=path, projects=(*kept, changed))
+            return changed
 
     def remove_project(self, *, slug: str) -> bool:
         """Drop the project. Returns False when the slug was not registered."""
-        known = self.all_projects()
-        kept = tuple(project for project in known if project.slug != slug)
-        if len(kept) == len(known):
-            return False
-        self._write_projects(projects=kept)
-        return True
+        with self._writing() as path:
+            known = _projects_in(tables=self._read_project_tables(path=path))
+            kept = tuple(project for project in known if project.slug != slug)
+            if len(kept) == len(known):
+                return False
+            self._write_projects(path=path, projects=kept)
+            return True
 
-    def _read_project_tables(self) -> Mapping[str, object]:
-        path = self.path
+    @contextmanager
+    def _writing(self) -> Iterator[Path]:
+        """Hold the registry for one read-then-write, so two processes changing different
+        projects at once both keep their change. The lock goes when its process does.
+
+        Yields the path resolved once: the lock, the read and the replace all use it, so a
+        writer through a link and one on the real file share a lock, and a link moved meanwhile
+        cannot send the write to a file the lock does not cover."""
+        path = self.path.resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.with_name(path.name + REGISTRY_LOCK_SUFFIX).open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield path
+
+    def _read_project_tables(self, *, path: Path) -> Mapping[str, object]:
         if not path.is_file():
             return {}
         try:
@@ -85,12 +120,20 @@ class TomlProjectRegistry:
             raise RegistryError(f"{path}: [{REGISTRY_PROJECTS_TABLE}] must be a table")
         return tables
 
-    def _write_projects(self, *, projects: Sequence[Project]) -> None:
+    def _write_projects(self, *, path: Path, projects: Sequence[Project]) -> None:
+        """Replace the file at `path`, already resolved, so a registry reached through a link
+        stays a link."""
         ordered = sorted(projects, key=lambda project: project.slug)
         body = "".join(_render_project(project=project) for project in ordered)
-        path = self.path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(body, encoding="utf-8")
+        # Written beside the file and moved over it: a reader sees the old file or the new one.
+        temp = path.with_name(path.name + REGISTRY_TEMP_SUFFIX)
+        temp.write_text(body, encoding="utf-8")
+        os.replace(temp, path)
+
+
+def _projects_in(*, tables: Mapping[str, object]) -> tuple[Project, ...]:
+    projects = [_project_from_table(slug=slug, table=table) for slug, table in tables.items()]
+    return tuple(sorted(projects, key=lambda project: project.slug))
 
 
 def _project_from_table(*, slug: str, table: object) -> Project:
@@ -115,6 +158,7 @@ def _project_from_table(*, slug: str, table: object) -> Project:
         area=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_AREA),
         priority=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_PRIORITY),
         target=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_TARGET),
+        plan_doc=_optional_string(slug=slug, table=table, key=REGISTRY_KEY_PLAN_DOC),
     )
 
 
@@ -182,6 +226,7 @@ def _render_project(*, project: Project) -> str:
         (REGISTRY_KEY_AREA, project.area),
         (REGISTRY_KEY_PRIORITY, project.priority),
         (REGISTRY_KEY_TARGET, project.target),
+        (REGISTRY_KEY_PLAN_DOC, project.plan_doc),
     ):
         if value is not None:
             lines.append(f"{key} = {_render_string(value=value)}")

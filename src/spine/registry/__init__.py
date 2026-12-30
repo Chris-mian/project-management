@@ -56,6 +56,9 @@ def _add_add_action(*, actions: argparse._SubParsersAction) -> None:
     parser.add_argument("--area", choices=TASK_AREAS, help="Which area the dashboard files it in.")
     parser.add_argument("--priority", choices=TASK_PRIORITIES, help="Project priority.")
     parser.add_argument("--target", help="Target date: YYYY-MM-DD, M/D, or a weekday.")
+    parser.add_argument(
+        "--plan-doc", help="Document the milestones are read from, under the docs dir."
+    )
     parser.set_defaults(handler=_handle_add)
 
 
@@ -98,6 +101,7 @@ def _handle_add(args: argparse.Namespace) -> int:
         area=args.area,
         priority=args.priority,
         target=target,
+        plan_doc=args.plan_doc,
     )
     registry = TomlProjectRegistry()
     try:

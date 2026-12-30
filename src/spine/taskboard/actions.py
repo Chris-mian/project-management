@@ -9,6 +9,9 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from ..constants import (
+    TASK_FIELD_MILESTONE,
+    TASK_MILESTONE_NONE,
+    TASK_SECTION_LOG,
     TASK_STEP_DONE,
     TASK_STEP_DROPPED,
     TASK_STEP_SAVED,
@@ -17,7 +20,7 @@ from ..constants import (
 from ..task import _apply_go as store_apply_go
 from ..task.model import Task
 from ..task.store import TaskStore
-from .board import parse_stamp
+from .board import logged_done_at, parse_stamp
 
 DASHBOARD_GO_BY = "dashboard"
 DASHBOARD_SOURCE = "dashboard"
@@ -28,6 +31,10 @@ CARD_CHANGED_MESSAGE = "the card changed, reload"
 
 class WrongStepError(ValueError):
     """keep or discard on a task that is not a suggestion."""
+
+
+class UnknownMilestoneError(ValueError):
+    """A milestone key the task's project does not have in its plan."""
 
 
 class CardChangedError(ValueError):
@@ -102,4 +109,80 @@ def change_state(*, task_id: str, action: str, store: TaskStore | None = None) -
         task_id=task_id,
         message=f"{event} from dashboard",
         change=_settler(step=step, clear_owner=clear_owner, event=event, only_from=only_from),
+    )
+
+
+MilestoneKeys = Callable[[str], "tuple[str, ...] | None"]
+NO_MILESTONE_EVENT = "kept out of every milestone"
+BY_TICKET_EVENT = "milestone left to its ticket"
+DONE_TIME_KEPT_EVENT = "done, time kept from its last change"
+
+
+def _project_keys(goal: str) -> tuple[str, ...] | None:
+    from .project import milestone_keys
+
+    return milestone_keys(goal=goal)
+
+
+def _check_in_plan(*, task: Task, milestone: str, keys_of: MilestoneKeys) -> None:
+    """Refuse a key the plan of the task's project does not have."""
+    known = keys_of(task.goal) if task.goal else None
+    if known is None:
+        raise UnknownMilestoneError(f"{task.task_id} is not filed under a registered project")
+    if milestone not in known:
+        listed = ", ".join(known) or "none"
+        raise UnknownMilestoneError(
+            f"{task.goal} has no milestone {milestone!r}; its plan has: {listed}"
+        )
+
+
+def _filing_event(*, milestone: str) -> str:
+    if milestone == TASK_MILESTONE_NONE:
+        return NO_MILESTONE_EVENT
+    return f"filed under {milestone}" if milestone else BY_TICKET_EVENT
+
+
+def keep_finish_time(*, task: Task) -> Task:
+    """A finished task whose log never said when it was done gets that line now, stamped with
+    its last change, so the edit that follows does not read as finishing it again."""
+    if task.step != TASK_STEP_DONE or not task.updated_at:
+        return task
+    if logged_done_at(task=task) is not None:
+        return task
+    # Parsed and written back in one form, so a stamp with a space in it stays one token.
+    finished = parse_stamp(text=task.updated_at)
+    if finished is None:
+        return task
+    stamp = finished.isoformat()
+    return task.with_line_appended(name=TASK_SECTION_LOG, line=f"- {stamp} {DONE_TIME_KEPT_EVENT}")
+
+
+def _filer(*, milestone: str, keys_of: MilestoneKeys) -> Callable[[Task], Task]:
+    def apply(task: Task) -> Task:
+        if milestone not in ("", TASK_MILESTONE_NONE):
+            _check_in_plan(task=task, milestone=milestone, keys_of=keys_of)
+        kept = keep_finish_time(task=task)
+        return kept.with_fields(fields={TASK_FIELD_MILESTONE: milestone}).with_log_entry(
+            event=f"{_filing_event(milestone=milestone)} from dashboard"
+        )
+
+    return apply
+
+
+def file_under(
+    *,
+    task_id: str,
+    milestone: str,
+    store: TaskStore | None = None,
+    keys_of: MilestoneKeys = _project_keys,
+) -> Task:
+    """File a task under one milestone of its project's plan. `none` keeps it out of every
+    milestone; an empty key leaves the choice to its ticket again.
+
+    A key the plan does not have is refused, so a typo cannot hide a task from every milestone.
+    """
+    return (store or TaskStore()).edit(
+        task_id=task_id,
+        message=f"milestone {milestone or 'cleared'} from dashboard",
+        change=_filer(milestone=milestone, keys_of=keys_of),
     )

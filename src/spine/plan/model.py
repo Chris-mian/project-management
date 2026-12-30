@@ -37,6 +37,10 @@ class WorkItem:
     line: int
     milestone: str | None = None
     evidence: str = ""
+    # Ticket ids written on the item's line.
+    tickets: tuple[str, ...] = ()
+    # The key of the milestone it sits under; "" when it sits under none.
+    milestone_key: str = ""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -46,6 +50,8 @@ class WorkItem:
             "line": self.line,
             "milestone": self.milestone,
             "evidence": self.evidence,
+            "tickets": list(self.tickets),
+            "milestone_key": self.milestone_key,
         }
 
 
@@ -58,14 +64,20 @@ class Milestone:
     doc_id: str
     line: int
     target: str | None = None
+    # A short name unique within the document; tasks are filed under it.
+    key: str = ""
+    # `target` as YYYY-MM-DD, when it states a year.
+    target_date: str | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
+            "key": self.key,
             "title": self.title,
             "ordinal": self.ordinal,
             "doc_id": self.doc_id,
             "line": self.line,
             "target": self.target,
+            "target_date": self.target_date,
         }
 
 

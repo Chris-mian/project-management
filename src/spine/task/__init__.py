@@ -19,6 +19,7 @@ from ..constants import (
     TASK_FEEDBACK_GENERAL_LINE,
     TASK_FIELD_AREA,
     TASK_FIELD_DUE,
+    TASK_FIELD_MILESTONE,
     TASK_FIELD_PRIORITY,
     TASK_GO_BY_VALUES,
     TASK_KINDS,
@@ -64,12 +65,14 @@ from .model import (
     TaskSize,
     TaskSource,
     TaskStep,
+    clean_value,
     new_task,
     now_stamp,
     parse_task,
     render_task,
     split_task_id,
     task_to_dict,
+    validate_field,
 )
 from .store import (
     SessionTasks,
@@ -126,6 +129,9 @@ NEEDS_YOU_WITHOUT_QUESTION = (
 )
 
 Handler = Callable[[argparse.Namespace], int]
+
+# Logged when a finished task is edited and stays finished; it is not a finish.
+DONE_TASK_EDITED_EVENT = "edited while done"
 
 
 def _guarded(handler: Handler) -> Handler:
@@ -241,13 +247,16 @@ def _handle_start(args: argparse.Namespace) -> int:
         print("give either --id or a title, not both and not neither", file=sys.stderr)
         return EXIT_BAD_VALUE
     store = TaskStore()
+    updates = _field_updates(args=args, names=("kind", "size", "goal", *PLANNING_FIELDS))
+    for key, value in updates.items():
+        # Before the task is written, so a refused value does not leave a saved task behind.
+        validate_field(key=key, value=clean_value(value=value))
     task_id = (
         args.id
         or store.add(
             title=title, request=title, source=TASK_SESSION_SOURCE, kind=args.kind or TASK_UNSET
         ).task_id
     )
-    updates = _field_updates(args=args, names=("kind", "size", "goal", *PLANNING_FIELDS))
     updates["owner"] = f"{machine_name()}:{args.session}"
     store.edit(
         task_id=task_id,
@@ -313,9 +322,15 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
     updates = _field_updates(
         args=args, names=("step", "pr", "branch", "worktree", "ticket", *PLANNING_FIELDS)
     )
+    was_done = task.step == TASK_STEP_DONE
     task = task.with_fields(fields=updates)
     if args.step == TASK_STEP_NEEDS_YOU and task.open_question_count == 0:
         raise InvalidTaskValueError(NEEDS_YOU_WITHOUT_QUESTION.format(task_id=task.task_id))
+    if was_done and task.step == TASK_STEP_DONE:
+        # An edit to a finished task keeps when it finished, rather than finishing it again.
+        from ..taskboard.actions import keep_finish_time
+
+        return keep_finish_time(task=task).with_log_entry(event=DONE_TASK_EDITED_EVENT)
     return task.with_log_entry(event=f"step {task.step}")
 
 
@@ -606,7 +621,12 @@ def _handle_waive(args: argparse.Namespace) -> int:
 # ---- parser --------------------------------------------------------------------------------
 
 
-PLANNING_FIELDS = (TASK_FIELD_PRIORITY, TASK_FIELD_DUE, TASK_FIELD_AREA)
+PLANNING_FIELDS = (
+    TASK_FIELD_PRIORITY,
+    TASK_FIELD_DUE,
+    TASK_FIELD_AREA,
+    TASK_FIELD_MILESTONE,
+)
 
 
 def _add_field_flags(parser: argparse.ArgumentParser, *, names: tuple[str, ...]) -> None:

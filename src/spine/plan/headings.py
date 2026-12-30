@@ -7,9 +7,11 @@ import re
 from ..constants import PLAN_OPEN_QUESTION_HEADINGS
 
 HEADING_PATTERN = re.compile(r"^(#{2,4})\s+(.*\S)\s*$")
+TOP_HEADING_PATTERN = re.compile(r"^ {0,3}#\s+\S")
 TARGET_PATTERN = re.compile(r"\(\s*target\s+([^)]+?)\s*\)", re.IGNORECASE)
 TITLE_SPLIT_PATTERN = re.compile(r"\s+[—–-]\s+")
 EMPHASIS_PATTERN = re.compile(r"[*_`]+")
+KEY_BREAK_PATTERN = re.compile(r"[^a-z0-9]+")
 
 MILESTONE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^phase\s+\d+\b", re.IGNORECASE),
@@ -27,10 +29,29 @@ def heading_at(*, line: str) -> tuple[int, str] | None:
     return len(matched.group(1)), matched.group(2)
 
 
+def is_top_heading(*, line: str) -> bool:
+    """Whether a line is a first-level heading, which starts a section of its own."""
+    return TOP_HEADING_PATTERN.match(line) is not None
+
+
 def is_milestone(*, heading: str) -> bool:
     """Whether a heading names a stage of work rather than a prose section."""
     stripped = EMPHASIS_PATTERN.sub("", heading).strip()
     return any(pattern.match(stripped) for pattern in MILESTONE_PATTERNS)
+
+
+def milestone_key(*, heading: str) -> str:
+    """A short stable name for a milestone heading: `M2 — Rollout` gives `m2`.
+
+    Built from the words that make the heading a milestone, so rewording the rest of
+    the title leaves the key, and every task filed under it, where it was.
+    """
+    stripped = EMPHASIS_PATTERN.sub("", heading).strip()
+    for pattern in MILESTONE_PATTERNS:
+        matched = pattern.match(stripped)
+        if matched is not None:
+            return KEY_BREAK_PATTERN.sub("-", matched.group(0).lower()).strip("-")
+    return ""
 
 
 def is_open_questions(*, heading: str) -> bool:

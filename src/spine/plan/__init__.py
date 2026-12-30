@@ -54,7 +54,7 @@ def _handle_show(args: argparse.Namespace) -> int:
     if project is None:
         print(f"no project registered under {args.project!r}", file=sys.stderr)
         return EXIT_UNKNOWN_PROJECT
-    state = primary_plan(docs=docs, project_slug=project.slug)
+    state = primary_plan(docs=docs, project_slug=project.slug, plan_path=project.plan_path)
     if not state.has_plan:
         print(f"{project.slug}: no document states a plan", file=sys.stderr)
         return EXIT_OK

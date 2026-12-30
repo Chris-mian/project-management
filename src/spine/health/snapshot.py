@@ -58,7 +58,7 @@ def _plan_summary(*, docs, project: Project) -> dict[str, object]:
     from ..plan import build_summary, open_questions_across, primary_plan, still_open
     from ..plan.history import PlanHistoryStore
 
-    state = primary_plan(docs=docs, project_slug=project.slug)
+    state = primary_plan(docs=docs, project_slug=project.slug, plan_path=project.plan_path)
     summary = state.as_dict()
     try:
         history = tuple(

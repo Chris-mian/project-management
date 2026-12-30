@@ -20,12 +20,16 @@ from .api import (
     decide_payload,
     decisions_payload,
     pick_payload,
+    project_page_payload,
+    project_plan_doc_payload,
     projects_payload,
     proposals_payload,
     sessions_payload,
     steer_payload,
     task_add_payload,
     task_go_payload,
+    task_milestone_payload,
+    task_milestones_payload,
     task_say_payload,
     task_state_payload,
     tasks_payload,
@@ -69,6 +73,10 @@ TASK_ADD_PATH = "/api/task/add"
 TASK_GO_PATH = "/api/task/go"
 TASK_STATE_PATH = "/api/task/state"
 TASK_SAY_PATH = "/api/task/say"
+PROJECT_PAGE_PATH = "/api/project"
+PROJECT_PLAN_DOC_PATH = "/api/project/plan-doc"
+TASK_MILESTONES_PATH = "/api/task-milestones"
+TASK_MILESTONE_PATH = "/api/task/milestone"
 REVIEWS_PAGE_PATH = "/reviews"
 REVIEWS_PATH = "/api/reviews"
 REVIEW_DECISION_PATH = "/api/review/comment/decision"
@@ -104,6 +112,8 @@ MUTATING_PATHS = frozenset(
         TASK_GO_PATH,
         TASK_STATE_PATH,
         TASK_SAY_PATH,
+        TASK_MILESTONE_PATH,
+        PROJECT_PLAN_DOC_PATH,
     }
     | REVIEW_MUTATING_PATHS
 )
@@ -121,6 +131,9 @@ PRIORITY_PARAM = "priority"
 UPDATED_AT_PARAM = "updated_at"
 CARD_MARK_PARAM = "card_mark"
 TEXT_PARAM = "text"
+SLUG_PARAM = "slug"
+MILESTONE_PARAM = "milestone"
+PLAN_DOC_PARAM = "plan_doc"
 DECISION_PARAM = "decision"
 EVENT_PARAM = "event"
 PAUSED_PARAM = "paused"
@@ -254,6 +267,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if parsed.path == TASKS_PATH:
             self._send_json(status=HTTP_OK, payload=tasks_payload())
             return
+        if parsed.path == TASK_MILESTONES_PATH:
+            self._send_json(status=HTTP_OK, payload=task_milestones_payload())
+            return
+        if parsed.path == PROJECT_PAGE_PATH:
+            slug = (parse_qs(parsed.query).get(SLUG_PARAM) or [""])[0]
+            self._send_json(status=HTTP_OK, payload=project_page_payload(slug=slug))
+            return
         if parsed.path in MUTATING_PATHS:
             self._send_json(
                 status=HTTP_METHOD_NOT_ALLOWED,
@@ -360,6 +380,16 @@ def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
         return task_state_payload(
             task_id=_first(params=params, name=ID_PARAM),
             action=_first(params=params, name=ACTION_PARAM),
+        )
+    if path == PROJECT_PLAN_DOC_PATH:
+        return project_plan_doc_payload(
+            slug=_first(params=params, name=SLUG_PARAM),
+            plan_doc=_first(params=params, name=PLAN_DOC_PARAM),
+        )
+    if path == TASK_MILESTONE_PATH:
+        return task_milestone_payload(
+            task_id=_first(params=params, name=ID_PARAM),
+            milestone=_first(params=params, name=MILESTONE_PARAM),
         )
     if path == TASK_SAY_PATH:
         return task_say_payload(

@@ -63,7 +63,11 @@ REGISTRY_KEY_AUTHORS = "authors"
 REGISTRY_KEY_AREA = "area"
 REGISTRY_KEY_PRIORITY = "priority"
 REGISTRY_KEY_TARGET = "target"
+# The document a project's milestones are read from, as a path under its docs dir.
+REGISTRY_KEY_PLAN_DOC = "plan_doc"
 REGISTRY_BARE_KEY_EXTRA_CHARS = "-_"
+REGISTRY_LOCK_SUFFIX = ".lock"
+REGISTRY_TEMP_SUFFIX = ".tmp"
 
 REPO_MATCH_CONFIDENCE = 0.6
 BRANCH_PREFIX_MATCH_CONFIDENCE = 0.5
@@ -247,9 +251,7 @@ ENTRY_SLUG_ALLOWED_EXTRA = "-"
 MIN_ENTRY_TITLE_TERM_LENGTH = 4
 MIN_ENTRY_MATCH_TERMS = 1
 
-SEGMENTED_DOC_KINDS: frozenset[DocKind] = frozenset(
-    {DocKind.DECISION_LOG, DocKind.OPEN_QUESTIONS}
-)
+SEGMENTED_DOC_KINDS: frozenset[DocKind] = frozenset({DocKind.DECISION_LOG, DocKind.OPEN_QUESTIONS})
 
 CLASSIFIER_MODEL_ID = "claude-opus-5"
 CLASSIFIER_EFFORT = "low"
@@ -351,6 +353,15 @@ COLLISION_MAX_REPORTED = 10
 DECISION_REVIEW_MAX_SHOWN = 8
 DECISIONS_DB_FILE_NAME = "decisions.sqlite3"
 PLAN_DONE_WEIGHT = 10
+# Shapes of a milestone target that state a year, after commas become spaces.
+PLAN_TARGET_DATE_FORMATS: tuple[str, ...] = (
+    "%b %d %Y",
+    "%B %d %Y",
+    "%d %b %Y",
+    "%d %B %Y",
+)
+# Appended to a milestone key a document uses twice, with its count.
+PLAN_KEY_SEPARATOR = "-"
 HEALTH_DUPLICATE_BODY_OVERLAP = 0.5
 MAX_PHRASING_SENTENCE_CHARS = 300
 ONBOARDING_STALE_ENTRY_DAYS = 30
@@ -486,6 +497,12 @@ TASK_SOURCES: tuple[str, ...] = (
 TASK_FIELD_PRIORITY = "priority"
 TASK_FIELD_DUE = "due"
 TASK_FIELD_AREA = "area"
+# The key of the milestone a task belongs to, as its project's plan document names it.
+TASK_FIELD_MILESTONE = "milestone"
+# The milestone value that keeps a task out of every milestone, whatever its ticket says.
+TASK_MILESTONE_NONE = "none"
+# What a request sends to clear the field, so the task's ticket places it again. Never stored.
+TASK_MILESTONE_BY_TICKET = "auto"
 TASK_PRIORITY_URGENT = "urgent"
 TASK_PRIORITY_HIGH = "high"
 TASK_PRIORITY_NORMAL = "normal"

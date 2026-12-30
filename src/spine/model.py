@@ -100,6 +100,14 @@ class Project:
     area: str | None = None
     priority: str | None = None
     target: str | None = None
+    # The document milestones are read from, as a path under docs_dir. Unset, the
+    # document recording the most finished work is used, and that can change.
+    plan_doc: str | None = None
+
+    @property
+    def plan_path(self) -> Path | None:
+        """The pinned plan document's full path, or None when none is pinned."""
+        return self.docs_dir / self.plan_doc if self.plan_doc else None
 
 
 @dataclass(frozen=True, slots=True)

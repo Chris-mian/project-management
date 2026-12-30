@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from . import page_parts
+
 PAGE_TITLE = "spine"
 
 _STYLE = """
@@ -124,6 +126,9 @@ button:hover{opacity:.92}
 .a-none{border:1px dashed var(--rule);color:var(--faint)}
 .proj{border:1px solid var(--rule);color:var(--muted)}
 .adhoc{border:1px dashed var(--rule);color:var(--faint)}
+.pcell{display:inline-flex;gap:5px;align-items:center}
+[data-project]{cursor:pointer}
+[data-project]:hover{color:var(--accent)}
 .links{display:flex;gap:5px;overflow:hidden}
 .lin{background:var(--linear-bg);color:var(--linear)}
 .prc{background:var(--sunk);color:var(--ink)}
@@ -313,7 +318,9 @@ function showView(name,filter){
   document.querySelectorAll('.nav').forEach(b=>b.setAttribute('aria-current',
     b.dataset.show===name&&(name!=='tasks'||b.dataset.filter===taskFilter)?'page':'false'));
   try{localStorage.setItem(VIEW_STATE_KEY,JSON.stringify([shownView,taskFilter]))}catch(e){}
-  if(name==='tasks')renderTasks();else closeTask();
+  // An open panel is read again from the rows this view has, so a row only another view had
+  // closes it rather than staying on screen.
+  if(name==='tasks'){renderTasks();if(selectedTask)renderTaskPanel()}else closeTask();
 }
 document.getElementById('rail').addEventListener('click',ev=>{
   const b=ev.target.closest('[data-show]');if(b)showView(b.dataset.show,b.dataset.filter);
@@ -375,6 +382,10 @@ function dueCell(iso){const [text,tone]=dueLabel(iso);return el('span','due '+to
 // ---- the task board -------------------------------------------------------------------------
 // Rows come from /api/tasks, the same data as `spine taskboard --json`.
 let boardData={groups:[],projects:[]},selectedTask=null;
+// What a page part adds: rows the task panel can open, chips beside a row's project,
+// blocks in the task panel, what to redraw when the selection changes, what to refetch
+// after a task write.
+const pageHooks={rows:[],chips:[],panel:[],redraw:[],reload:[]};
 let groupBy='area',sortBy='due';
 const TASK_GO_STEPS=['saved','card_ready'];
 const TASK_CLOSED_STEPS=['done','dropped'];
@@ -398,7 +409,7 @@ async function taskAct(path,fields){
   try{
     const j=await postForm(path,fields).then(r=>r.json());
     if(j.error){alert(j.error);return false}
-    await keepingScroll(()=>Promise.all([loadTasks(),loadTodos()]));
+    await keepingScroll(()=>Promise.all([loadTasks(),loadTodos(),...pageHooks.reload.map(f=>f())]));
     return true;
   }catch(e){alert(e.message);return false}
 }
@@ -596,10 +607,13 @@ function taskRow(t){
   if(startsOpen&&t.request)title.append(el('span','said',t.request));
   const project=projectNamed(t.goal);
   const projectChip=t.goal?el('span','chip proj',project?project.name:t.goal):el('span','chip adhoc',AD_HOC);
+  if(t.goal)projectChip.dataset.project=t.goal;
+  const projectCell=el('span','pcell');
+  projectCell.append(projectChip,...pageHooks.chips.map(f=>f(t)).filter(Boolean));
   const [stateText,stateTone]=taskState(t);
   const state=el('span','st '+stateTone);state.title=t.status;
   state.append(el('span','dot'),el('span',null,stateText));
-  row.append(priorityCell(t.priority),el('span','kid',t.id),title,areaChip(t.area),projectChip,
+  row.append(priorityCell(t.priority),el('span','kid',t.id),title,areaChip(t.area),projectCell,
     linkChips(t),dueCell(t.due),state,taskMainActions(t)||el('span'));
   row.addEventListener('click',()=>openTask(t.id));
   row.addEventListener('keydown',ev=>{if(ev.key==='Enter')openTask(t.id)});
@@ -637,7 +651,8 @@ function projectHead(slug,rows){
   const line=el('div','subgh');
   if(!slug){line.append(el('b',null,'Ad hoc'),el('span',null,'· not part of a project'));return line}
   const p=projectNamed(slug);
-  line.append(el('b',null,p?p.name:slug),el('span',null,'· project'));
+  const name=el('b',null,p?p.name:slug);name.dataset.project=slug;
+  line.append(name,el('span',null,'· project'));
   if(p&&p.priority)line.append(priorityCell(p.priority));
   if(p&&p.target){const [text,tone]=dueLabel(p.target);
     line.append(el('span','due '+tone,'target '+shortDate(p.target)+' ('+text.replace('due ','')+')'))}
@@ -707,15 +722,19 @@ function taskStats(j){
 }
 
 // ---- the task panel -------------------------------------------------------------------------
-function findTask(id){return [...openRows(),...doneRows()].find(t=>t.id===id)}
+// A view's own rows come first: they are the ones on screen, and the ones the click was on.
+function findTask(id){
+  return [...pageHooks.rows.flatMap(f=>f()),...openRows(),...doneRows()].find(t=>t.id===id);
+}
 
 function openTask(id){
-  selectedTask=id;renderTaskPanel();renderTasks();
+  selectedTask=id;renderTaskPanel();renderTasks();pageHooks.redraw.forEach(f=>f());
 }
 function closeTask(){
   selectedTask=null;document.getElementById('detail').hidden=true;
   document.getElementById('main').classList.remove('has-detail');
   if(shownView==='tasks')renderTasks();
+  pageHooks.redraw.forEach(f=>f());
 }
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&selectedTask)closeTask()});
 
@@ -745,7 +764,8 @@ function renderTaskPanel(){
    // With no card yet, what was typed is the task, so it stays open.
    (t.card?taskFold:taskSection)(taskSaidLabel(t),t.request),
    ...(t.result_files||[]).map(f=>taskFold('file · '+f.name,f.text||f.path)),
-   t.step==='needs_you'&&!(t.questions||[]).length?null:taskFold('what is missing',t.missing)]
+   t.step==='needs_you'&&!(t.questions||[]).length?null:taskFold('what is missing',t.missing),
+   ...pageHooks.panel.map(f=>f(t))]
     .filter(Boolean).forEach(n=>body.append(n));
   body.append(taskFacts(t),taskActions(t));
   swapIn(panel,[head,body]);
@@ -981,7 +1001,7 @@ function decisionRows(decisions,total,capped){
 function planBlock(plan){
   const s=plan.summary||{};
   const box=el('div','plan');
-  box.append(el('p','eyebrow','where this sits'));
+  box.append(el('p','eyebrow','what the plan document says'));
   box.append(el('div','pheadline',s.headline||''));
   if(plan.item_count){
     const bar=el('div','pbar');
@@ -1024,7 +1044,8 @@ function corpusDetails(p){
 function projectCard(p,todoCount){
   const b=projectNamed(p.slug)||{open:0,done:0,waiting_on_you:0};
   const card=el('section','pcard');
-  const head=el('h3');head.append(el('span','dot '+(b.area||'none')),el('span',null,p.name));
+  const name=el('span',null,p.name);name.dataset.project=p.slug;
+  const head=el('h3');head.append(el('span','dot '+(b.area||'none')),name);
   head.append(b.linear_project?el('span','chip lin','◆ '+b.linear_project):el('span','chip missing','no Linear project'));
   card.append(head);
   const line=el('div','pline');
@@ -1071,7 +1092,7 @@ function projectOption(slug){
   option.value=slug;option.textContent=slug;return option;
 }
 
-let projectData=null;
+let projectData=null,projectsLoad=0;
 function renderProjects(){
   if(!projectData)return;
   const counts=todoData.project_counts||{};
@@ -1080,9 +1101,12 @@ function renderProjects(){
 
 async function loadProjects(){
   const host=document.getElementById('projects');
+  const load=++projectsLoad;
   try{
     const r=await fetch('/api/projects');
     const j=await r.json();
+    // A later call has started: its answer is the newer one, so this one is dropped.
+    if(load!==projectsLoad)return;
     if(j.error){swapIn(host,el('p','err',j.error));return}
     if(!j.projects.length){swapIn(host,el('p','err',
       'No projects registered. Run: spine registry add <slug> --docs-dir <path>'));return}
@@ -1096,7 +1120,9 @@ async function loadProjects(){
     renderProjects();
     if(keptProject)sel.value=keptProject;
     if(keptTodoProject)todoSel.value=keptTodoProject;
-  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
+  }catch(e){
+    if(load===projectsLoad)swapIn(host,el('p','err','Could not reach the server: '+e.message));
+  }
 }
 
 // ---- proposals, decisions, collisions -------------------------------------------------------
@@ -1303,53 +1329,74 @@ def _nav(*, label: str, show: str, filter_key: str = "", counter: str = "", dot:
     )
 
 
+def _task_navs() -> tuple[str, ...]:
+    """The task filters and the areas."""
+    return (
+        _nav(label="All open", show="tasks", filter_key="all", counter="n-all"),
+        _nav(label="Waiting on me", show="tasks", filter_key="you", counter="n-you"),
+        _nav(label="Due this week", show="tasks", filter_key="week", counter="n-week"),
+        '  <div class="railhead">Area</div>',
+        _nav(
+            label="Platform work",
+            show="tasks",
+            filter_key="platform",
+            counter="n-platform",
+            dot="platform",
+        ),
+        _nav(
+            label="My workflow",
+            show="tasks",
+            filter_key="workflow",
+            counter="n-workflow",
+            dot="workflow",
+        ),
+        _nav(
+            label="Personal",
+            show="tasks",
+            filter_key="personal",
+            counter="n-personal",
+            dot="personal",
+        ),
+        _nav(
+            label="No area", show="tasks", filter_key="none", counter="n-none", dot="none"
+        ).replace('class="nav"', 'class="nav" id="nav-none" hidden'),
+    )
+
+
+def _workspace_navs() -> tuple[str, ...]:
+    """The other views, under their heading."""
+    return (
+        '  <div class="railhead">Workspace</div>',
+        _nav(label="Projects", show="projects", counter="n-projects"),
+        _nav(label="Todos", show="todos", counter="n-todos"),
+        _nav(label="Done this week", show="tasks", filter_key="done", counter="n-done"),
+        _nav(label="Decisions", show="review", counter="n-review"),
+        '<a class="nav" href="/reviews">PR reviews<span class="n" id="n-prreviews"></span></a>',
+        _nav(label="Sessions", show="sessions", counter="n-sessions"),
+        _nav(label="Selection preview", show="preview"),
+    )
+
+
 def _rail() -> str:
-    """The left rail: task filters, areas, then the other views."""
+    """The left rail: task filters, areas, then the other views; parts add their own entries."""
     return "\n".join(
         (
             '<nav class="rail" id="rail" aria-label="Views">',
             '  <div class="brand">spine <button type="button" class="theme" id="theme">'
             + "Dark</button></div>",
             '  <a id="pending" class="pending" href="#proposals-card" hidden></a>',
-            _nav(label="All open", show="tasks", filter_key="all", counter="n-all"),
-            _nav(label="Waiting on me", show="tasks", filter_key="you", counter="n-you"),
-            _nav(label="Due this week", show="tasks", filter_key="week", counter="n-week"),
-            '  <div class="railhead">Area</div>',
-            _nav(
-                label="Platform work",
-                show="tasks",
-                filter_key="platform",
-                counter="n-platform",
-                dot="platform",
-            ),
-            _nav(
-                label="My workflow",
-                show="tasks",
-                filter_key="workflow",
-                counter="n-workflow",
-                dot="workflow",
-            ),
-            _nav(
-                label="Personal",
-                show="tasks",
-                filter_key="personal",
-                counter="n-personal",
-                dot="personal",
-            ),
-            _nav(
-                label="No area", show="tasks", filter_key="none", counter="n-none", dot="none"
-            ).replace('class="nav"', 'class="nav" id="nav-none" hidden'),
-            '  <div class="railhead">Workspace</div>',
-            _nav(label="Projects", show="projects", counter="n-projects"),
-            _nav(label="Todos", show="todos", counter="n-todos"),
-            _nav(label="Done this week", show="tasks", filter_key="done", counter="n-done"),
-            _nav(label="Decisions", show="review", counter="n-review"),
-            '<a class="nav" href="/reviews">PR reviews<span class="n" id="n-prreviews"></span></a>',
-            _nav(label="Sessions", show="sessions", counter="n-sessions"),
-            _nav(label="Selection preview", show="preview"),
+            *page_parts.nav_entries(first=True),
+            *_task_navs(),
+            *_workspace_navs(),
+            *page_parts.nav_entries(first=False),
             "</nav>",
         )
     )
+
+
+def page_script() -> str:
+    """The base script followed by every part's script, as the page carries it."""
+    return _SCRIPT + page_parts.scripts()
 
 
 _TASKS_VIEW = """
@@ -1468,17 +1515,17 @@ def render_page() -> str:
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{PAGE_TITLE}</title>
-<style>{_STYLE}</style>
+<style>{_STYLE}{page_parts.styles()}</style>
 </head>
 <body>
 {_rail()}
 <main class="main" id="main">
 {_TASKS_VIEW}
 {_TODOS_VIEW}
-{_OTHER_VIEWS}
+{_OTHER_VIEWS}{page_parts.views()}
 </main>
 <aside class="detail" id="detail" aria-label="Task" hidden></aside>
-<script>{_SCRIPT}</script>
+<script>{page_script()}</script>
 </body>
 </html>
 """

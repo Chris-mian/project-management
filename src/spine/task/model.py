@@ -19,6 +19,7 @@ from ..constants import (
     TASK_FIELD_AREA,
     TASK_FIELD_DUE,
     TASK_FIELD_ID,
+    TASK_FIELD_MILESTONE,
     TASK_FIELD_PRIORITY,
     TASK_FIELDS,
     TASK_GO_BY_VALUES,
@@ -108,6 +109,7 @@ ALLOWED_VALUES: dict[str, tuple[str, ...]] = {
     TASK_FIELD_AREA: ("", *TASK_AREAS),
 }
 DUE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+MILESTONE_KEY_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
 class TaskParseError(ValueError):
@@ -156,6 +158,8 @@ def validate_field(*, key: str, value: str) -> None:
         )
     if key == TASK_FIELD_DUE and value and not DUE_PATTERN.match(value):
         raise InvalidTaskValueError(f"due must be a YYYY-MM-DD date, not {value!r}")
+    if key == TASK_FIELD_MILESTONE and value and not MILESTONE_KEY_PATTERN.match(value):
+        raise InvalidTaskValueError(f"milestone must be a key such as m2 or phase-1, not {value!r}")
     if not KEY_PATTERN.match(f"{key}:"):
         raise InvalidTaskValueError(f"{key!r} is not a valid front matter key")
 
@@ -256,6 +260,11 @@ class Task:
     def area(self) -> str:
         """platform, workflow or personal; "" when the task does not say."""
         return self.field(key=TASK_FIELD_AREA)
+
+    @property
+    def milestone(self) -> str:
+        """The key of the milestone the task was filed under; "" when it was not."""
+        return self.field(key=TASK_FIELD_MILESTONE)
 
     @property
     def ticket(self) -> str:
