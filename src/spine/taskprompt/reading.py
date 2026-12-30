@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from ..constants import (
@@ -9,8 +10,19 @@ from ..constants import (
     TASK_PROMPT_CONFUSION_PHRASES,
     TASK_PROMPT_FEEDBACK_PREFIX,
     TASK_PROMPT_GO_PHRASES,
+    TASK_PROMPT_MACHINE_TAGS,
     TASK_PROMPT_REWRITE_TRIGGER,
     TASK_PROMPT_WAIVE_PHRASE,
+)
+
+# A block opened by one of the machine tags, up to its closing tag. A block that never closes
+# runs to the end: losing words Chris typed after it costs a repeat, while reading a peer's
+# words as his could record a go he never gave.
+MACHINE_BLOCK_PATTERN = re.compile(
+    r"<(?P<tag>"
+    + "|".join(re.escape(tag) for tag in TASK_PROMPT_MACHINE_TAGS)
+    + r")\b[^>]*>.*?(?:</(?P=tag)\s*>|\Z)",
+    re.DOTALL | re.IGNORECASE,
 )
 
 
@@ -38,6 +50,11 @@ class PromptReading:
         return self.confusion_phrase
 
 
+def typed_text(*, prompt: str) -> str:
+    """The prompt without the blocks a program wrote (a peer session's message, a notice)."""
+    return MACHINE_BLOCK_PATTERN.sub(" ", prompt)
+
+
 def _flat_lower(*, text: str) -> str:
     return " ".join(text.lower().split())
 
@@ -61,7 +78,8 @@ def _is_go(*, flat: str) -> bool:
 
 
 def read_prompt(*, prompt: str) -> PromptReading:
-    """Decide what the prompt asks for. Prefixes and phrases ignore case."""
+    """Decide what the words Chris typed ask for. Prefixes and phrases ignore case."""
+    prompt = typed_text(prompt=prompt)
     for prefix, source in TASK_PROMPT_CAPTURE_PREFIXES.items():
         text = _after_prefix(prompt=prompt, prefix=prefix)
         if text is not None:

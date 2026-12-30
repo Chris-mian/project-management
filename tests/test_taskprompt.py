@@ -169,6 +169,47 @@ def test_go_phrases(prompt: str, is_go: bool) -> None:
     assert read_prompt(prompt=prompt).is_go is is_go
 
 
+PEER_MESSAGE = (
+    '<cross-session-message from="bridge:abc" from-name="worker">\n'
+    + "  The board is up to date. Two tasks have no card yet. Approved by review.\n"
+    + "</cross-session-message>"
+)
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        PEER_MESSAGE,
+        '<cross-session-message from="x">go ahead, no card',
+        "<task-notification>later: clean up</task-notification>",
+        "<System-Reminder>what do you mean, no card</System-Reminder >",
+        '<pasted_content id="7">card: wrong plan\nno card</pasted_content>',
+    ],
+)
+def test_words_a_program_wrote_ask_nothing_of_the_ledger(prompt: str) -> None:
+    reading = read_prompt(prompt=prompt)
+    assert not reading.waives
+    assert not reading.is_go
+    assert reading.capture_source is None
+    assert reading.feedback_text is None
+    assert reading.confusion_phrase is None
+
+
+def test_words_chris_typed_around_a_program_block_still_count() -> None:
+    assert read_prompt(prompt="go ahead\n" + PEER_MESSAGE).is_go
+    assert read_prompt(prompt=PEER_MESSAGE + "\nno card for this one").waives
+    assert not read_prompt(prompt=PEER_MESSAGE + "\nthanks").waives
+    late = read_prompt(prompt=PEER_MESSAGE + "\nlater: tidy the hook")
+    assert (late.capture_source, late.capture_text) == ("later", "tidy the hook")
+
+
+def test_a_peer_message_does_not_waive_the_session_task() -> None:
+    task_id = big_card_ready_task()
+    handle(payload=payload(PEER_MESSAGE))
+    assert not SessionTasks().is_waived(session_id=SESSION)
+    assert stored(task_id).waived == ""
+
+
 def test_question_mark_alone_versus_in_a_sentence() -> None:
     assert read_prompt(prompt=" ? ").asks_rewrite
     assert not read_prompt(prompt="why? because").asks_rewrite

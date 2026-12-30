@@ -622,6 +622,16 @@ TASK_PROMPT_CAPTURE_PREFIXES: dict[str, str] = {
 TASK_PROMPT_FEEDBACK_PREFIX = "card:"
 TASK_PROMPT_GO_PHRASES: tuple[str, ...] = ("go", "go ahead", "yes go", "approved")
 TASK_PROMPT_WAIVE_PHRASE = "no card"
+# Blocks in a prompt that a program wrote, not Chris: a peer session's message, a notice,
+# pasted text. The ledger never reads a go, a waiver or a capture out of them.
+TASK_PROMPT_MACHINE_TAGS: tuple[str, ...] = (
+    "cross-session-message",
+    "task-notification",
+    "system-reminder",
+    "pasted_content",
+    "side-sessions-event",
+    "ci-monitor-event",
+)
 TASK_PROMPT_REWRITE_TRIGGER = "?"
 TASK_PROMPT_CONFUSION_PHRASES: tuple[str, ...] = (
     "what do you mean",
