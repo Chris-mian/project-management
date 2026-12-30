@@ -481,9 +481,13 @@ def _apply_owner_answer(*, task: Task, number: int, answer: str) -> Task:
         if not task.go_by:
             answered = answered.with_fields(fields={"step": task.step})
         return add_message(task=answered, author=AUTHOR_YOU, text=answer)
-    if not (task.go_by and is_runner_carried(task=task)):
-        # A session reads its answers under Needs you; before go there is no run to resume.
+    if not is_runner_carried(task=task):
+        # A session reads its answers under Needs you.
         return answered
+    if not task.go_by:
+        # No run to resume: a carded task waits for go again once nothing is left to answer.
+        is_settled = task.has_card and answered.step == TASK_STEP_WORKING
+        return answered.with_fields(fields={"step": TASK_STEP_CARD_READY}) if is_settled else answered
     message = answer_message(brief=brief, answer=answer)
     return add_message(task=answered, author=AUTHOR_YOU, text=message)
 

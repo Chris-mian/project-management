@@ -699,7 +699,8 @@ def test_an_answer_to_a_sessions_own_question_does_not_replace_its_card(
     assert main(["task", "answer", "--id", task_id, "--n", "1", "--text", "use staging"]) == 0
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     task = _stored(task_id=task_id)
-    assert (task.card, task.step) == ("Goal: mine", "working")
+    # The runner's marks make it the runner's card, so with no go it waits for one again.
+    assert (task.card, task.step) == ("Goal: mine", "card_ready")
     assert not launcher.started and not unread(task=task)
 
 

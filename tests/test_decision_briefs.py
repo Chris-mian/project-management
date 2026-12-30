@@ -57,7 +57,7 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _card_ready() -> str:
     """A carded task the runner carries, waiting for go."""
     task_id = TaskStore().add(title="Pick a store", request="Pick a store", source="t").task_id
-    fields = {"run": "background", "kind": "doc", "step": "card_ready"}
+    fields = {"run": "background", "kind": "doc", "step": "card_ready", "session_claim": ""}
     TaskStore().edit(
         task_id=task_id,
         message="card",
@@ -447,3 +447,17 @@ def test_a_reopened_task_waits_for_a_new_go_before_an_answer_restarts_it(
     launcher = FakeLauncher()
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert not launcher.started
+
+
+def test_answering_the_last_question_before_go_puts_go_back_on_the_board() -> None:
+    task_id = _card_ready()
+    _ask(task_id=task_id, question="Weekly breakdown?")
+    brief = _only_open(task_id=task_id)
+    assert _stored(task_id=task_id).step == "needs_you"
+    task_answer_payload(
+        task_id=task_id, brief_id=brief.brief_id, revision=brief.revision, answer="yes"
+    )
+    task = _stored(task_id=task_id)
+    assert task.step == "card_ready" and not unread(task=task)
+    assert main(["task", "go", "--id", task_id, "--by", "cli"]) == 0
+    assert _stored(task_id=task_id).step == "go"
