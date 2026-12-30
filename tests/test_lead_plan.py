@@ -319,3 +319,126 @@ def test_manifest_prints_checked_json(
     assert main(["lead", "manifest", "--project", SLUG, "--milestone", "milestone-1"]) == 0
     printed = json.loads(capsys.readouterr().out)
     assert printed["version"] == 1 and printed["tasks"][1]["depends_on"] == ["switch"]
+
+
+# ---- review follow-ups --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "front",
+    [
+        "---\nproject: relay\nstatus: approved\nstatus: draft\n---\n",
+        "---\nproject: relay\nstatus: draft\nnot a field line\n---\n",
+        "---\nproject: relay\nstatus: draft\n\n# body\n\n---\nmore\n",
+        "no front matter at all\n",
+    ],
+)
+def test_a_plan_whose_front_matter_cannot_be_trusted_is_never_replaced(
+    front: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path))
+    path = plan_path(project=SLUG, milestone="milestone-1")
+    path.parent.mkdir(parents=True)
+    path.write_text(front, encoding="utf-8")
+    with pytest.raises(PlanLockedError, match="unreadable"):
+        write_plan_file(plan=_plan(), made_at="x")
+    assert path.read_text(encoding="utf-8") == front
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["## Extra heading", "```spine-manifest", "> quoted", "1. listed", "- bullet", "~~~"],
+)
+def test_model_text_cannot_change_the_plan_structure(text: str) -> None:
+    payload = json.loads(_answer())
+    payload["summary"] = text
+    payload["risks"] = [{"risk": text, "mitigation": text}]
+    payload["decided"] = [{"decision": f"see `{text}`", "why": text}]
+    plan = parse_plan(payload=json.dumps(payload), facts=_facts())
+    rendered = render_plan_file(plan=plan, made_at="x")
+    headings = [line for line in rendered.splitlines() if line.startswith("## ")]
+    assert headings == [
+        "## Dates", "## Deliverables", "## Risks", "## Open questions", "## Needs your decision",
+        "## Decided by the lead", "## Alternatives", "## Outside the brief", "## Manifest",
+    ]
+    assert len(read_manifest(text=rendered).tasks) == 2
+    lines = rendered.splitlines()
+    before_manifest = lines[: lines.index("## Manifest")]
+    starts = ("```", "~~~", ">", "#", "1.", "- ")
+    entries = [line for line in before_manifest[10:] if line not in headings]
+    assert not any(line.removeprefix("- ").startswith(starts) for line in entries)
+
+
+def test_a_manifest_shown_inside_another_fence_does_not_count() -> None:
+    block = render_plan_file(plan=_plan(), made_at="x")
+    sample = "````markdown\n```spine-manifest\n{}\n```\n````\n"
+    assert len(read_manifest(text=sample + block).tasks) == 2
+    with pytest.raises(ManifestError, match="found 0"):
+        read_manifest(text=sample)
+
+
+def test_a_second_manifest_indented_a_little_counts_as_a_second_block() -> None:
+    block = render_plan_file(plan=_plan(), made_at="x")
+    with pytest.raises(ManifestError, match="found 2"):
+        read_manifest(text=block + "\n  ```spine-manifest\n  {}\n  ```\n")
+
+
+def test_a_boolean_version_is_refused() -> None:
+    text = render_plan_file(plan=_plan(), made_at="x").replace('"version": 1', '"version": true')
+    with pytest.raises(ManifestError, match="version"):
+        read_manifest(text=text)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("needs_decision", ["Increase the budget?"]),
+        ("risks", [{"risk": None, "mitigation": "x"}]),
+        ("risks", [{"risk": {"a": 1}, "mitigation": "x"}]),
+        ("summary", None),
+    ],
+)
+def test_an_entry_outside_the_schema_refuses_the_plan(field: str, value: object) -> None:
+    payload = json.loads(_answer())
+    payload[field] = value
+    with pytest.raises(PlanResponseError):
+        parse_plan(payload=json.dumps(payload), facts=_facts())
+
+
+def test_the_real_client_is_built_without_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+    retrying = SimpleNamespace(with_options=lambda **options: seen.update(options) or "no-retry")
+    monkeypatch.setattr("spine.lead.client.load_anthropic_client", lambda: retrying)
+    assert AnthropicLead()._ensure_client() == "no-retry"
+    assert seen == {"max_retries": 0}
+
+
+def _facts_from(*, body: str):
+    doc = Doc(
+        doc_id=f"{SLUG}:README", path=Path("README.md"), kind=DocKind.ROLLOUT,
+        read_when=ReadWhen.IN_AREA, title="README.md", body=body, project_slug=SLUG,
+    )
+    view = project_view(
+        project=Project(slug=SLUG, name="Relay", docs_dir=Path(".")),
+        tasks=(), plan=plan_in(doc=doc), now=NOW,
+    )
+    return milestone_facts(view=view, key=view.milestones[0].milestone.key, docs=(doc,), now=NOW)
+
+
+FENCED_EXAMPLE = (
+    "## Milestone 1 — One switch", "```", "## Example", "```", "- [ ] keep this line",
+    "## Milestone 2 — Routes", "- [ ] Move route A",
+)
+DEEPER_MILESTONE = ("## M1 — One switch", "- [ ] Build it", "### M2 — Routes", "- [ ] Move route A")
+
+
+def test_a_heading_inside_a_fence_does_not_end_the_section() -> None:
+    section = _facts_from(body="\n".join(FENCED_EXAMPLE)).section_text
+    assert "keep this line" in section and "## Example" in section
+    assert "Move route A" not in section
+
+
+def test_a_deeper_milestone_heading_still_ends_the_section() -> None:
+    facts = _facts_from(body="\n".join(DEEPER_MILESTONE))
+    assert facts.key == "m1"
+    assert "Build it" in facts.section_text and "Move route A" not in facts.section_text

@@ -13,18 +13,23 @@ EXIT_UNKNOWN_PROJECT = 4
 
 
 def _facts_for(*, project_slug: str, milestone: str, now: datetime):
-    """The milestone's facts, or None after saying why on stderr."""
-    from ..taskboard.project import _docs_of, load_project_view
+    """The milestone's facts from one read of the project, or None after saying why."""
+    from ..taskboard.board import _registered_projects
+    from ..taskboard.project import _all_tasks, _docs_of, _plan_in, project_view
     from .facts import UnknownMilestoneError, milestone_facts
 
-    view = load_project_view(slug=project_slug, now=now)
-    if view is None:
+    projects, _ = _registered_projects()
+    project = next((known for known in projects if known.slug == project_slug), None)
+    if project is None:
         print(f"no project registered under {project_slug!r}", file=sys.stderr)
         return None
-    from ..registry import load_registry
-
-    project = load_registry().get(project_slug)
-    docs = _docs_of(project=project) if project is not None else ()
+    docs = _docs_of(project=project)
+    view = project_view(
+        project=project,
+        tasks=_all_tasks(projects=projects),
+        plan=_plan_in(project=project, docs=docs),
+        now=now,
+    )
     try:
         return milestone_facts(view=view, key=milestone, docs=docs, now=now)
     except UnknownMilestoneError as error:

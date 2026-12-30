@@ -8,6 +8,7 @@ from datetime import datetime
 
 from ..constants import LEAD_SECTION_MAX_LINES, TASK_CLOSED_STEPS
 from ..model import Doc
+from ..plan.lines import plan_lines
 from ..taskboard.project import MilestoneGroup, ProjectView
 
 HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]")
@@ -66,25 +67,35 @@ def _heading_level(*, line: str) -> int:
     return len(match.group(1)) if match is not None else 0
 
 
-def _section_end(*, lines: list[str], start: int) -> int:
-    """The line after the section: the next heading at the milestone's level or above."""
-    level = _heading_level(line=lines[start]) if start < len(lines) else 0
-    for index in range(start + 1, len(lines)):
-        found = _heading_level(line=lines[index])
+def _section_end(*, body: str, start: int, later_milestones: tuple[int, ...]) -> int:
+    """The 1-based line that ends the section: the next milestone, else the next heading at the
+    milestone's level or above outside a fenced block, else the end of the document."""
+    stated = dict(plan_lines(body=body))
+    last = len(body.splitlines())
+    level = _heading_level(line=stated.get(start, ""))
+    for number in range(start + 1, last + 1):
+        if number in later_milestones:
+            return number
+        found = _heading_level(line=stated.get(number, ""))
         if found and (not level or found <= level):
-            return index
-    return len(lines)
+            return number
+    return last + 1
 
 
-def section_text(*, docs: tuple[Doc, ...], group: MilestoneGroup) -> str:
-    """The plan document's own lines for this milestone, up to its next sibling heading."""
+def section_text(*, docs: tuple[Doc, ...], group: MilestoneGroup, view: ProjectView) -> str:
+    """The plan document's own lines for this milestone, up to where the next part begins."""
     doc = next((doc for doc in docs if doc.doc_id == group.milestone.doc_id), None)
     if doc is None:
         return ""
-    lines = doc.body.splitlines()
-    start = max(group.milestone.line - 1, 0)
-    end = min(_section_end(lines=lines, start=start), start + LEAD_SECTION_MAX_LINES)
-    return "\n".join(lines[start:end]).strip()
+    start = group.milestone.line
+    later = tuple(
+        other.milestone.line
+        for other in view.milestones
+        if other.milestone.doc_id == doc.doc_id and other.milestone.line > start
+    )
+    end = min(_section_end(body=doc.body, start=start, later_milestones=later),
+              start + LEAD_SECTION_MAX_LINES)
+    return "\n".join(doc.body.splitlines()[start - 1 : end - 1]).strip()
 
 
 def milestone_facts(
@@ -109,5 +120,5 @@ def milestone_facts(
         ),
         tasks=tuple(_task_line(row=row) for row in group.rows),
         waiting_on_chris=_waiting_lines(group=group),
-        section_text=section_text(docs=docs, group=group),
+        section_text=section_text(docs=docs, group=group, view=view),
     )
