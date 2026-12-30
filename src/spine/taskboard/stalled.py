@@ -28,6 +28,7 @@ from ..constants import (
     TASK_STALL_UNTIMED,
 )
 from ..task.model import Task
+from ..taskrun.constants import GO_BY_SESSION
 
 if TYPE_CHECKING:
     from .board import BoardRow
@@ -51,6 +52,17 @@ class BriefingLine:
 
 def _is_approved(*, task: Task) -> bool:
     return task.is_open and (bool(task.go_by) or task.step in TASK_STALL_STEPS)
+
+
+def can_resume(*, task: Task) -> bool:
+    """Whether Home's Resume can hand the task to the runner: a card and a go given outside a
+    session. Work the autonomy rule started has no go, and is left to the task panel."""
+    return (
+        task.is_open
+        and task.has_card
+        and bool(task.go_by)
+        and not task.go_by.startswith(GO_BY_SESSION)
+    )
 
 
 def owner_session(*, task: Task) -> str:
@@ -208,6 +220,7 @@ __all__ = [
     "SECTION_WAITS",
     "BriefingLine",
     "briefing_lines",
+    "can_resume",
     "ended_sessions",
     "last_line",
     "lines_from_rows",

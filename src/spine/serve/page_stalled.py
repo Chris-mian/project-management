@@ -19,14 +19,17 @@ function stalledWhy(t){
   return quiet+(t.last_line?' · last: '+t.last_line:'');
 }
 
-// An open question is the one thing to answer; otherwise resume it or close it.
+// An open question is the one thing to answer; otherwise resume it (or open it, when the runner
+// cannot take it as it stands) or close it.
 function stalledItem(t){
   const item=el('div','hitem hstall');item.append(homeTitle(t),el('span','meta',stalledWhy(t)));
   const briefs=t.briefs||[];
   if(briefs.length){item.append(taskBrief(t,briefs[0]));return item}
   const acts=el('span','acts');
-  acts.append(taskButton('Resume',()=>taskAct('/api/task/resume',{id:t.id,updated_at:t.updated_at})),
-    taskButton('Close',taskSetState(t,'done')));
+  const resume=t.resumable?
+    taskButton('Resume',()=>taskAct('/api/task/resume',{id:t.id,updated_at:t.updated_at})):
+    taskButton('Open',()=>{showView('tasks','all');openTask(t.id)});
+  acts.append(resume,taskButton('Close',taskSetState(t,'done')));
   acts.firstChild.className='main';
   item.append(acts);
   return item;

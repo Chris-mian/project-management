@@ -396,3 +396,16 @@ def test_the_morning_says_how_many_task_files_could_not_be_read(tmp_path: Path) 
     )
     assert sender.sent == ["1 task files could not be read; what they hold is missing here (see Home)."]
     assert load_state(path=state).digest_day == NOW.date().isoformat()
+
+
+def test_rule_started_work_is_stalled_but_opened_not_resumed() -> None:
+    rule_started = _task(task_id="T1", step="working", hours_ago=30).with_section(
+        name="Card", text="Goal: x"
+    )
+    approved = _task(task_id="T2", step="working", hours_ago=30, go_by=GO_BY).with_section(
+        name="Card", text="Goal: x"
+    )
+    board = build_board(tasks=[rule_started, approved], now=NOW)
+    assert _row(board, "T1").stalled and not _row(board, "T1").resumable
+    assert _row(board, "T2").resumable
+    assert "taskButton('Open'" in render_page()
