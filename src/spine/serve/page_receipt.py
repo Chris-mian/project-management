@@ -112,7 +112,7 @@ const receiptReload=()=>keepingScroll(()=>
 // A cheap local check runs every few seconds and decides from the board on screen whether a
 // read is due, so a fresh go is watched at once. While a receipt is awaited the task repo's
 // sync is asked for RECEIPT_SYNC_WAIT_MS before the read, so the read finds the answer.
-let receiptReadAt=Date.now(),receiptSyncedAt=0,receiptBusy=false;
+let receiptReadAt=Date.now(),receiptSyncedAt=0,receiptBusy=false,receiptReloadOpen=false;
 // Ask for the sync, giving up at the deadline: the request is aborted, so a hung one neither
 // holds a connection nor stops the next cycle from asking again.
 async function receiptSync(){
@@ -125,7 +125,9 @@ async function receiptSync(){
 }
 
 async function receiptCheck(){
-  if(receiptBusy||document.hidden||!receiptWatched().length)return;
+  // With nothing in flight the board is still read at the slow cadence, so a go given
+  // elsewhere (the command line, another tab) is seen without a click.
+  if(receiptBusy||document.hidden)return;
   const now=Date.now(),due=receiptReadAt+receiptDelay();
   const isAwaited=receiptAwaited().length>0;
   receiptBusy=true;
@@ -138,7 +140,11 @@ async function receiptCheck(){
       receiptSyncedAt=Date.now();
     }else if(hasSynced?now>=receiptSyncedAt+RECEIPT_SYNC_WAIT_MS:now>=due){
       receiptReadAt=now;
-      await receiptWithin(receiptReload());
+      // A read still out from an earlier cycle is not stacked on: no second one is started.
+      if(!receiptReloadOpen){
+        receiptReloadOpen=true;
+        await receiptWithin(receiptReload().finally(()=>{receiptReloadOpen=false}));
+      }
     }
   }catch(e){}finally{receiptBusy=false}
 }

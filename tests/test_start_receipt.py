@@ -190,7 +190,8 @@ def test_the_page_shows_the_receipt_and_reloads_while_one_is_awaited() -> None:
     assert "The runner has not picked it up yet." in page
     assert "taskAct('/api/task/kick',{id:t.id})" in page
     assert "fetch('/api/task/sync',{method:'POST',signal:stop.signal," in page
-    assert "if(receiptBusy||document.hidden||!receiptWatched().length)return;" in page
+    assert "if(receiptBusy||document.hidden)return;" in page
+    assert "if(!receiptReloadOpen){" in page
     assert "setInterval(receiptCheck,RECEIPT_CHECK_MS);" in page
     # A request that never answers holds the timer for at most one deadline.
     assert "await receiptWithin(receiptReload());" in page
