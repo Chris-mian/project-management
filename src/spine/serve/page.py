@@ -585,7 +585,8 @@ function taskMessages(t){
 
 // One line to send the task more: Enter or Send posts it, and the draft survives a reload.
 function taskReply(t){
-  if(TASK_CLOSED_STEPS.includes(t.step))return null;
+  // A task the rule closed takes a reply, which reopens it.
+  if(TASK_CLOSED_STEPS.includes(t.step)&&!(t.decided&&t.decided.closed))return null;
   const form=el('form','kreply');form.dataset.replyFor=t.id;
   const box=document.createElement('input');
   box.placeholder=TASK_REPLY_HINT;box.setAttribute('aria-label','Message to '+t.id);

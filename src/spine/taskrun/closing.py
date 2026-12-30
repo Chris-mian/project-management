@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from ..constants import (
     TASK_SECTION_RESULT,
     TASK_STEP_DONE,
+    TASK_STEP_DROPPED,
     TASK_STEP_IN_REVIEW,
 )
 from ..task.decision_briefs import open_briefs
@@ -25,7 +26,9 @@ from .constants import (
     CLOSED_BY_RULE_EVENT,
     FIELD_CLOSED_BY,
     FIELD_CLOSED_SEEN,
+    FIELD_OWNER_CLOSED,
     FIELD_RULE_RESULT,
+    OWNER_DISPOSITION_EVENT,
     REOPENED_BY_REPLY_EVENT,
     RULE_RESULT_DIGEST_HEX,
     RULE_RESULT_TEMPLATE,
@@ -41,11 +44,12 @@ def result_digest(*, task: Task) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:RULE_RESULT_DIGEST_HEX]
 
 
-def with_rule_result(*, task: Task) -> Task:
+def with_rule_result(*, task: Task, has_result: bool) -> Task:
     """The task with the evidence a close by rule needs, when the rule's own work just finished
-    with a result to review; otherwise with no evidence, so nothing older can close it."""
+    with a result of its own to review; otherwise with no evidence, so nothing older closes it."""
     is_closable = (
-        is_rule_started(task=task)
+        has_result
+        and is_rule_started(task=task)
         and task.step == TASK_STEP_IN_REVIEW
         and not task.pr
         and not open_briefs(task=task)
@@ -98,13 +102,38 @@ def closed_by_rule(*, task: Task, days: int) -> Task:
     ).with_log_entry(event=CLOSED_BY_RULE_EVENT.format(days=days))
 
 
+def owner_disposition(*, task: Task) -> str:
+    """The step of the owner's own Done or Drop on a task the rule closed, or empty."""
+    if task.field(key=FIELD_CLOSED_BY) != CLOSED_BY_RULE:
+        return ""
+    step = task.field(key=FIELD_OWNER_CLOSED).partition(" ")[0]
+    return step if step in (TASK_STEP_DONE, TASK_STEP_DROPPED) else ""
+
+
+def with_owner_disposition(*, task: Task) -> Task:
+    """A rule close merged with the owner's own Done or Drop: his stands."""
+    step = owner_disposition(task=task)
+    return task.with_fields(fields={"step": step, FIELD_CLOSED_BY: ""}).with_log_entry(
+        event=OWNER_DISPOSITION_EVENT.format(step=step)
+    )
+
+
 def is_objected(*, task: Task) -> bool:
-    """Whether a task the rule closed has an owner message the close did not cover. Evidence
-    that cannot be read counts as an objection."""
+    """Whether a task the rule closed has anything the close did not cover: an owner message,
+    another result, a pull request, a go or an open question. Unreadable evidence counts."""
     if task.step != TASK_STEP_DONE or task.field(key=FIELD_CLOSED_BY) != CLOSED_BY_RULE:
         return False
+    if owner_disposition(task=task):
+        return False
     evidence = _evidence(task=task)
-    return evidence is None or owner_message_count(task=task) > evidence[2]
+    if evidence is None:
+        return True
+    _, digest, count = evidence
+    return (
+        owner_message_count(task=task) > count
+        or digest != result_digest(task=task)
+        or bool(task.pr or task.go_by or open_briefs(task=task))
+    )
 
 
 def reopened(*, task: Task) -> Task:

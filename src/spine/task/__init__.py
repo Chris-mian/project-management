@@ -310,6 +310,19 @@ def _handle_card(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def settled_fields(*, step: str) -> dict[str, object]:
+    """Fields the owner's own move to `step` writes: a Done or Drop is recorded as his, so a
+    close by rule never overrides it, and a move back to saved clears the old go."""
+    from ..taskrun.constants import FIELD_CLOSED_BY, FIELD_OWNER_CLOSED, OWNER_CLOSED_TEMPLATE
+
+    if step in (TASK_STEP_DONE, TASK_STEP_DROPPED):
+        return {
+            FIELD_OWNER_CLOSED: OWNER_CLOSED_TEMPLATE.format(step=step, at=now_stamp()),
+            FIELD_CLOSED_BY: "",
+        }
+    return back_to_saved(step=step)
+
+
 def back_to_saved(*, step: str) -> dict[str, object]:
     """A task moved back to saved waits for a new go: the old go, or the rule's start, is
     cleared with it."""
@@ -366,6 +379,8 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
     if args.step in (TASK_STEP_GO, TASK_STEP_DONE):
         check_no_required_open(task=task, action=args.step)
     task = task.with_fields(fields=updates)
+    if args.step in (TASK_STEP_DONE, TASK_STEP_DROPPED) and not was_done:
+        task = task.with_fields(fields=settled_fields(step=args.step))
     if args.step == TASK_STEP_NEEDS_YOU and task.open_question_count == 0:
         raise InvalidTaskValueError(NEEDS_YOU_WITHOUT_QUESTION.format(task_id=task.task_id))
     if was_done and task.step == TASK_STEP_DONE:
@@ -545,7 +560,7 @@ def _settle(
         if step == TASK_STEP_DONE:
             check_no_required_open(task=task, action="done")
         fields = {"step": step, "owner": ""} if clear_owner else {"step": step}
-        return task.with_fields(fields={**fields, **back_to_saved(step=step)}).with_log_entry(
+        return task.with_fields(fields={**fields, **settled_fields(step=step)}).with_log_entry(
             event=event
         )
 

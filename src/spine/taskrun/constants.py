@@ -143,5 +143,9 @@ RULE_RESULT_DIGEST_HEX = 12
 FIELD_CLOSED_BY = "closed_by"
 CLOSED_BY_RULE = "rule"
 FIELD_CLOSED_SEEN = "closed_seen"
+# The owner's own Done or Drop, with when: it always wins over a close by rule.
+FIELD_OWNER_CLOSED = "owner_closed"
+OWNER_CLOSED_TEMPLATE = "{step} {at}"
+OWNER_DISPOSITION_EVENT = "the owner's own {step} kept over the close by rule"
 CLOSED_BY_RULE_EVENT = "closed by rule after {days} quiet days"
 REOPENED_BY_REPLY_EVENT = "reopened: a reply came after the close by rule"

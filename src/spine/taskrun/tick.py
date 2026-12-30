@@ -56,7 +56,14 @@ from .api import (
     is_runner_carried,
 )
 from .autonomy import is_rule_started, rule_resume_refusal, rule_start_refusal
-from .closing import close_refusal, closed_by_rule, is_objected, reopened
+from .closing import (
+    close_refusal,
+    closed_by_rule,
+    is_objected,
+    owner_disposition,
+    reopened,
+    with_owner_disposition,
+)
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     BACKLOG_QUIET_HOURS,
@@ -730,8 +737,19 @@ class Runner:
                 report.note(text=f"{task.task_id}: {GO_OUTDATED_EVENT}")
 
     def _reopen_objected(self, *, report: TickReport) -> None:
-        """A task the rule closed goes back to review when a reply came after the close."""
+        """A task the rule closed goes back to review when anything came after the close, and
+        keeps the owner's own Done or Drop where a merge brought one in."""
         for task in self.store.all():
+            if owner_disposition(task=task):
+                self._edit_quietly(
+                    task_id=task.task_id,
+                    message="owner's own close kept",
+                    change=lambda current: with_owner_disposition(task=current)
+                    if owner_disposition(task=current)
+                    else current,
+                    report=report,
+                )
+                continue
             if not is_objected(task=task):
                 continue
             self._edit_quietly(
@@ -755,9 +773,13 @@ class Runner:
                 continue
 
             def change(current: Task) -> Task:
-                if close_refusal(task=current, autonomy=autonomy, now=self.clock()):
+                # The settings on disk now: the rule may have been removed during the pass.
+                fresh = self._settings_now()
+                if fresh is None or not fresh.is_enabled_here or fresh.autonomy.rule is None:
                     return current
-                return closed_by_rule(task=current, days=rule.close_after_days)
+                if close_refusal(task=current, autonomy=fresh.autonomy, now=self.clock()):
+                    return current
+                return closed_by_rule(task=current, days=fresh.autonomy.rule.close_after_days)
 
             if self._edit_quietly(
                 task_id=task.task_id, message="closed by rule", change=change, report=report
