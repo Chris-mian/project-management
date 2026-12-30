@@ -8,11 +8,11 @@ file is only what a session gets wrong when nobody tells it.
 - New change, new worktree from the latest `origin/main`. Never edit in the primary checkout.
 - This repo is public. No company names, internal project names or people's names from work in
   code, tests, commit messages or PR text.
-- A task on the board comes first: `spine task current --session <session id>` shows the
-  session's task. In an attended session the task gate (`hooks/spine-task-gate.sh`) refuses
-  edits until the task is on record: a tiny task passes straight away, a small one once its card
-  is on file, a big one only after a go. A card also fails while a document its project marks as
-  a must-read has not been read. A session that is not attended is warned, not stopped.
+- A task on the board comes first. `spine task current --session <session id>` shows the task
+  saved for the session; the gate uses `SPINE_TASK_ID` instead when it is set. The task gate
+  (`hooks/spine-task-gate.sh`) can refuse an edit until that task is on record: a tiny task
+  passes straight away, a small one needs its card on file, a big one also needs a go. README,
+  "The gate", says which sessions it stops and which it only warns.
 
 ## Code
 
@@ -26,8 +26,9 @@ file is only what a session gets wrong when nobody tells it.
   (`serve/page_part.py`, registered in `serve/page_parts.py`), not by editing the base page. The
   base script exposes `pageHooks` (`rows`, `chips`, `where`, `panel`, `redraw`, `reload`).
   `/reviews` is a separate page with its own renderer; a `PagePart` does not reach it.
-- A loader on the main dashboard never empties its container before a fetch; it swaps the new
-  content in with one `replaceChildren`. A test refuses the literal `textContent=''` in the page.
+- A loader that refreshes the view already on screen does not empty its container before the
+  fetch; it swaps the new content in with one `replaceChildren`. A test refuses the literal
+  `textContent=''` in the page.
 
 ## Tests and lint
 
