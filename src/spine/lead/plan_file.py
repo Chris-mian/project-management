@@ -24,7 +24,8 @@ from .model import SECTIONS, LeadPlan
 FRONT_MATTER_FENCE = "---"
 FRONT_MATTER_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(.*)$")
 ENTRY_JOINER = " — "
-BLOCK_START = re.compile(r"^([#>+*=|~-]|\d+[.)])")
+BLOCK_START = re.compile(r"^[#>+*=|~-]")
+ORDERED_MARKER = re.compile(r"^(\d{1,9})([.)])(?=\s|$)")
 
 
 class PlanLockedError(RuntimeError):
@@ -99,7 +100,9 @@ def read_plan_file(*, path: Path) -> PlanFile | None:
 def inline_text(*, text: str) -> str:
     """Model text as one Markdown line that cannot open a heading, list, quote, fence or HTML."""
     flat = " ".join(text.split()).replace("\\", "\\\\").replace("`", "\\`").replace("<", "\\<")
-    return f"\\{flat}" if BLOCK_START.match(flat) else flat
+    if BLOCK_START.match(flat):
+        return f"\\{flat}"
+    return ORDERED_MARKER.sub(lambda match: f"{match.group(1)}\\{match.group(2)}", flat, count=1)
 
 
 def _section_lines(*, plan: LeadPlan) -> list[str]:

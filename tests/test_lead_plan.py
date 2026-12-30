@@ -369,12 +369,12 @@ def test_model_text_cannot_change_the_plan_structure(text: str) -> None:
     assert not any(line.removeprefix("- ").startswith(starts) for line in entries)
 
 
-def test_a_manifest_shown_inside_another_fence_does_not_count() -> None:
+def test_a_manifest_shown_inside_another_fence_is_refused() -> None:
     block = render_plan_file(plan=_plan(), made_at="x")
     sample = "````markdown\n```spine-manifest\n{}\n```\n````\n"
-    assert len(read_manifest(text=sample + block).tasks) == 2
-    with pytest.raises(ManifestError, match="found 0"):
-        read_manifest(text=sample)
+    for text in (sample + block, sample):
+        with pytest.raises(ManifestError, match="times"):
+            read_manifest(text=text)
 
 
 def test_a_second_manifest_indented_a_little_counts_as_a_second_block() -> None:
@@ -519,3 +519,63 @@ def test_a_number_too_long_to_decode_is_a_manifest_error() -> None:
     text = render_plan_file(plan=_plan(), made_at="x").replace('"order": 1', '"order": ' + "9" * 5000, 1)
     with pytest.raises(ManifestError, match="not JSON"):
         read_manifest(text=text)
+
+
+# ---- review follow-ups, round 3 -------------------------------------------------------------
+
+
+def test_a_renamed_task_field_on_disk_is_refused_not_defaulted() -> None:
+    text = render_plan_file(plan=_plan(), made_at="x").replace('"depends_on": [\n        "switch"', '"dependsOn": [\n        "switch"')
+    assert '"dependsOn"' in text
+    with pytest.raises(ManifestError, match="keys differ"):
+        read_manifest(text=text)
+
+
+def test_a_closing_fence_with_a_no_break_space_does_not_close() -> None:
+    block = render_plan_file(plan=_plan(), made_at="x")
+    with pytest.raises(ManifestError):
+        read_manifest(text="```text\n```\u00a0\n" + block)
+
+
+def test_a_second_manifest_in_a_quote_or_list_is_counted() -> None:
+    block = render_plan_file(plan=_plan(), made_at="x")
+    for extra in ("\n> ```spine-manifest\n> {}\n> ```\n", "\n- ```spine-manifest\n  {}\n  ```\n"):
+        with pytest.raises(ManifestError, match="times"):
+            read_manifest(text=block + extra)
+
+
+def test_a_card_that_spells_a_fence_round_trips() -> None:
+    payload = json.loads(_answer())
+    payload["tasks"][0]["card"] = "see ```spine-manifest and ~~~ here"
+    plan = parse_plan(payload=json.dumps(payload), facts=_facts())
+    manifest = read_manifest(text=render_plan_file(plan=plan, made_at="x"))
+    assert manifest.tasks[0].card == "see ```spine-manifest and ~~~ here"
+
+
+def test_an_unpaired_surrogate_is_refused_by_both_readers() -> None:
+    payload = json.loads(_answer())
+    payload["tasks"][0]["card"] = "\ud800"
+    with pytest.raises(PlanResponseError):
+        parse_plan(payload=json.dumps(payload), facts=_facts())
+    payload = json.loads(_answer())
+    payload["summary"] = "\ud800"
+    with pytest.raises(PlanResponseError):
+        parse_plan(payload=json.dumps(payload), facts=_facts())
+    text = render_plan_file(plan=_plan(), made_at="x").replace("Problem: p.", "\\ud800", 1)
+    with pytest.raises(ManifestError, match="cannot be written"):
+        read_manifest(text=text)
+
+
+@pytest.mark.parametrize(
+    ("text", "written"),
+    [
+        ("3.14 days", "3.14 days"),
+        ("1. listed", "1\\. listed"),
+        ("2) listed", "2\\) listed"),
+        ("x\\<y", "x\\\\\\<y"),
+    ],
+)
+def test_model_text_is_escaped_only_where_markdown_needs_it(text: str, written: str) -> None:
+    from spine.lead.plan_file import inline_text
+
+    assert inline_text(text=text) == written

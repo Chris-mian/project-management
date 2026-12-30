@@ -94,11 +94,19 @@ def check_shape(*, value: object, schema: dict[str, object], where: str) -> None
         check_shape(value=value[key], schema=inner, where=f"{where}.{key}")
 
 
+def _encodable(*, text: str, where: str) -> str:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as cause:
+        raise PlanResponseError(f"{where} holds text that cannot be written") from cause
+    return text
+
+
 def _cell(*, entry: object, name: str, column: str) -> str:
     value = entry.get(column) if isinstance(entry, dict) else None
     if not isinstance(value, str):
         raise PlanResponseError(f"{name}.{column} must be text in every entry")
-    return " ".join(value.split())
+    return " ".join(_encodable(text=value, where=f"{name}.{column}").split())
 
 
 def _section_rows(*, decoded: dict[str, object], name: str, columns: tuple[str, ...]):
@@ -117,7 +125,7 @@ def _summary(*, decoded: dict[str, object]) -> str:
     summary = decoded.get(SUMMARY_FIELD)
     if not isinstance(summary, str):
         raise PlanResponseError("summary must be text")
-    return summary.strip()
+    return _encodable(text=summary, where="summary").strip()
 
 
 def parse_plan(*, payload: str, facts: MilestoneFacts) -> LeadPlan:
