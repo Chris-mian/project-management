@@ -200,6 +200,14 @@ def test_a_fence_four_spaces_in_inside_a_list_item_closes_and_work_after_it_coun
     assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship (REL-30)", "m1")]
 
 
+def test_a_deeper_fence_inside_a_top_level_example_does_not_close_it() -> None:
+    lines = ("## M1 — Build", "  ```markdown", "    ```sh", "    echo ready", "    ```",
+             "## M2 — Example", "- [x] Sample checkbox", "  ```", "## M3 — Release", "- [ ] Ship")
+    plan = plan_in(doc=_doc(body="\n".join(lines)))
+    assert [milestone.key for milestone in plan.milestones] == ["m1", "m3"]
+    assert [(item.title, item.milestone_key) for item in plan.items] == [("Ship", "m3")]
+
+
 def test_four_spaces_in_outside_a_list_is_code_not_a_fence() -> None:
     lines = ("## M1 — Build", "", "- Setup", "", "```sh", "echo ready", "```", "",
              "    ```markdown", "", "## M2 — Ship", "- [ ] Ship")
