@@ -117,12 +117,12 @@ function renderHome(){
   const doneLink=el('button','hmore',done+' done this week');doneLink.type='button';
   doneLink.addEventListener('click',()=>showView('tasks','done'));
   parts.push(doneLink);
-  if(!tasksShown){
+  // Like the task list, a failed read shows only the error: no stale buttons to press.
+  if(!tasksShown||boardError){
     swapIn(document.getElementById('home-body'),
       [el('p',boardError?'err':'meta',boardError||'Reading the board…')]);
     return;
   }
-  if(boardError)parts.unshift(el('p','err',boardError+' What follows is from the last read.'));
   if((boardData.problems||[]).length)
     parts.unshift(el('p','err',boardData.problems.length+' task files could not be read; '+
       'the lists below leave them out.'));

@@ -43,7 +43,7 @@ def test_an_answer_box_keeps_its_focus_across_a_redraw() -> None:
 def test_home_says_when_the_board_could_not_be_read() -> None:
     page = render_page()
     assert "function boardFailed(host,message)" in page
-    assert "boardError+' What follows is from the last read.'" in page
+    assert "if(!tasksShown||boardError){" in page
     assert "boardError||'Reading the board…'" in page
 
 
