@@ -24,7 +24,16 @@ from ..constants import (
 )
 
 TASK_KEY = re.compile(LEAD_TASK_KEY_PATTERN)
-FENCE_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+MANIFEST_HEADING = "## Manifest"
+FENCE_MARKS = ("```", "~~~")
+# Any fence opener: the writer escapes backticks and tildes in prose, so a plan has none but its own.
+FENCE_START = re.compile(r"^[ \t>*+\-\d.)]*(?:`{3,}|~{3,})")
+OPENER_ANYWHERE = re.compile(rf"(?:`{{3,}}|~{{3,}})[ \t]*{re.escape(LEAD_MANIFEST_FENCE_INFO)}")
+FINAL_BLOCK = re.compile(
+    rf"(?:^|\n){re.escape(MANIFEST_HEADING)}\n\n```{re.escape(LEAD_MANIFEST_FENCE_INFO)}\n"
+    r"(.*)\n```\n?\Z",
+    re.DOTALL,
+)
 # Markdown's own line endings; str.splitlines also splits on U+2028 and others inside JSON text.
 LINE_ENDING = re.compile(r"\r\n|\r|\n")
 # Raw HTML could hide a fence from a Markdown reader; plan files carry none.
@@ -33,8 +42,6 @@ USABLE_KINDS = tuple(kind for kind in TASK_KINDS if kind != TASK_UNSET)
 USABLE_SIZES = tuple(size for size in TASK_SIZES if size != TASK_UNSET)
 TASK_FIELDS = frozenset({"key", "title", "kind", "size", "order", "depends_on", "card", "ticket"})
 MANIFEST_FIELDS = frozenset({"version", "project", "milestone", "tasks"})
-# Closing-fence and info-string blanks as Markdown counts them; str.strip also takes U+00A0.
-MARKDOWN_BLANKS = " \t"
 
 
 class ManifestError(ValueError):
@@ -210,58 +217,38 @@ def manifest_from_dict(*, payload: object) -> Manifest:
     )
 
 
-def _closes(*, line: str, opener: str) -> bool:
-    match = FENCE_LINE.match(line)
-    return (
-        match is not None
-        and match.group(1)[0] == opener[0]
-        and len(match.group(1)) >= len(opener)
-        and not match.group(2).strip(MARKDOWN_BLANKS)
-    )
-
-
-def manifest_bodies(*, text: str) -> list[str]:
-    """The body of every fenced block whose info string is the manifest's, as Markdown reads them."""
-    bodies: list[str] = []
-    opener = ""
-    body: list[str] | None = None
-    for line in LINE_ENDING.split(text):
-        if opener:
-            if _closes(line=line, opener=opener):
-                if body is not None:
-                    bodies.append("\n".join(body))
-                opener, body = "", None
-            elif body is not None:
-                body.append(line)
-            continue
-        if HTML_LINE.match(line):
-            raise ManifestError("the plan holds raw HTML, which could hide its manifest")
-        match = FENCE_LINE.match(line)
-        if match is None or (match.group(1)[0] == "`" and "`" in match.group(2)):
-            continue
-        opener = match.group(1)
-        is_manifest = match.group(2).strip(MARKDOWN_BLANKS) == LEAD_MANIFEST_FENCE_INFO
-        body = [] if is_manifest else None
-    if body is not None:
-        bodies.append("\n".join(body))
-    return bodies
+def _final_block(*, text: str) -> str:
+    """The JSON of the block that ends the file under the last Manifest heading, as written."""
+    match = FINAL_BLOCK.search(text)
+    if match is None:
+        raise ManifestError(
+            f"the ```{LEAD_MANIFEST_FENCE_INFO} block must end the plan, under {MANIFEST_HEADING!r}"
+        )
+    body = match.group(1)
+    if any(mark in body for mark in FENCE_MARKS):
+        raise ManifestError("the manifest body holds a fence")
+    before = text[: match.start()].split("\n")
+    if any(HTML_LINE.match(line) for line in before):
+        raise ManifestError("the plan holds raw HTML, which could hide its manifest")
+    if any(FENCE_START.match(line) for line in before):
+        raise ManifestError("the plan opens a fence before its manifest, which could hide it")
+    return body
 
 
 def read_manifest(*, text: str) -> Manifest:
-    """The one manifest block in a plan file, checked."""
-    blocks = manifest_bodies(text=text)
-    # Every spelling of the opener anywhere, nested in a list or quote included, must be the block.
-    openers = sum(text.count(f"{mark}{LEAD_MANIFEST_FENCE_INFO}") for mark in ("```", "~~~"))
-    if openers != len(blocks):
-        raise ManifestError(
-            f"the plan names {LEAD_MANIFEST_FENCE_INFO} {openers} times, outside one top-level block"
-        )
-    if len(blocks) != 1:
-        raise ManifestError(
-            f"expected one ```{LEAD_MANIFEST_FENCE_INFO} block, found {len(blocks)}"
-        )
+    """The one manifest in a plan file, checked.
+
+    The manifest is the block the writer puts last: its opener at the start of a line, right
+    under the last Manifest heading. The opener, in any fence length or spacing, may appear
+    nowhere else, so no quote, list or other fence can carry a second one.
+    """
+    normalized = LINE_ENDING.sub("\n", text)
+    found = len(OPENER_ANYWHERE.findall(normalized))
+    if found != 1:
+        raise ManifestError(f"expected one ```{LEAD_MANIFEST_FENCE_INFO} block, found {found}")
+    body = _final_block(text=normalized)
     try:
-        payload = json.loads(blocks[0])
+        payload = json.loads(body)
     except ValueError as cause:
         raise ManifestError(f"the manifest is not JSON: {cause}") from cause
     return manifest_from_dict(payload=payload)

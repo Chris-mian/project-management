@@ -18,13 +18,15 @@ from ..constants import (
     LEAD_PLANS_DIR_NAME,
 )
 from ..paths import tasks_dir
-from .manifest import manifest_block
+from .manifest import MANIFEST_HEADING, manifest_block
 from .model import SECTIONS, LeadPlan
 
 FRONT_MATTER_FENCE = "---"
 FRONT_MATTER_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(.*)$")
 ENTRY_JOINER = " — "
-BLOCK_START = re.compile(r"^[#>+*=|~-]")
+BLOCK_START = re.compile(r"^[#>+*=|\[-]")
+# Characters escaped wherever they stand: code, HTML and strike-through or fence runs.
+INLINE_ESCAPED = ("`", "<", "~")
 ORDERED_MARKER = re.compile(r"^(\d{1,9})([.)])(?=\s|$)")
 
 
@@ -99,7 +101,9 @@ def read_plan_file(*, path: Path) -> PlanFile | None:
 
 def inline_text(*, text: str) -> str:
     """Model text as one Markdown line that cannot open a heading, list, quote, fence or HTML."""
-    flat = " ".join(text.split()).replace("\\", "\\\\").replace("`", "\\`").replace("<", "\\<")
+    flat = " ".join(text.split()).replace("\\", "\\\\")
+    for mark in INLINE_ESCAPED:
+        flat = flat.replace(mark, f"\\{mark}")
     if BLOCK_START.match(flat):
         return f"\\{flat}"
     return ORDERED_MARKER.sub(lambda match: f"{match.group(1)}\\{match.group(2)}", flat, count=1)
@@ -134,7 +138,7 @@ def render_plan_file(*, plan: LeadPlan, made_at: str) -> str:
         "",
         inline_text(text=plan.summary) or "(no summary)",
     ]
-    manifest = ["", "## Manifest", "", manifest_block(manifest=plan.manifest), ""]
+    manifest = ["", MANIFEST_HEADING, "", manifest_block(manifest=plan.manifest), ""]
     return "\n".join(header + _section_lines(plan=plan) + manifest)
 
 
