@@ -469,3 +469,18 @@ def test_a_machine_that_switched_itself_off_does_not_speak_for_the_runner(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(settings), encoding="utf-8")
     assert local_autonomy().rule is None
+
+
+def test_this_machine_switched_off_still_reads_the_remote_runners_rule(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("spine.taskrun.config.machine_name", lambda: "dashboard-box")
+    settings = {
+        "enabled_on": ["dashboard-box", "runner-box"],
+        "autonomy": RULE,
+        "machines": {"dashboard-box": {"enabled_on": []}},
+    }
+    path = isolated_env / "claude-config" / "task-runner.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    assert local_autonomy().rule is not None

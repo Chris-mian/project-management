@@ -6,6 +6,7 @@ terminal, the JSON and the dashboard all show the same thing.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -820,11 +821,24 @@ def _registered_projects() -> tuple[tuple[Project, ...], tuple[str, ...]]:
         return (), (str(error),)
 
 
-def _runner_view(*, text: str, named: tuple[str, ...]) -> RunnerConfig | None:
-    """The settings as the first named machine sees them whose own entry still enables it."""
+def _named_machines(*, text: str) -> tuple[str, ...]:
+    """Every machine the settings name: the shared `enabled_on`, then each machine entry and
+    the machines it enables, before any one machine's override is applied."""
+    raw = json.loads(text)
+    named = list(raw.get("enabled_on") or []) if isinstance(raw, dict) else []
+    entries = raw.get("machines") if isinstance(raw, dict) else None
+    for machine, entry in (entries or {}).items():
+        named.append(machine)
+        if isinstance(entry, dict):
+            named.extend(entry.get("enabled_on") or [])
+    return tuple(dict.fromkeys(name for name in named if isinstance(name, str)))
+
+
+def _runner_view(*, text: str) -> RunnerConfig | None:
+    """The settings as the first named machine sees them whose own entry enables it."""
     from ..taskrun.config import parse_config
 
-    for machine in named:
+    for machine in _named_machines(text=text):
         seen = parse_config(text=text, machine=machine)
         if machine in seen.enabled_on:
             return seen
@@ -840,10 +854,10 @@ def local_autonomy() -> Autonomy:
         config = load_config()
         if config is not None and not config.is_enabled_here:
             text = config_path().read_text(encoding="utf-8")
-            config = _runner_view(text=text, named=config.enabled_on)
+            config = _runner_view(text=text)
             if config is None:
                 return Autonomy(problem="no machine in the runner settings runs the runner")
-    except (RunnerConfigError, OSError) as problem:
+    except (RunnerConfigError, OSError, ValueError) as problem:
         return Autonomy(problem=f"the runner settings cannot be read: {problem}")
     if config is None:
         return Autonomy(problem="this machine has no runner settings")
