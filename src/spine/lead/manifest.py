@@ -36,8 +36,9 @@ FINAL_BLOCK = re.compile(
 )
 # Markdown's own line endings; str.splitlines also splits on U+2028 and others inside JSON text.
 LINE_ENDING = re.compile(r"\r\n|\r|\n")
-# Raw HTML could hide a fence from a Markdown reader; plan files carry none.
-HTML_LINE = re.compile(r"^ {0,3}<")
+# Raw HTML could hide a fence from a Markdown reader; the writer escapes every "<" it writes.
+RAW_ANGLE = re.compile(r"(?<!\\)<")
+BYTE_ORDER_MARK = "\ufeff"
 USABLE_KINDS = tuple(kind for kind in TASK_KINDS if kind != TASK_UNSET)
 USABLE_SIZES = tuple(size for size in TASK_SIZES if size != TASK_UNSET)
 TASK_FIELDS = frozenset({"key", "title", "kind", "size", "order", "depends_on", "card", "ticket"})
@@ -228,7 +229,7 @@ def _final_block(*, text: str) -> str:
     if any(mark in body for mark in FENCE_MARKS):
         raise ManifestError("the manifest body holds a fence")
     before = text[: match.start()].split("\n")
-    if any(HTML_LINE.match(line) for line in before):
+    if any(RAW_ANGLE.search(line) for line in before):
         raise ManifestError("the plan holds raw HTML, which could hide its manifest")
     if any(FENCE_START.match(line) for line in before):
         raise ManifestError("the plan opens a fence before its manifest, which could hide it")
@@ -242,14 +243,14 @@ def read_manifest(*, text: str) -> Manifest:
     under the last Manifest heading. The opener, in any fence length or spacing, may appear
     nowhere else, so no quote, list or other fence can carry a second one.
     """
-    normalized = LINE_ENDING.sub("\n", text)
+    normalized = LINE_ENDING.sub("\n", text.removeprefix(BYTE_ORDER_MARK))
     found = len(OPENER_ANYWHERE.findall(normalized))
     if found != 1:
         raise ManifestError(f"expected one ```{LEAD_MANIFEST_FENCE_INFO} block, found {found}")
     body = _final_block(text=normalized)
     try:
         payload = json.loads(body)
-    except ValueError as cause:
+    except (ValueError, RecursionError) as cause:
         raise ManifestError(f"the manifest is not JSON: {cause}") from cause
     return manifest_from_dict(payload=payload)
 

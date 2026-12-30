@@ -40,7 +40,7 @@ def _facts_for(*, project_slug: str, milestone: str, now: datetime):
 def _handle_plan(args: argparse.Namespace) -> int:
     from ..classify.client import ModelUnavailableError
     from .client import AnthropicLead, PlanResponseError
-    from .plan_file import PlanLockedError, write_plan_file
+    from .plan_file import PlanLockedError, UnsafeNameError, write_plan_file
     from .prompt import lead_prompt
 
     now = datetime.now().astimezone()
@@ -53,7 +53,7 @@ def _handle_plan(args: argparse.Namespace) -> int:
     try:
         plan = AnthropicLead().plan(facts=facts)
         path = write_plan_file(plan=plan, made_at=now.isoformat(timespec="seconds"))
-    except (ModelUnavailableError, PlanResponseError, PlanLockedError) as error:
+    except (ModelUnavailableError, PlanResponseError, PlanLockedError, UnsafeNameError) as error:
         print(f"no plan written: {error}", file=sys.stderr)
         return EXIT_ERROR
     print(path)
@@ -62,9 +62,13 @@ def _handle_plan(args: argparse.Namespace) -> int:
 
 def _handle_manifest(args: argparse.Namespace) -> int:
     from .manifest import ManifestError, read_manifest
-    from .plan_file import plan_path
+    from .plan_file import UnsafeNameError, plan_path
 
-    path = plan_path(project=args.project, milestone=args.milestone)
+    try:
+        path = plan_path(project=args.project, milestone=args.milestone)
+    except UnsafeNameError as error:
+        print(str(error), file=sys.stderr)
+        return EXIT_ERROR
     try:
         manifest = read_manifest(text=path.read_text(encoding="utf-8"))
     except FileNotFoundError:

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from spine.serve.page import render_page
+from spine.serve.page_receipt import START_RECEIPT
 from spine.serve.server import MUTATING_PATHS, TASK_KICK_PATH, TASK_SYNC_PATH
 from spine.task import _apply_card, resync
 from spine.task.merge import merge_task_texts
@@ -214,7 +215,8 @@ def test_the_page_shows_the_receipt_and_reloads_while_one_is_awaited() -> None:
     # A write keeps the board watched for a while, so a stale answer cannot end the polling.
     assert "if(!receiptBusy)receiptWatchUntil=Date.now()+RECEIPT_FAST_FOR_MS;" in page
     assert "load===tasksLoad&&load>tasksShown" in page
-    assert "stalled" not in page.lower()
+    # A go minutes old is "not picked up yet", never stalled; only 24 quiet hours stall work.
+    assert "stalled" not in (START_RECEIPT.script + START_RECEIPT.style).lower()
 
 
 def test_a_new_go_merged_in_while_a_run_works_reads_as_not_seen(tmp_path: Path) -> None:

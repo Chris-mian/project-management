@@ -44,7 +44,13 @@ _SCRIPT = """
 // ---- Home: needs you, running, projects, done this week -------------------------------------
 const HOME_SHOWN_PER_SECTION=12;
 const HOME_RUNNING_STEPS=['go','working'];
-const homeNeeds=()=>openRows().filter(t=>t.waiting_on_you||(t.briefs||[]).length);
+const homeNeeds=()=>openRows().filter(t=>t.waiting_on_you||(t.briefs||[]).length||
+  (t.decided&&t.decided.held));
+// Work the autonomy rule started that Chris has not looked at yet, and work it held back.
+const homeDecided=()=>openRows().concat(doneRows()).filter(t=>t.decided&&
+  ((t.decided.by&&!t.decided.seen)||(!t.decided.current&&t.decided.wait&&t.step==='card_ready')));
+// Sections other parts put above "Needs you": each entry returns one element, or null.
+const homeTop=[];
 pageHooks.redraw.push(()=>{
   setCount('n-home',homeNeeds().length,homeNeeds().some(t=>(t.briefs||[]).some(b=>b.required)));
   if(shownView==='home')renderHome();
@@ -67,6 +73,27 @@ function homeNeedItem(t){
   if(briefs.length)briefs.forEach(b=>item.append(taskBrief(t,b)));
   else{const acts=taskMainActions(t);item.append(acts||el('span','meta',t.status||''))}
   return item;
+}
+
+function homeDecidedItem(t){
+  const item=el('div','hitem');item.append(homeTitle(t));
+  const d=t.decided;
+  if(!d.by){item.append(el('span','meta','Not started by rule: '+d.wait));return item}
+  item.append(el('span','meta','Started by rule with no go ('+d.by+') · '+(t.status||t.step)));
+  const acts=el('span','acts');
+  acts.append(taskButton('OK',()=>taskAct('/api/task/decided',{id:t.id})));
+  if(TASK_CLOSED_STEPS.includes(t.step)){item.append(acts);return item}
+  acts.append(taskButton('Ask to reverse',()=>{
+    if(confirm('Ask '+t.id+' to undo what it did?'))
+      taskAct('/api/task/decided',{id:t.id,reverse:'true'})}));
+  item.append(acts);
+  return item;
+}
+
+function homeDecidedSection(){
+  const box=homeSection('Decided for you',homeDecided(),homeDecidedItem);
+  box.insertBefore(el('p','meta',boardData.autonomy||''),box.children[1]||null);
+  return box;
 }
 
 function homeRunningItem(t){
@@ -114,8 +141,9 @@ function renderHome(){
   const typing=document.activeElement&&document.activeElement.closest?
     document.activeElement.closest('[data-brief-for]'):null;
   const running=openRows().filter(t=>HOME_RUNNING_STEPS.includes(t.step));
-  const parts=[homeSection('Needs you',homeNeeds(),homeNeedItem),
-    homeSection('Running',running,homeRunningItem),homeProjects()];
+  const parts=[...homeTop.map(f=>f()).filter(Boolean),
+    homeSection('Needs you',homeNeeds(),homeNeedItem),
+    homeDecidedSection(),homeSection('Running',running,homeRunningItem),homeProjects()];
   const done=doneRows().length;
   const doneLink=el('button','hmore',done+' done this week');doneLink.type='button';
   doneLink.addEventListener('click',()=>showView('tasks','done'));
