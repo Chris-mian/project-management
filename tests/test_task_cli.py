@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from spine.cli import SUBCOMMAND_MODULES, main
+from spine.task.decision_briefs import briefs_of
 from spine.task.store import SessionTasks, TaskStore
 
 EXIT_UNKNOWN_TASK = 4
@@ -121,7 +122,9 @@ def test_step_ask_answer_feedback(capsys: pytest.CaptureFixture[str]) -> None:
     task = TaskStore().get(task_id="T1")
     assert task.section(name="Result so far") == "half"
     assert task.pr == "u/1"
-    assert task.questions() == ((True, "Which env? — answer: prod"),)
+    assert [(b.question, b.answered, b.answer) for b in briefs_of(task=task)] == [
+        ("Which env?", True, "prod")
+    ]
     assert task.section(name="Feedback").endswith("Done means: too vague")
 
 

@@ -171,6 +171,10 @@ button:hover{opacity:.92}
 .kfacts{font-size:12px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap;word-break:break-all}
 .kfacts a{color:var(--accent)}
 .kreply input{min-width:0}
+.brief{border-left:3px solid var(--rule);padding:4px 0 4px 10px;display:flex;flex-direction:column;
+  gap:6px;margin-top:8px}
+.brief.req{border-left-color:var(--urgent)}
+.brief .acts{display:flex;gap:6px;flex-wrap:wrap}
 
 /* projects */
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px;margin-top:14px}
@@ -425,8 +429,12 @@ const taskSetState=(t,action)=>()=>taskAct('/api/task/state',{id:t.id,action:act
 function taskMainActions(t){
   const acts=el('span','acts'),add=(label,run)=>acts.append(taskButton(label,run));
   // updated_at and card_mark let the server refuse a Go when the card is not the one shown.
-  if(t.step==='card_ready'||(t.step==='saved'&&t.card))
+  if(t.step==='card_ready'||(t.step==='saved'&&t.card)){
     add('Go',()=>taskAct('/api/task/go',{id:t.id,updated_at:t.updated_at,card_mark:t.card_mark}));
+    // A required question is answered before go; the server refuses it too.
+    if((t.briefs||[]).some(b=>b.required)){
+      acts.lastChild.disabled=true;acts.lastChild.title='answer the required question first'}
+  }
   if(t.step==='suggested'){add('Keep',taskSetState(t,'keep'));add('Discard',taskSetState(t,'discard'))}
   if(t.held_commit&&TASK_RESTING_STEPS.includes(t.step)){
     add('Push',()=>taskAct('/api/task/say',{id:t.id,text:'push'}));
@@ -516,9 +524,37 @@ function taskNeeds(t){
     action=t.pr?'Review the pull request, then Done.':'Read the result, then Done.';
   else if(t.step==='needs_you'&&!asks.length)return taskAskless(t.missing);
   else if(asks.length)action='Answer below.';
-  const all=[...asks,...cardAsks].map((q,i)=>(i+1)+'. '+q);
-  const text=[action,all.join('\\n\\n')].filter(Boolean).join('\\n\\n');
-  return taskSection('needs you',text||'Nothing right now.');
+  const briefs=t.briefs||[];
+  const listed=cardAsks.map((q,i)=>(i+1)+'. '+q).join('\\n\\n');
+  const text=[action,listed].filter(Boolean).join('\\n\\n');
+  const box=taskSection('needs you',text||(briefs.length?'Answer below.':'Nothing right now.'));
+  briefs.forEach(b=>box.append(taskBrief(t,b)));
+  return box;
+}
+
+// One question as a brief of at most seven lines, then one click per answer it offers, or a
+// typed answer. The revision lets the server refuse an answer to a question that changed.
+const briefDrafts=new Map();
+function taskBrief(t,b){
+  const box=el('div','brief'+(b.required?' req':''));
+  box.append(el('pre',null,(b.lines||[b.question]).join('\\n')));
+  const send=text=>taskAct('/api/task/answer',{id:t.id,brief:b.id,rev:b.rev,text:text});
+  const acts=el('div','acts');
+  const picks=[...new Set([b.recommendation,...(b.options||[])].filter(Boolean))];
+  picks.forEach(p=>acts.append(taskButton((p===b.recommendation?'Accept: ':'')+p,()=>send(p))));
+  const form=el('form','kreply');
+  const answerBox=document.createElement('input');answerBox.placeholder='or type an answer';
+  answerBox.setAttribute('aria-label','Answer to '+b.question);
+  const key=t.id+' '+b.id;answerBox.value=briefDrafts.get(key)||'';
+  answerBox.addEventListener('input',()=>{
+    answerBox.value?briefDrafts.set(key,answerBox.value):briefDrafts.delete(key)});
+  const answer=document.createElement('button');answer.type='submit';answer.textContent='Answer';
+  form.append(answerBox,answer);
+  form.addEventListener('submit',async ev=>{
+    ev.preventDefault();const text=answerBox.value.trim();
+    if(text&&await send(text))briefDrafts.delete(key)});
+  box.append(acts,form);
+  return box;
 }
 
 // "you said · Dec 7, 5:12 PM · in widgets": when and where the request was typed.

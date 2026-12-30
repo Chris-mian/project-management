@@ -23,6 +23,7 @@ from ..constants import (
     TASK_UNSET,
 )
 from ..task import _apply_answer, _apply_ask
+from ..task.decision_briefs import BriefParts
 from ..task.messages import MESSAGES_READ_FIELD
 from ..task.model import Task
 from ..task.store import TaskStore
@@ -291,19 +292,40 @@ def _with_result(*, task: Task, output: RunOutput) -> Task:
         task = task.with_fields(fields={"pr": pr_url})
     if task.step in TASK_CLOSED_STEPS:
         return task.with_log_entry(event="result arrived after the task closed")
-    if _text(structured=structured, key="outcome") == OUTCOME_DONE:
+    asked = asked_questions(raw=structured.get("questions"))
+    is_done = _text(structured=structured, key="outcome") == OUTCOME_DONE
+    if is_done and not any(parts.required for _, parts in asked):
         return task.with_fields(fields={"step": TASK_STEP_IN_REVIEW}).with_log_entry(
             event=f"background run finished{_cost_note(output=output)}"
         )
-    raw_questions = structured.get("questions")
-    questions = [
-        " ".join(question.split())
-        for question in (raw_questions if isinstance(raw_questions, list) else [])
-        if isinstance(question, str) and question.strip()
-    ] or [WORK_BLOCKED_QUESTION]
-    for question in questions:
-        task = _apply_ask(task=task, question=question)
+    if is_done:
+        asked = [(question, parts) for question, parts in asked if parts.required]
+    for question, parts in asked or [(WORK_BLOCKED_QUESTION, BriefParts())]:
+        task = _apply_ask(task=task, question=question, parts=parts)
     return task.with_log_entry(event=f"background run stopped{_cost_note(output=output)}")
+
+
+def _asked_one(*, item: object) -> tuple[str, BriefParts] | None:
+    """One question from run output: a plain string (older runs) or a brief object."""
+    if isinstance(item, str):
+        return (item, BriefParts()) if item.strip() else None
+    if not isinstance(item, dict) or not str(item.get("question") or "").strip():
+        return None
+    options = item.get("options")
+    return str(item["question"]), BriefParts(
+        recommendation=str(item.get("recommendation") or ""),
+        options=tuple(str(o) for o in options) if isinstance(options, list) else (),
+        if_wrong=str(item.get("if_wrong") or ""),
+        blocks=str(item.get("blocks") or ""),
+        details=str(item.get("details") or ""),
+        required=item.get("required") is True,
+    )
+
+
+def asked_questions(*, raw: object) -> list[tuple[str, BriefParts]]:
+    """The run's questions with their brief parts; anything unreadable is skipped."""
+    items = raw if isinstance(raw, list) else []
+    return [found for item in items if (found := _asked_one(item=item)) is not None]
 
 
 def settle_work(*, store: TaskStore, task_id: str, output: RunOutput) -> Task:

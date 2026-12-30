@@ -33,6 +33,7 @@ from ..constants import (
 )
 from ..model import Project
 from ..paths import tasks_dir, visible_files
+from ..task.decision_briefs import open_briefs
 from ..task.messages import messages, unread
 from ..task.model import Task
 from ..taskrun.api import held_commit, is_backlog_card, is_runner_carried, start_receipt
@@ -163,6 +164,8 @@ class BoardRow:
     card_questions: tuple[str, ...] = ()
     # What the runner did with the go on file, or None when it owes no receipt.
     receipt: dict[str, str] | None = None
+    # The open questions as briefs: id, revision, lines to show, and the one-click answers.
+    briefs: tuple[dict[str, object], ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -207,6 +210,7 @@ class BoardRow:
             "problem": self.problem,
             "card_questions": list(self.card_questions),
             "receipt": self.receipt,
+            "briefs": list(self.briefs),
         }
 
 
@@ -420,7 +424,7 @@ def _machine(*, owner: str) -> str:
 
 
 def _open_questions(*, task: Task) -> tuple[str, ...]:
-    return tuple(text for answered, text in task.questions() if not answered)
+    return tuple(brief.question for brief in open_briefs(task=task))
 
 
 def _missing(*, task: Task) -> str:
@@ -665,6 +669,7 @@ def build_row(*, task: Task, now: datetime, project_area: str = "") -> BoardRow:
         problem=problem_text(task=task),
         card_questions=card_questions(card=task.section(name=TASK_SECTION_CARD)),
         receipt=_receipt(task=task),
+        briefs=tuple(brief.as_dict() for brief in open_briefs(task=task)),
     )
 
 

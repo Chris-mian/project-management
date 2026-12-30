@@ -35,6 +35,7 @@ from ..guard.hardstops import TRUST_FULL, RepoRule
 from ..guard.worker import PHASE_CARD, PHASE_WORK, RunPolicy, hard_stops_logged
 from ..paths import claude_config_dir, task_cards_dir, tasks_dir, visible_files
 from ..task import _apply_ask
+from ..task.decision_briefs import open_required
 from ..task.messages import (
     AUTHOR_YOU,
     MESSAGES_READ_FIELD,
@@ -313,6 +314,9 @@ def plan_for(*, task: Task, config: RunnerConfig, has_session: bool, now: dateti
         # Work never starts without a go on file, whatever step the task says it is at.
         return None
     if _is_go_outdated(task=task):
+        return None
+    if open_required(task=task):
+        # Go may have been given on another machine before a required question reached it.
         return None
     if task.step == TASK_STEP_GO:
         return Plan(task=task, phase=PHASE_WORK, messages=pending)

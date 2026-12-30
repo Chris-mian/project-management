@@ -18,6 +18,7 @@ from ..constants import (
     TASK_STEP_SUGGESTED,
 )
 from ..task import _apply_go as store_apply_go
+from ..task.decision_briefs import check_no_required_open
 from ..task.model import Task
 from ..task.store import TaskStore
 from .board import logged_done_at, parse_stamp
@@ -63,6 +64,8 @@ def _settler(
     def apply(task: Task) -> Task:
         if only_from is not None and task.step != only_from:
             raise WrongStepError(f"{task.task_id} is {task.step}, not {only_from}")
+        if step == TASK_STEP_DONE:
+            check_no_required_open(task=task, action="done")
         fields: dict[str, object] = {"step": step, "owner": ""} if clear_owner else {"step": step}
         return task.with_fields(fields=fields).with_log_entry(event=f"{event} from dashboard")
 
