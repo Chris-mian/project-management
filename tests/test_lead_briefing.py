@@ -70,16 +70,16 @@ def test_a_task_finished_since_yesterday_moved_and_an_older_one_did_not() -> Non
     since = NOW - timedelta(hours=24)
     fresh = _task(task_id="T1", step="done", log=(f"- {RECENT} done",))
     stale = _task(task_id="T2", step="done", log=(f"- {OLD} done",))
-    assert moved_line(task=fresh, since=since) == "T1 finished: title T1"
-    assert moved_line(task=stale, since=since) == ""
+    assert moved_line(task=fresh, since=since, now=NOW) == "T1 finished: title T1"
+    assert moved_line(task=stale, since=since, now=NOW) == ""
 
 
 def test_an_open_task_moved_when_its_last_step_is_recent() -> None:
     since = NOW - timedelta(hours=24)
     moved = _task(task_id="T3", step="in_review", log=(f"- {OLD} step working", f"- {RECENT} step in_review"))
     still = _task(task_id="T4", step="working", log=(f"- {OLD} step working", f"- {RECENT} noted"))
-    assert moved_line(task=moved, since=since) == "T3 now in review: title T3"
-    assert moved_line(task=still, since=since) == ""
+    assert moved_line(task=moved, since=since, now=NOW) == "T3 now in review: title T3"
+    assert moved_line(task=still, since=since, now=NOW) == ""
 
 
 # ---- the whole briefing ---------------------------------------------------------------------
@@ -99,6 +99,7 @@ def test_one_block_per_project_with_waits_moved_and_next() -> None:
         "- Waits on you: T5: Ship it on Friday?",
         "- Moved: T1 finished: title T1",
         "- Next: milestone-1 · T6 title T6",
+        "- Next: 1 more on the board",
     ]
 
 
@@ -183,3 +184,92 @@ def test_the_command_prints_the_briefing(monkeypatch, capsys) -> None:
     monkeypatch.setattr("spine.lead.briefing.morning_briefing", lambda *, now: "Relay\n- Next: x")
     assert main(["lead", "briefing"]) == 0
     assert capsys.readouterr().out == "Relay\n- Next: x\n"
+
+
+# ---- review follow-ups ------------------------------------------------------------------------
+
+
+def test_a_step_change_recorded_by_the_freshness_job_counts_as_moved() -> None:
+    since = NOW - timedelta(hours=24)
+    task = _task(
+        task_id="T8",
+        step="in_review",
+        log=(f"- {OLD} step working", f"- {RECENT} taskfresh: pull request #4 opened; step in_review"),
+    )
+    assert moved_line(task=task, since=since, now=NOW) == "T8 now in review: title T8"
+
+
+def test_a_stamp_after_now_or_before_the_window_is_not_moved() -> None:
+    since = NOW - timedelta(hours=24)
+    later = (NOW + timedelta(hours=1)).isoformat()
+    assert moved_line(
+        task=_task(task_id="T9", step="done", log=(f"- {later} done",)), since=since, now=NOW
+    ) == ""
+
+
+def test_waits_shows_the_question_without_the_brief_metadata() -> None:
+    from spine.task.decision_briefs import BriefParts, brief_text, new_brief_id
+
+    line = brief_text(
+        question="Ship Friday?", parts=BriefParts(recommendation="yes", required=True),
+        brief_id=new_brief_id(),
+    )
+    task = _task(task_id="T5", step="needs_you").with_section(name="Needs you", text=f"- [ ] {line}")
+    assert "- Waits on you: T5: Ship Friday?" in _briefing(tasks=(task,)).splitlines()
+
+
+def test_a_source_item_that_fails_to_read_is_named_and_the_own_waits_stay(monkeypatch) -> None:
+    class Exploding:
+        project_slug = SLUG
+        section = "stalled"
+
+        @property
+        def text(self):
+            raise OSError("gone")
+
+    module = types.ModuleType("exploding_stalled")
+    module.briefing_lines = lambda *, now: (Exploding(),)
+    monkeypatch.setitem(sys.modules, "exploding_stalled", module)
+    tasks = (_task(task_id="T5", step="needs_you").with_section(name="Needs you", text="- [ ] Q?"),)
+    text = _briefing(tasks=tasks, sources=("exploding_stalled:briefing_lines",))
+    assert "exploding_stalled:briefing_lines could not be read: gone" in text
+    assert "- Waits on you: T5: Q?" in text
+
+
+def test_a_source_whose_own_import_is_missing_is_named(monkeypatch) -> None:
+    import importlib
+
+    real = importlib.import_module
+
+    def importing(name, *args, **kwargs):
+        if name == "fake_nested":
+            raise ModuleNotFoundError("No module named 'spine.taskboard.stall'", name="spine.taskboard.stall")
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr("spine.lead.briefing.importlib.import_module", importing)
+    lines, has_run = extra_lines(now=NOW, sources=("fake_nested:briefing_lines",))
+    assert not has_run and "could not be read" in lines[0].text
+
+
+def test_what_could_not_be_read_comes_first_and_is_never_empty() -> None:
+    text = build_briefing(
+        projects=(), tasks=(), plans={}, now=NOW, sources=(),
+        problems=("the project registry: permission denied",),
+    )
+    assert text == "Could not read\n- the project registry: permission denied"
+
+
+def test_one_projects_unreadable_plan_does_not_cost_the_others(monkeypatch) -> None:
+    from spine.lead import briefing
+
+    other = Project(slug="other", name="Other", docs_dir=Path("."))
+
+    def plan_of(*, project):
+        if project.slug == "other":
+            raise UnicodeDecodeError("utf-8", b"x", 0, 1, "bad byte")
+        return _plan()
+
+    monkeypatch.setattr("spine.taskboard.project.plan_of", plan_of)
+    plans, problems = briefing._plans_of(projects=(PROJECT, other))
+    assert set(plans) == {SLUG}
+    assert problems[0].startswith("Other: its plan could not be read")

@@ -726,6 +726,7 @@ BRIEFING_SECTION_CAPS: dict[str, int] = {
 }
 BRIEFING_LINE_CHARS = 140
 BRIEFING_NO_PROJECT = "no project"
+BRIEFING_PROBLEMS_TITLE = "Could not read"
 # Other modules' lines, as `module:function`; a module that is not there is skipped. When one
 # runs, its lines replace the briefing's own waits lines, so a question is never listed twice.
 BRIEFING_EXTRA_SOURCES: tuple[str, ...] = ("spine.taskboard.stalled:briefing_lines",)

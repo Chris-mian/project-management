@@ -10,12 +10,13 @@ import importlib
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from ..constants import (
     BRIEFING_EXTRA_SOURCES,
     BRIEFING_LINE_CHARS,
     BRIEFING_NO_PROJECT,
+    BRIEFING_PROBLEMS_TITLE,
     BRIEFING_SECTION_CAPS,
     BRIEFING_SECTION_LABELS,
     BRIEFING_SECTION_MOVED,
@@ -30,11 +31,13 @@ from ..constants import (
 )
 from ..model import Project
 from ..plan.model import PlanState
+from ..task.decision_briefs import open_briefs
 from ..task.model import Task
 from ..taskboard.board import finished_at, parse_stamp, waits_on_you
 from ..taskboard.project import project_view
 
-LOG_STEP = re.compile(r"^- (\S+) step ([a-z_]+)\s*$")
+# `step X` alone, or as the last clause of an event such as "taskfresh: ...; step in_review".
+LOG_STEP = re.compile(r"^- (\S+) (?:.*; )?step ([a-z_]+)\s*(?:;.*)?$")
 ELLIPSIS = "…"
 
 
@@ -57,35 +60,39 @@ def _clip(*, text: str) -> str:
     return flat[: BRIEFING_LINE_CHARS - 1].rstrip() + ELLIPSIS
 
 
-def _last_step_since(*, task: Task, since: datetime) -> str:
-    """The last `step <name>` the task's log records after `since`; "" when none."""
+def _within(*, stamp: datetime | None, since: datetime, now: datetime) -> bool:
+    return stamp is not None and since <= stamp <= now
+
+
+def _last_step_since(*, task: Task, since: datetime, now: datetime) -> str:
+    """The last `step <name>` the task's log records, when it falls in the window; else ""."""
     for line in reversed(task.section(name=TASK_SECTION_LOG).splitlines()):
         match = LOG_STEP.match(line.strip())
         stamp = parse_stamp(text=match.group(1)) if match is not None else None
         if stamp is not None:
-            return match.group(2) if stamp >= since else ""
+            return match.group(2) if _within(stamp=stamp, since=since, now=now) else ""
     return ""
 
 
-def moved_line(*, task: Task, since: datetime) -> str:
-    """What the task did since `since`, in a few words; "" when it did nothing to report."""
+def moved_line(*, task: Task, since: datetime, now: datetime) -> str:
+    """What the task did between `since` and `now`, in a few words; "" when nothing."""
     if task.step == TASK_STEP_DONE:
-        done = finished_at(task=task)
-        return f"{task.task_id} finished: {task.title}" if done and done >= since else ""
+        is_recent = _within(stamp=finished_at(task=task), since=since, now=now)
+        return f"{task.task_id} finished: {task.title}" if is_recent else ""
     if task.step in TASK_CLOSED_STEPS:
         return ""
-    step = _last_step_since(task=task, since=since)
+    step = _last_step_since(task=task, since=since, now=now)
     return f"{task.task_id} now {step.replace('_', ' ')}: {task.title}" if step else ""
 
 
 def waits_line(*, task: Task) -> str:
-    """The task's first open question, else its title, as one line."""
-    question = next((text for answered, text in task.questions() if not answered), "")
+    """The task's first open question as the board shows it, else its title."""
+    question = next((brief.question for brief in open_briefs(task=task)), "")
     return f"{task.task_id}: {question or task.title}"
 
 
 def next_lines(*, project: Project, tasks: Sequence[Task], plan: PlanState, now: datetime):
-    """The current milestone's next open tasks, else its next open plan items."""
+    """The current milestone's open tasks, then its open plan items; the renderer caps them."""
     view = project_view(project=project, tasks=tasks, plan=plan, now=now)
     current = next((group for group in view.milestones if group.is_current), None)
     if current is None:
@@ -94,13 +101,13 @@ def next_lines(*, project: Project, tasks: Sequence[Task], plan: PlanState, now:
     rows = [row for row in current.rows if row.step not in TASK_CLOSED_STEPS]
     texts = [f"{label} · {row.task_id} {row.title}" for row in rows]
     texts += [f"{label} · {item.title}" for item in current.open_items]
-    return tuple(texts[: BRIEFING_SECTION_CAPS[BRIEFING_SECTION_NEXT]])
+    return tuple(texts)
 
 
 def _project_lines(
     *, project: Project, tasks: Sequence[Task], plan: PlanState, now: datetime, with_waits: bool
 ) -> list[BriefingLine]:
-    since = now - timedelta(hours=BRIEFING_WINDOW_HOURS)
+    since = now.astimezone(UTC) - timedelta(hours=BRIEFING_WINDOW_HOURS)
     own = [task for task in tasks if task.goal == project.slug]
     lines: list[BriefingLine] = []
     if with_waits:
@@ -113,7 +120,7 @@ def _project_lines(
             for task in own
             if task.is_open and waits_on_you(task=task, now=now)
         ]
-    moved = (moved_line(task=task, since=since) for task in own)
+    moved = (moved_line(task=task, since=since, now=now) for task in own)
     lines += [
         BriefingLine(project_slug=project.slug, section=BRIEFING_SECTION_MOVED, text=text)
         for text in moved
@@ -160,7 +167,8 @@ def _run_source(*, source: str, now: datetime) -> tuple[object, ...] | None:
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError as error:
-        if error.name and module_name.startswith(error.name):
+        missing = error.name or ""
+        if missing == module_name or module_name.startswith(f"{missing}."):
             return None
         raise
     function: ExtraSource = getattr(module, function_name)
@@ -174,6 +182,7 @@ def extra_lines(*, now: datetime, sources: Sequence[str] = BRIEFING_EXTRA_SOURCE
     for source in sources:
         try:
             items = _run_source(source=source, now=now)
+            read = [] if items is None else [_as_line(item=item) for item in items]
         except Exception as error:  # noqa: BLE001 - one broken source must not cost the briefing
             text = f"{source} could not be read: {error}"
             lines.append(BriefingLine(project_slug="", section=BRIEFING_SECTION_STALLED, text=text))
@@ -181,7 +190,7 @@ def extra_lines(*, now: datetime, sources: Sequence[str] = BRIEFING_EXTRA_SOURCE
         if items is None:
             continue
         has_run = True
-        lines += [line for line in (_as_line(item=item) for item in items) if line is not None]
+        lines += [line for line in read if line is not None]
     return lines, has_run
 
 
@@ -228,21 +237,47 @@ def build_briefing(
     plans: Mapping[str, PlanState],
     now: datetime,
     sources: Sequence[str] = BRIEFING_EXTRA_SOURCES,
+    problems: Sequence[str] = (),
 ) -> str:
-    """The briefing over these projects and tasks, with other modules' lines added."""
+    """The briefing over these projects and tasks, with other modules' lines added; what could
+    not be read comes first, so a broken read never looks like a quiet morning."""
     added, has_run = extra_lines(now=now, sources=sources)
     lines = own_lines(
         projects=projects, tasks=tasks, plans=plans, now=now, with_waits=not has_run
     )
-    return render_briefing(lines=[*added, *lines], projects=projects)
+    body = render_briefing(lines=[*added, *lines], projects=projects)
+    if not problems:
+        return body
+    block = "\n".join((BRIEFING_PROBLEMS_TITLE, *(f"- {_clip(text=text)}" for text in problems)))
+    return "\n\n".join(part for part in (block, body) if part)
+
+
+def _plans_of(*, projects: Sequence[Project]) -> tuple[dict[str, PlanState], list[str]]:
+    """Each project's plan; a project whose documents do not read is named, not fatal."""
+    from ..taskboard.project import plan_of
+
+    plans: dict[str, PlanState] = {}
+    problems: list[str] = []
+    for project in projects:
+        try:
+            plans[project.slug] = plan_of(project=project)
+        except Exception as error:  # noqa: BLE001 - one project must not cost the briefing
+            problems.append(f"{project.name}: its plan could not be read: {error}")
+    return plans, problems
 
 
 def morning_briefing(*, now: datetime) -> str:
     """The morning briefing over the registry and the task files on this machine."""
     from ..taskboard.board import _registered_projects
-    from ..taskboard.project import _all_tasks, plan_of
+    from ..taskboard.project import _all_tasks
 
-    projects, _ = _registered_projects()
+    projects, registry_problems = _registered_projects()
     tasks = _all_tasks(projects=projects)
-    plans = {project.slug: plan_of(project=project) for project in projects}
-    return build_briefing(projects=projects, tasks=tasks, plans=plans, now=now)
+    plans, plan_problems = _plans_of(projects=projects)
+    return build_briefing(
+        projects=projects,
+        tasks=tasks,
+        plans=plans,
+        now=now,
+        problems=[*(f"the project registry: {text}" for text in registry_problems), *plan_problems],
+    )
