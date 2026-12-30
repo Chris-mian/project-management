@@ -38,6 +38,7 @@ from ..task.messages import messages, unread
 from ..task.model import Task
 from ..taskrun.api import held_commit, is_backlog_card, is_runner_carried, start_receipt
 from ..taskrun.autonomy import Autonomy, is_rule_started, rule_resume_refusal
+from ..taskrun.config import RunnerConfig
 from ..taskrun.constants import (
     FIELD_GRANTED_BY,
     FIELD_GRANTED_SEEN,
@@ -819,16 +820,29 @@ def _registered_projects() -> tuple[tuple[Project, ...], tuple[str, ...]]:
         return (), (str(error),)
 
 
+def _runner_view(*, text: str, named: tuple[str, ...]) -> RunnerConfig | None:
+    """The settings as the first named machine sees them whose own entry still enables it."""
+    from ..taskrun.config import parse_config
+
+    for machine in named:
+        seen = parse_config(text=text, machine=machine)
+        if machine in seen.enabled_on:
+            return seen
+    return None
+
+
 def local_autonomy() -> Autonomy:
-    """The autonomy rule as the runner sees it: the settings read as the first machine they
-    enable, not as this one, whose own entry may differ. Or why there is none."""
-    from ..taskrun.config import RunnerConfigError, config_path, load_config, parse_config
+    """The autonomy rule as the runner sees it, not as this machine does, whose own entry may
+    differ. Or why there is none."""
+    from ..taskrun.config import RunnerConfigError, config_path, load_config
 
     try:
         config = load_config()
-        if config is not None and not config.is_enabled_here and config.enabled_on:
+        if config is not None and not config.is_enabled_here:
             text = config_path().read_text(encoding="utf-8")
-            config = parse_config(text=text, machine=config.enabled_on[0])
+            config = _runner_view(text=text, named=config.enabled_on)
+            if config is None:
+                return Autonomy(problem="no machine in the runner settings runs the runner")
     except (RunnerConfigError, OSError) as problem:
         return Autonomy(problem=f"the runner settings cannot be read: {problem}")
     if config is None:

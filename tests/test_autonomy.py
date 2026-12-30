@@ -455,3 +455,17 @@ def test_the_board_reads_the_rule_as_the_runner_machine_sees_it(isolated_env: Pa
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(settings), encoding="utf-8")
     assert local_autonomy().rule is None
+
+
+def test_a_machine_that_switched_itself_off_does_not_speak_for_the_runner(
+    isolated_env: Path,
+) -> None:
+    settings = {
+        "enabled_on": ["old-box", "runner-box"],
+        "autonomy": RULE,
+        "machines": {"old-box": {"enabled_on": []}, "runner-box": {"autonomy": None}},
+    }
+    path = isolated_env / "claude-config" / "task-runner.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    assert local_autonomy().rule is None
