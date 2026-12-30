@@ -20,6 +20,7 @@ from ..constants import (
     TASK_SECTION_RESULT,
     TASK_SIZE_TINY,
     TASK_STALE_AFTER_HOURS,
+    TASK_STALL_UNTIMED,
     TASK_STEP_CARD_READY,
     TASK_STEP_DONE,
     TASK_STEP_DROPPED,
@@ -45,6 +46,7 @@ from ..taskrun.constants import (
     STATE_QUEUED,
     STATE_WORKING,
 )
+from .stalled import ended_sessions, last_line, stall_reason
 
 # Board-only limits; candidates to move into constants.py.
 TASKBOARD_DONE_WINDOW_DAYS = 7
@@ -166,6 +168,10 @@ class BoardRow:
     receipt: dict[str, str] | None = None
     # The open questions as briefs: id, revision, lines to show, and the one-click answers.
     briefs: tuple[dict[str, object], ...] = ()
+    # Approved work that stopped: `stalled`, why (see `stalled.stall_reason`), and its last line.
+    stalled: bool = False
+    stall_reason: str = ""
+    last_line: str = ""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -211,6 +217,9 @@ class BoardRow:
             "card_questions": list(self.card_questions),
             "receipt": self.receipt,
             "briefs": list(self.briefs),
+            "stalled": self.stalled,
+            "stall_reason": self.stall_reason,
+            "last_line": self.last_line,
         }
 
 
@@ -288,6 +297,10 @@ class Board:
     total_count: int
     problems: tuple[str, ...] = field(default=())
     projects: tuple[ProjectSummary, ...] = field(default=())
+    # Approved tasks whose last change has no readable time: not stalled, but counted.
+    untimed_count: int = 0
+    # The last message sent to Chris and the last failure, from the notify state file.
+    notify: dict[str, str] = field(default_factory=dict)
 
     def group(self, *, key: str) -> BoardGroup:
         for group in self.groups:
@@ -315,7 +328,14 @@ class Board:
             "waived_count": self.waived_count,
             "total_count": self.total_count,
             "problems": list(self.problems),
+            "stalled_count": self.stalled_count,
+            "untimed_count": self.untimed_count,
+            "notify": dict(self.notify),
         }
+
+    @property
+    def stalled_count(self) -> int:
+        return sum(1 for group in self.groups for row in group.rows if row.stalled)
 
 
 # ---- small readers ---------------------------------------------------------------------------
@@ -622,9 +642,19 @@ def waits_on_you(*, task: Task, now: datetime) -> bool:
     return group_key(task=task, now=now) == GROUP_NEEDS_YOU or task.step == TASK_STEP_IN_REVIEW
 
 
-def build_row(*, task: Task, now: datetime, project_area: str = "") -> BoardRow:
-    """The board's view of one task."""
+def build_row(
+    *,
+    task: Task,
+    now: datetime,
+    project_area: str = "",
+    ended: frozenset[str] = frozenset(),
+) -> BoardRow:
+    """The board's view of one task; `ended` holds the session ids known to have ended."""
     updated = parse_stamp(text=task.updated_at)
+    waiting = waits_on_you(task=task, now=now)
+    reason = stall_reason(
+        task=task, updated=updated, now=now, waits_on_chris=waiting, ended_sessions=ended
+    )
     stale = (
         task.step in ACTIVE_STEPS
         and updated is not None
@@ -666,13 +696,16 @@ def build_row(*, task: Task, now: datetime, project_area: str = "") -> BoardRow:
         priority=task.priority,
         due=task.due,
         area=task.area or project_area,
-        waiting_on_you=waits_on_you(task=task, now=now),
+        waiting_on_you=waiting,
         preparing=task.field(key=FIELD_STATE) == STATE_PREPARING,
         about=about_line(task=task),
         problem=problem_text(task=task),
         card_questions=card_questions(card=task.section(name=TASK_SECTION_CARD)),
         receipt=_receipt(task=task),
         briefs=tuple(brief.as_dict() for brief in open_briefs(task=task)),
+        stalled=bool(reason) and reason != TASK_STALL_UNTIMED,
+        stall_reason=reason,
+        last_line=last_line(task=task) if reason else "",
     )
 
 
@@ -731,6 +764,8 @@ def build_board(
     now: datetime,
     problems: Sequence[str] = (),
     projects: Sequence[Project] = (),
+    ended: frozenset[str] = frozenset(),
+    notify: dict[str, str] | None = None,
 ) -> Board:
     """Sort tasks into the six groups and count the card metrics. Pure."""
     tasks = [_filed_under_registered_slug(task=task, projects=projects) for task in tasks]
@@ -739,7 +774,9 @@ def build_board(
     for task in tasks:
         key = group_key(task=task, now=now)
         if key is not None:
-            rows[key].append(build_row(task=task, now=now, project_area=areas.get(task.goal, "")))
+            rows[key].append(
+                build_row(task=task, now=now, project_area=areas.get(task.goal, ""), ended=ended)
+            )
     rows[GROUP_DONE_THIS_WEEK].sort(key=_done_sort_key, reverse=True)
     return Board(
         groups=tuple(
@@ -753,6 +790,10 @@ def build_board(
         projects=tuple(
             summarize_project(project=project, tasks=tasks, now=now) for project in projects
         ),
+        untimed_count=sum(
+            1 for group in rows.values() for row in group if row.stall_reason == TASK_STALL_UNTIMED
+        ),
+        notify=dict(notify or {}),
     )
 
 
@@ -777,7 +818,16 @@ def load_board(*, now: datetime | None = None) -> Board:
         now=now or datetime.now().astimezone(),
         problems=(*(str(problem) for problem in store.problems()), *registry_problems),
         projects=projects,
+        ended=ended_sessions(),
+        notify=_notify_status(),
     )
+
+
+def _notify_status() -> dict[str, str]:
+    """When the last message went out and the last failure, for the board to show."""
+    from ..notify.state import load_state, notify_state_path
+
+    return load_state(path=notify_state_path()).status()
 
 
 __all__ = [

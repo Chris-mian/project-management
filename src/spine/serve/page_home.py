@@ -45,6 +45,8 @@ _SCRIPT = """
 const HOME_SHOWN_PER_SECTION=12;
 const HOME_RUNNING_STEPS=['go','working'];
 const homeNeeds=()=>openRows().filter(t=>t.waiting_on_you||(t.briefs||[]).length);
+// Sections other parts put above "Needs you": each entry returns one element, or null.
+const homeTop=[];
 pageHooks.redraw.push(()=>{
   setCount('n-home',homeNeeds().length,homeNeeds().some(t=>(t.briefs||[]).some(b=>b.required)));
   if(shownView==='home')renderHome();
@@ -114,7 +116,8 @@ function renderHome(){
   const typing=document.activeElement&&document.activeElement.closest?
     document.activeElement.closest('[data-brief-for]'):null;
   const running=openRows().filter(t=>HOME_RUNNING_STEPS.includes(t.step));
-  const parts=[homeSection('Needs you',homeNeeds(),homeNeedItem),
+  const parts=[...homeTop.map(f=>f()).filter(Boolean),
+    homeSection('Needs you',homeNeeds(),homeNeedItem),
     homeSection('Running',running,homeRunningItem),homeProjects()];
   const done=doneRows().length;
   const doneLink=el('button','hmore',done+' done this week');doneLink.type='button';

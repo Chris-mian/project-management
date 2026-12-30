@@ -638,6 +638,23 @@ TASK_REPLY_MAX_LINES_WITHOUT_HEADER = 40
 
 # Freshness and learning.
 TASK_STALE_AFTER_HOURS = 24
+# A stalled task: a go on file (or at working / in review), quiet this long or left by a session
+# that ended. Why it stalled, as the board and the messages say it.
+TASK_STALL_QUIET = "quiet"
+TASK_STALL_SESSION_ENDED = "session_ended"
+TASK_STALL_UNTIMED = "untimed"
+TASK_STALL_STEPS = frozenset({TASK_STEP_WORKING, TASK_STEP_IN_REVIEW})
+TASK_STALL_LAST_LINE_MAX_CHARS = 120
+
+# Messages to Chris (`spine notify run`): one machine sends, the one the runner runs on.
+NOTIFY_STATE_FILE_NAME = "_notify.json"
+NOTIFY_SEND_TIMEOUT_SECONDS = 300
+NOTIFY_DIGEST_HOUR_DEFAULT = 9
+NOTIFY_HOURS_IN_DAY = 24
+NOTIFY_STALL_LINES_MAX = 10
+NOTIFY_DIGEST_LINES_PER_PROJECT = 7
+NOTIFY_ERROR_MAX_CHARS = 300
+NOTIFY_NO_PROJECT = "no project"
 TASK_UNMOVED_AFTER_DAYS = 7
 TASK_RECENTLY_CORRECTED_EXPIRY_DAYS = 30
 TASK_CHECKLIST_CAP = 7
