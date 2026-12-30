@@ -273,3 +273,74 @@ def test_one_projects_unreadable_plan_does_not_cost_the_others(monkeypatch) -> N
     plans, problems = briefing._plans_of(projects=(PROJECT, other))
     assert set(plans) == {SLUG}
     assert problems[0].startswith("Other: its plan could not be read")
+
+
+# ---- review follow-ups, round 2 -------------------------------------------------------------
+
+
+def test_a_recent_drop_is_moved_and_a_middle_step_clause_is_not() -> None:
+    since = NOW - timedelta(hours=24)
+    dropped = _task(task_id="T10", step="dropped", log=(f"- {RECENT} step dropped",))
+    middle = _task(task_id="T11", step="working", log=(f"- {RECENT} note; step working; follow-up",))
+    assert moved_line(task=dropped, since=since, now=NOW) == "T10 now dropped: title T10"
+    assert moved_line(task=middle, since=since, now=NOW) == ""
+
+
+def test_a_source_item_missing_an_attribute_is_named(monkeypatch) -> None:
+    module = types.ModuleType("partial_stalled")
+    module.briefing_lines = lambda *, now: (SimpleNamespace(project_slug=SLUG, section="stalled"),)
+    monkeypatch.setitem(sys.modules, "partial_stalled", module)
+    tasks = (_task(task_id="T5", step="needs_you").with_section(name="Needs you", text="- [ ] Q?"),)
+    text = _briefing(tasks=tasks, sources=("partial_stalled:briefing_lines",))
+    assert "partial_stalled:briefing_lines could not be read" in text
+    assert "- Waits on you: T5: Q?" in text
+
+
+def _isolate(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path / "tasks"))
+    (tmp_path / "tasks").mkdir()
+    monkeypatch.setattr("spine.lead.briefing.BRIEFING_EXTRA_SOURCES", ())
+
+
+def test_a_registry_that_does_not_decode_is_reported(monkeypatch, tmp_path: Path) -> None:
+    from spine.lead import briefing
+    from spine.paths import registry_path
+
+    _isolate(monkeypatch, tmp_path)
+    registry_path().parent.mkdir(parents=True, exist_ok=True)
+    registry_path().write_bytes(b"\xff\xfe not toml")
+    monkeypatch.setattr(briefing, "extra_lines", lambda **_: ([], False))
+    assert briefing.morning_briefing(now=NOW).startswith("Could not read\n- the project registry:")
+
+
+def test_a_task_file_that_does_not_read_is_reported(monkeypatch, tmp_path: Path) -> None:
+    from spine.lead import briefing
+
+    _isolate(monkeypatch, tmp_path)
+    (tmp_path / "tasks" / "T1.md").write_text("not a task file", encoding="utf-8")
+    monkeypatch.setattr(briefing, "extra_lines", lambda **_: ([], False))
+    assert "- task file:" in briefing.morning_briefing(now=NOW)
+
+
+def test_a_pinned_plan_with_no_milestones_and_an_unreadable_folder_are_reported(tmp_path: Path) -> None:
+    from spine.lead.briefing import _pin_problems
+    from spine.plan.model import PlanState
+
+    pinned = Project(slug="p", name="Pinned", docs_dir=tmp_path, plan_doc="README.md")
+    absent = Project(slug="a", name="Absent", docs_dir=tmp_path / "gone")
+    locked = Project(slug="l", name="Locked", docs_dir=tmp_path / "locked")
+    plans = {"p": PlanState(project_slug="p")}
+    real_stat = Path.stat
+
+    def stat(self, *args, **kwargs):
+        if self.name == "locked":
+            raise PermissionError("denied")
+        return real_stat(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "stat", stat)
+        problems = _pin_problems(projects=(pinned, absent, locked), plans=plans)
+    assert problems == [
+        "Pinned: its pinned plan README.md names no milestone",
+        "Locked: its documents could not be read: denied",
+    ]

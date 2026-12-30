@@ -37,7 +37,7 @@ from ..taskboard.board import finished_at, parse_stamp, waits_on_you
 from ..taskboard.project import project_view
 
 # `step X` alone, or as the last clause of an event such as "taskfresh: ...; step in_review".
-LOG_STEP = re.compile(r"^- (\S+) (?:.*; )?step ([a-z_]+)\s*(?:;.*)?$")
+LOG_STEP = re.compile(r"^- (\S+) (?:.*; )?step ([a-z_]+)\s*$")
 ELLIPSIS = "…"
 
 
@@ -79,8 +79,6 @@ def moved_line(*, task: Task, since: datetime, now: datetime) -> str:
     if task.step == TASK_STEP_DONE:
         is_recent = _within(stamp=finished_at(task=task), since=since, now=now)
         return f"{task.task_id} finished: {task.title}" if is_recent else ""
-    if task.step in TASK_CLOSED_STEPS:
-        return ""
     step = _last_step_since(task=task, since=since, now=now)
     return f"{task.task_id} now {step.replace('_', ' ')}: {task.title}" if step else ""
 
@@ -152,13 +150,12 @@ def own_lines(
 
 
 def _as_line(*, item: object) -> BriefingLine | None:
-    section = str(getattr(item, "section", ""))
-    text = str(getattr(item, "text", "")).strip()
+    """One source item as a line; a missing attribute raises, so the source is named."""
+    section = str(item.section)
+    text = str(item.text).strip()
     if section not in BRIEFING_SECTIONS or not text:
         return None
-    return BriefingLine(
-        project_slug=str(getattr(item, "project_slug", "") or ""), section=section, text=text
-    )
+    return BriefingLine(project_slug=str(item.project_slug or ""), section=section, text=text)
 
 
 def _run_source(*, source: str, now: datetime) -> tuple[object, ...] | None:
@@ -266,18 +263,67 @@ def _plans_of(*, projects: Sequence[Project]) -> tuple[dict[str, PlanState], lis
     return plans, problems
 
 
+def _registry_projects() -> tuple[tuple[Project, ...], list[str]]:
+    """The registered projects and what kept the registry from being read."""
+    from ..paths import registry_path
+    from ..taskboard.board import _registered_projects
+
+    try:
+        registry_path().stat()
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        return (), [f"the project registry: {error}"]
+    try:
+        projects, problems = _registered_projects()
+    except Exception as error:  # noqa: BLE001 - a broken registry is reported, not fatal
+        return (), [f"the project registry: {error}"]
+    return projects, [f"the project registry: {text}" for text in problems]
+
+
+def _tasks_of(*, projects: Sequence[Project]) -> tuple[tuple[Task, ...], list[str]]:
+    """Every task on file, filed under its project's slug, and the files that did not read."""
+    from ..task.store import TaskStore
+    from ..taskboard.board import _filed_under_registered_slug
+
+    store = TaskStore()
+    tasks = tuple(
+        _filed_under_registered_slug(task=task, projects=projects) for task in store.all()
+    )
+    return tasks, [f"task file: {problem}" for problem in store.problems()]
+
+
+def _pin_problems(*, projects: Sequence[Project], plans: Mapping[str, PlanState]) -> list[str]:
+    """Projects whose pinned plan gave no milestones, or whose folder exists but does not read."""
+    problems: list[str] = []
+    for project in projects:
+        try:
+            project.docs_dir.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            problems.append(f"{project.name}: its documents could not be read: {error}")
+            continue
+        plan = plans.get(project.slug)
+        if project.plan_doc and plan is not None and not plan.milestones:
+            problems.append(f"{project.name}: its pinned plan {project.plan_doc} names no milestone")
+    return problems
+
+
 def morning_briefing(*, now: datetime) -> str:
     """The morning briefing over the registry and the task files on this machine."""
-    from ..taskboard.board import _registered_projects
-    from ..taskboard.project import _all_tasks
-
-    projects, registry_problems = _registered_projects()
-    tasks = _all_tasks(projects=projects)
+    projects, problems = _registry_projects()
+    tasks, task_problems = _tasks_of(projects=projects)
     plans, plan_problems = _plans_of(projects=projects)
     return build_briefing(
         projects=projects,
         tasks=tasks,
         plans=plans,
         now=now,
-        problems=[*(f"the project registry: {text}" for text in registry_problems), *plan_problems],
+        problems=[
+            *problems,
+            *task_problems,
+            *plan_problems,
+            *_pin_problems(projects=projects, plans=plans),
+        ],
     )
