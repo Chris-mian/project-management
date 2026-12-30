@@ -10,6 +10,8 @@ from dataclasses import dataclass
 # inside a list item is still one; a backtick fence's info string has no backtick in it.
 FENCE_PATTERN = re.compile(r"^(\s*)(`{3,}(?=[^`]*$)|~{3,})")
 LIST_ITEM_PATTERN = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s")
+# A line that starts a block of its own, so it cannot continue the paragraph above it.
+BLOCK_START_PATTERN = re.compile(r"^\s*(?:#|>|\||[-*_]{3,}\s*$)")
 # How far past its opener a closing fence may be indented and still close it.
 CLOSER_MAX_EXTRA_INDENT = 3
 TAB_WIDTH = 4
@@ -73,10 +75,14 @@ def _leaves_item(*, line: str, fence: _Fence) -> bool:
     )
 
 
-def _items_after(*, line: str, items: tuple[int, ...]) -> tuple[int, ...]:
+def _items_after(*, line: str, items: tuple[int, ...], follows_text: bool) -> tuple[int, ...]:
     """The marker indents of the list items still open after a line, outermost first. A line
-    at or left of an item's marker ends that item; a list marker opens one of its own."""
+    at or left of an item's marker ends that item, unless it is plain text straight after
+    text, which continues the item's paragraph; a list marker opens one of its own."""
     if not line.strip():
+        return items
+    is_lazy = follows_text and not LIST_ITEM_PATTERN.match(line)
+    if is_lazy and not BLOCK_START_PATTERN.match(line):
         return items
     indent = _indent_of(line=line)
     kept = tuple(item for item in items if item < indent)
@@ -91,6 +97,7 @@ def plan_lines(*, body: str) -> Iterator[tuple[int, str]]:
     """
     fence: _Fence | None = None
     items: tuple[int, ...] = ()
+    follows_text = False
     for number, line in enumerate(body.splitlines(), start=1):
         if fence is not None:
             if _closes(line=line, fence=fence):
@@ -103,5 +110,6 @@ def plan_lines(*, body: str) -> Iterator[tuple[int, str]]:
         # An opener is a line like any other: it closes the items at or right of its indent.
         items = tuple(item for item in items if fence is None or item < fence.indent)
         if fence is None:
-            items = _items_after(line=line, items=items)
+            items = _items_after(line=line, items=items, follows_text=follows_text)
+        follows_text = fence is None and bool(line.strip())
         yield number, "" if fence else line
