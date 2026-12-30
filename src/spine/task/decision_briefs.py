@@ -42,11 +42,12 @@ KEY_SEPARATOR = ": "
 SEPARATOR_MARK = BRIEF_SEPARATOR.strip()
 SAFE_SEPARATOR_MARK = "|"
 SAFE_ANSWER_SEPARATOR = " - answer: "
-OPTION_MARK = BRIEF_OPTION_SEPARATOR.strip()
-SAFE_OPTION_MARK = "/"
+SAFE_OPTION_SEPARATOR = " / "
 REQUIRED_PREFIX = "Required before go and done: "
 ANSWER_MESSAGE_TEMPLATE = 'Answer to "{question}": {answer}'
-ANSWER_MESSAGE_PATTERN = re.compile(r'^Answer to "(?P<question>.*)": (?P<answer>.*)$')
+ANSWER_MESSAGE_PATTERN = re.compile(r'^Answer to "(?P<question>[^"]*)": (?P<answer>.*)$')
+QUOTE_MARK = '"'
+SAFE_QUOTE_MARK = "'"
 ELLIPSIS = "…"
 
 
@@ -120,7 +121,8 @@ def clean_part(*, text: str) -> str:
 
 
 def _clean_option(*, text: str) -> str:
-    return clean_part(text=text).replace(OPTION_MARK, SAFE_OPTION_MARK)
+    """Only the spaced separator is replaced, so `a|b` in an option stays as written."""
+    return clean_part(text=text).replace(BRIEF_OPTION_SEPARATOR, SAFE_OPTION_SEPARATOR)
 
 
 def clean_parts(*, parts: BriefParts) -> BriefParts:
@@ -251,7 +253,8 @@ def find_open_brief(*, task: Task, brief_id: str, revision: str) -> Brief:
 
 def answer_message(*, brief: Brief, answer: str) -> str:
     """What the runner is sent: the whole question, so answers that differ late stay apart."""
-    return ANSWER_MESSAGE_TEMPLATE.format(question=brief.question, answer=answer)
+    question = brief.question.replace(QUOTE_MARK, SAFE_QUOTE_MARK)
+    return ANSWER_MESSAGE_TEMPLATE.format(question=question, answer=answer)
 
 
 def owner_words(*, text: str) -> str:

@@ -411,3 +411,20 @@ def test_an_answer_picks_a_repository_by_its_own_words_not_the_question(
     brief = parse_brief(text="Which repository, alpha or beta?", answered=False, number=1)
     message = answer_message(brief=brief, answer=answer)
     assert _repo_named_in(texts=(message,), config=config) == named
+
+
+def test_a_one_click_option_keeps_a_bare_pipe_as_written() -> None:
+    text = brief_text(
+        question="Filter?", parts=BriefParts(options=("^(queued|running)$", "all")), brief_id="b1"
+    )
+    brief = parse_brief(text=text, answered=False, number=1)
+    assert brief.parts.options == ("^(queued|running)$", "all")
+
+
+def test_a_quote_and_colon_in_the_answer_stay_in_the_answer() -> None:
+    config = parse_config(
+        text=json.dumps({"repos": {name: {"path": f"/{name}"} for name in ("alpha", "beta")}})
+    )
+    brief = parse_brief(text='Which "repo"?', answered=False, number=1)
+    message = answer_message(brief=brief, answer='Use alpha. The "mirror": beta is read-only.')
+    assert _repo_named_in(texts=(message,), config=config) == ""
