@@ -194,7 +194,7 @@ def test_the_page_shows_the_receipt_and_reloads_while_one_is_awaited() -> None:
     assert "if(!receiptReloadOpen){" in page
     assert "setInterval(receiptCheck,RECEIPT_CHECK_MS);" in page
     # A request that never answers holds the timer for at most one deadline.
-    assert "await receiptWithin(receiptReload());" in page
+    assert "await receiptWithin(receiptReload().finally(()=>{receiptReloadOpen=false}));" in page
     # A sync request that hangs is aborted at the deadline, and the next cycle asks again.
     assert "setTimeout(()=>stop.abort(),RECEIPT_STEP_DEADLINE_MS)" in page
     assert "#view-project .row .pcell>.chip.rc{display:inline-block}" in page
