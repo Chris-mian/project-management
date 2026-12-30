@@ -709,3 +709,28 @@ BRIEF_REVISION_HEX = 7
 BRIEF_MAX_LINES = 7
 BRIEF_LINE_CHARS = 200
 BRIEF_MAX_OPTIONS = 5
+
+# The lead's milestone plan (`lead/`): one plan file per milestone, beside the task files.
+LEAD_PLANS_DIR_NAME = "lead-plans"
+LEAD_PLAN_FILE_SEPARATOR = "--"
+LEAD_PLAN_FILE_SUFFIX = ".md"
+LEAD_PLAN_STATUS_DRAFT = "draft"
+LEAD_PLAN_STATUS_APPROVED = "approved"
+LEAD_PLAN_STATUS_HANDED_OUT = "handed_out"
+LEAD_PLAN_STATUSES: tuple[str, ...] = (
+    LEAD_PLAN_STATUS_DRAFT,
+    LEAD_PLAN_STATUS_APPROVED,
+    LEAD_PLAN_STATUS_HANDED_OUT,
+)
+LEAD_MANIFEST_FENCE_INFO = "spine-manifest"
+LEAD_MANIFEST_VERSION = 1
+LEAD_MANIFEST_DIGEST_HEX = 12
+LEAD_MANIFEST_MAX_TASKS = 40
+LEAD_TASK_KEY_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
+# Project slugs and milestone keys a plan file is named after and writes verbatim.
+LEAD_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
+LEAD_MODEL_ID = "claude-opus-5"
+LEAD_EFFORT = "high"
+LEAD_MAX_TOKENS = 16000
+# How much of the milestone's own section of the plan document goes into the prompt.
+LEAD_SECTION_MAX_LINES = 120
