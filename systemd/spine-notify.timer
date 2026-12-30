@@ -1,0 +1,10 @@
+[Unit]
+Description=Run spine notify every hour
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
