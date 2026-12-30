@@ -331,6 +331,7 @@ def test_manifest_prints_checked_json(
         "---\nproject: relay\nstatus: draft\nnot a field line\n---\n",
         "---\nproject: relay\nstatus: draft\n\n# body\n\n---\nmore\n",
         "no front matter at all\n",
+        "",
     ],
 )
 def test_a_plan_whose_front_matter_cannot_be_trusted_is_never_replaced(
@@ -684,3 +685,9 @@ def test_a_manifest_nested_too_deep_is_a_manifest_error() -> None:
     text = render_plan_file(plan=_plan(), made_at="x").replace('"order": 1', '"order": ' + "[" * depth + "1" + "]" * depth, 1)
     with pytest.raises(ManifestError, match="not JSON"):
         read_manifest(text=text)
+
+
+def test_a_plan_file_is_written_for_its_owner_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path))
+    path = write_plan_file(plan=_plan(), made_at="x")
+    assert path.stat().st_mode & 0o777 == 0o600

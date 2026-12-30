@@ -24,7 +24,7 @@ from .model import SECTIONS, LeadPlan
 
 SAFE_NAME = re.compile(LEAD_NAME_PATTERN)
 TEMP_NAME_HEX = 8
-TEMP_FILE_MODE = 0o644
+TEMP_FILE_MODE = 0o600
 FRONT_MATTER_FENCE = "---"
 FRONT_MATTER_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(.*)$")
 ENTRY_JOINER = " — "
@@ -158,7 +158,7 @@ def write_plan_file(*, plan: LeadPlan, made_at: str) -> Path:
     path = plan_path(project=plan.project, milestone=plan.milestone)
     with plan_lock(path=path) as folder:
         existing = _read_in(folder=folder, name=path.name)
-        status = (front_matter(text=existing) or {}).get("status", "") if existing else None
+        status = None if existing is None else (front_matter(text=existing) or {}).get("status", "")
         if status is not None and status != LEAD_PLAN_STATUS_DRAFT:
             raise PlanLockedError(
                 f"{path} is {status or 'unreadable'}; a new plan does not replace it"
