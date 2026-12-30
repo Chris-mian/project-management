@@ -16,7 +16,13 @@ from spine.task.messages import AUTHOR_YOU, add_message, unread
 from spine.task.model import InvalidTaskValueError, Task, parse_task, render_task
 from spine.task.store import TaskStore, machine_name
 from spine.taskboard.actions import go_task
-from spine.taskboard.board import RULE_RESUME_CLAUSE, build_board, build_row, local_autonomy
+from spine.taskboard.board import (
+    RULE_HELD_CLAUSE,
+    RULE_RESUME_CLAUSE,
+    build_board,
+    build_row,
+    local_autonomy,
+)
 from spine.taskrun.autonomy import Autonomy, is_rule_started, mark_decided
 from spine.taskrun.config import RunnerConfig, parse_config
 from spine.taskrun.constants import (
@@ -388,7 +394,7 @@ def test_home_lists_decided_work_with_ok_and_reverse() -> None:
     script = HOME_VIEW.script
     assert "Decided for you" in script and "/api/task/decided" in script
     assert "Ask to reverse" in script and "boardData.autonomy" in script
-    assert "go_to_resume" in script
+    assert "decided.held" in script
 
 
 def test_a_card_written_before_intake_was_recorded_never_qualifies(tmp_path: Path) -> None:
@@ -526,4 +532,63 @@ def test_settings_that_cannot_be_read_at_launch_hold_rule_work_only(tmp_path: Pa
     runner.fresh_config = unreadable
     runner.tick()
     assert _stored(task_id=task_id).step == "card_ready"
+    assert [spec.task_id for spec in launcher.started[started:]] == [other.task_id]
+
+
+def test_a_go_on_rule_work_resumes_it_still_sandboxed(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _say(task_id=task_id, text="look in the attic too")
+    task = _stored(task_id=task_id)
+    go_task(task_id=task_id, seen_updated_at=task.updated_at, seen_card=task.card_mark)
+    _runner(launcher=launcher, tmp_path=tmp_path, config=_config(autonomy=None)).tick()
+    resumed = launcher.started[-1]
+    assert resumed.task_id == task_id and resumed.policy.phase == "work"
+    assert not resumed.policy.is_full_trust
+
+
+def test_a_go_retries_a_reply_whose_start_failed(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    _say(task_id=task_id, text="look in the attic too")
+    TaskStore().edit(
+        task_id=task_id,
+        message="a start failed",
+        change=lambda task: task.with_fields(fields={"start_failed_at": "9"}),
+    )
+    off = _config(autonomy=None)
+    assert plan_for(task=_stored(task_id=task_id), config=off, has_session=False, now=NOW) is None
+    task = _stored(task_id=task_id)
+    go_task(task_id=task_id, seen_updated_at=task.updated_at, seen_card=task.card_mark)
+    plan = plan_for(task=_stored(task_id=task_id), config=off, has_session=False, now=NOW)
+    assert plan is not None and plan.is_resume
+
+
+def test_a_reply_held_by_an_unproven_sandbox_says_so_after_ok(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    TaskStore().edit(
+        task_id=task_id,
+        message="seen",
+        change=lambda task: mark_decided(task=task, reverse=False),
+    )
+    _say(task_id=task_id, text="look in the attic too")
+    _runner(launcher=launcher, tmp_path=tmp_path, proof="the sandbox let a write through").tick()
+    row = build_row(task=_stored(task_id=task_id), now=NOW, autonomy=_config().autonomy)
+    assert row.decided is not None and row.decided["held"]
+    assert row.status.startswith(RULE_HELD_CLAUSE)
+
+
+def test_a_rule_start_that_cannot_prepare_its_folder_lets_the_rest_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    started = len(launcher.started)
+    other = TaskStore().add(title="Other", request="other", source="t")
+    original = Runner._work_spec
+
+    def failing(self: Runner, *, plan):
+        if plan.task.task_id == task_id:
+            raise PermissionError("results folder")
+        return original(self, plan=plan)
+
+    monkeypatch.setattr(Runner, "_work_spec", failing)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert [spec.task_id for spec in launcher.started[started:]] == [other.task_id]

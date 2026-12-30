@@ -514,6 +514,7 @@ GO_SEEN_CLAUSE = "go seen by the runner, waiting"
 MESSAGE_RECEIVED_CLAUSE = "message received, starting in the background"
 SESSION_GO_CLAUSE = "go given, waiting for a session to pick it up"
 RULE_RESUME_CLAUSE = "your reply waits: the autonomy rule no longer covers this work, Go resumes it"
+RULE_HELD_CLAUSE = "your reply waits, not resumed by rule"
 RESULT_READY_CLAUSE = "result ready: Done to accept, or reply to send it back"
 HELD_CLAUSE = "finished, waiting for Push"
 
@@ -559,13 +560,25 @@ def _decided(
         and bool(unread(task=task))
         and bool(rule_resume_refusal(task=task, autonomy=autonomy, now=now))
     )
+    is_pending = is_current and task.is_open and bool(unread(task=task))
     return {
         "by": granted_by,
         "seen": bool(task.field(key=FIELD_GRANTED_SEEN)),
         "current": is_current,
         "go_to_resume": needs_go,
         "wait": waited,
+        # A reply the rule's work has not taken yet, and something says why: show it.
+        "held": needs_go or (is_pending and bool(waited)),
     }
+
+
+def _rule_status(*, decided: dict[str, object] | None) -> str:
+    """What the row says when the rule holds its reply back, or empty."""
+    if not decided or not decided["held"]:
+        return ""
+    if decided["go_to_resume"]:
+        return RULE_RESUME_CLAUSE
+    return _shorten(text=f"{RULE_HELD_CLAUSE}: {decided['wait']}")
 
 
 def _receipt(*, task: Task) -> dict[str, str] | None:
@@ -683,9 +696,7 @@ def build_row(
         step=task.step,
         kind=task.kind,
         size=task.size,
-        status=RULE_RESUME_CLAUSE
-        if decided and decided["go_to_resume"]
-        else status_clause(task=task, held_commit=held),
+        status=_rule_status(decided=decided) or status_clause(task=task, held_commit=held),
         machine=_machine(owner=task.owner),
         updated_at=task.updated_at,
         age=age_text(then=updated, now=now),
@@ -840,11 +851,15 @@ def _named_machines(*, text: str) -> tuple[str, ...]:
 
 
 def _runner_view(*, text: str) -> RunnerConfig | None:
-    """The settings as the first named machine sees them whose own entry enables it."""
+    """The settings as the first named machine sees them whose own entry enables it. A
+    machine whose settings cannot be read here (its paths, say) is passed over."""
     from ..taskrun.config import parse_config
 
     for machine in _named_machines(text=text):
-        seen = parse_config(text=text, machine=machine)
+        try:
+            seen = parse_config(text=text, machine=machine)
+        except Exception:  # noqa: BLE001, S112
+            continue
         if machine in seen.enabled_on:
             return seen
     return None
@@ -853,7 +868,7 @@ def _runner_view(*, text: str) -> RunnerConfig | None:
 def local_autonomy() -> Autonomy:
     """The autonomy rule as the runner sees it, not as this machine does, whose own entry may
     differ. Or why there is none."""
-    from ..taskrun.config import RunnerConfigError, config_path, load_config
+    from ..taskrun.config import config_path, load_config
 
     try:
         config = load_config()
@@ -862,7 +877,8 @@ def local_autonomy() -> Autonomy:
             config = _runner_view(text=text)
             if config is None:
                 return Autonomy(problem="no machine in the runner settings runs the runner")
-    except (RunnerConfigError, OSError, ValueError) as problem:
+    except Exception as problem:  # noqa: BLE001
+        # The board shows without the rule rather than not at all.
         return Autonomy(problem=f"the runner settings cannot be read: {problem}")
     if config is None:
         return Autonomy(problem="this machine has no runner settings")

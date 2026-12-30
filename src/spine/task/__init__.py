@@ -321,8 +321,17 @@ def back_to_saved(*, step: str) -> dict[str, object]:
 
 
 def _apply_go(*, task: Task, by: str) -> Task:
+    from ..taskrun.constants import FIELD_START_FAILED_AT
+
     check_no_required_open(task=task, action="go")
-    task = task.with_fields(fields={"go_by": f"{by} {now_stamp()}", FIELD_GO_CARD: task.card_mark})
+    # A go is also a retry: replies a failed start already had count again.
+    task = task.with_fields(
+        fields={
+            "go_by": f"{by} {now_stamp()}",
+            FIELD_GO_CARD: task.card_mark,
+            FIELD_START_FAILED_AT: "",
+        }
+    )
     if task.step in TASK_PRE_GO_STEPS:
         task = task.with_fields(fields={"step": TASK_STEP_GO})
     return task.with_log_entry(event=f"go from {by}")

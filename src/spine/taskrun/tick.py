@@ -847,9 +847,12 @@ class Runner:
     def _start(self, *, plan: Plan, report: TickReport) -> bool:
         task_id = plan.task.task_id
         is_card = plan.phase == PHASE_CARD
-        if plan.by_rule and self._rule_proof():
+        if _is_sandboxed(plan=plan) and self._rule_proof():
             reason = f"{RULE_PROOF_FAILED}: {self._rule_proof()}"
-            self._note_rule_wait(task_id=task_id, reason=reason)
+            try:
+                self._note_rule_wait(task_id=task_id, reason=reason)
+            except Exception as problem:  # noqa: BLE001
+                report.note(text=f"{task_id}: could not record why it waits: {problem}")
             report.note(text=f"{task_id}: not started by rule, {reason}")
             return False
         plan = plan if is_card else self._with_repo(plan=plan)
@@ -861,7 +864,7 @@ class Runner:
             run = self.launcher.start(
                 spec=spec, runs=self.runs, claude_binary=self.config.claude_binary
             )
-        except (LaunchError, WorktreeError) as problem:
+        except (LaunchError, WorktreeError, OSError) as problem:
             # Remember how many replies this try had: only a later reply asks for another try,
             # and every unread reply still goes to the next run that starts.
             self._fail(
@@ -1002,7 +1005,7 @@ class Runner:
     def _work_spec(self, *, plan: Plan) -> LaunchSpec:
         task = plan.task
         # Work the rule started runs sandboxed whatever the settings' trust.
-        is_full_trust = self.config.is_full_trust and not plan.by_rule
+        is_full_trust = self.config.is_full_trust and not _is_sandboxed(plan=plan)
         results = self._results_dir(task_id=task.task_id)
         results.mkdir(parents=True, exist_ok=True)
         repo_key = task.field(key=FIELD_REPO)
@@ -1157,6 +1160,13 @@ def _started_receipt(*, task: Task, run: Run) -> dict[str, object]:
     is_same_go = task.field(key=FIELD_SEEN_GO) == seen_go
     first_seen = task.field(key=FIELD_SEEN_AT) if is_same_go else ""
     return {FIELD_SEEN_GO: seen_go, FIELD_SEEN_AT: first_seen or run.started_at, FIELD_WAIT: ""}
+
+
+def _is_sandboxed(*, plan: Plan) -> bool:
+    """Whether the run is held to the sandbox: work the rule started on this card stays there,
+    even after a go, so the rule's start never turns into a full-trust run."""
+    task = plan.task
+    return plan.by_rule or task.field(key=FIELD_GRANTED_CARD) == task.card_mark
 
 
 def _granted(*, task: Task, run: Run) -> dict[str, object]:

@@ -45,7 +45,7 @@ _SCRIPT = """
 const HOME_SHOWN_PER_SECTION=12;
 const HOME_RUNNING_STEPS=['go','working'];
 const homeNeeds=()=>openRows().filter(t=>t.waiting_on_you||(t.briefs||[]).length||
-  (t.decided&&t.decided.go_to_resume));
+  (t.decided&&t.decided.held));
 // Work the autonomy rule started that Chris has not looked at yet, and work it held back.
 const homeDecided=()=>openRows().concat(doneRows()).filter(t=>t.decided&&
   ((t.decided.by&&!t.decided.seen)||(!t.decided.current&&t.decided.wait&&t.step==='card_ready')));
