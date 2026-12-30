@@ -8,6 +8,7 @@ from datetime import datetime
 
 from ..constants import LEAD_SECTION_MAX_LINES, TASK_CLOSED_STEPS
 from ..model import Doc
+from ..plan.extract import open_questions_across
 from ..plan.lines import plan_lines
 from ..taskboard.project import MilestoneGroup, ProjectView
 
@@ -33,6 +34,7 @@ class MilestoneFacts:
     tasks: tuple[str, ...]
     waiting_on_chris: tuple[str, ...]
     section_text: str
+    open_questions: tuple[str, ...] = ()
 
 
 def find_group(*, view: ProjectView, key: str) -> MilestoneGroup:
@@ -121,4 +123,5 @@ def milestone_facts(
         tasks=tuple(_task_line(row=row) for row in group.rows),
         waiting_on_chris=_waiting_lines(group=group),
         section_text=section_text(docs=docs, group=group, view=view),
+        open_questions=open_questions_across(docs=docs),
     )

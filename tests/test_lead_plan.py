@@ -442,3 +442,80 @@ def test_a_deeper_milestone_heading_still_ends_the_section() -> None:
     facts = _facts_from(body="\n".join(DEEPER_MILESTONE))
     assert facts.key == "m1"
     assert "Build it" in facts.section_text and "Move route A" not in facts.section_text
+
+
+# ---- review follow-ups, round 2 -------------------------------------------------------------
+
+
+def test_a_card_with_a_unicode_line_separator_reads_back_whole() -> None:
+    payload = json.loads(_answer())
+    payload["tasks"][0]["card"] = "Problem: one\u2028two\u0085three"
+    plan = parse_plan(payload=json.dumps(payload), facts=_facts())
+    manifest = read_manifest(text=render_plan_file(plan=plan, made_at="x"))
+    assert manifest.tasks[0].card == "Problem: one\u2028two\u0085three"
+    assert manifest.digest == plan.manifest.digest
+
+
+@pytest.mark.parametrize("text", ["<pre>", "<div>", "<!--", "a \\` b", "x\\<y"])
+def test_html_and_backslashes_from_the_model_stay_text(text: str) -> None:
+    payload = json.loads(_answer())
+    payload["summary"] = text
+    payload["risks"] = [{"risk": text, "mitigation": "m"}]
+    rendered = render_plan_file(plan=parse_plan(payload=json.dumps(payload), facts=_facts()), made_at="x")
+    assert not any(line.lstrip("- ").startswith("<") for line in rendered.splitlines())
+    assert len(read_manifest(text=rendered).tasks) == 2
+
+
+def test_a_plan_with_raw_html_is_refused_by_the_reader() -> None:
+    text = "<!--\n" + render_plan_file(plan=_plan(), made_at="x")
+    with pytest.raises(ManifestError, match="raw HTML"):
+        read_manifest(text=text)
+
+
+@pytest.mark.parametrize("version", ["1.0", "1e0"])
+def test_a_float_version_is_refused(version: str) -> None:
+    text = render_plan_file(plan=_plan(), made_at="x").replace('"version": 1', f'"version": {version}')
+    with pytest.raises(ManifestError, match="version"):
+        read_manifest(text=text)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda payload: payload["risks"][0].update(extra="x"),
+        lambda payload: payload["tasks"][0].update(extra="x"),
+        lambda payload: payload["tasks"][0].pop("card"),
+        lambda payload: payload["tasks"][0].pop("depends_on"),
+        lambda payload: payload.update(bonus=[]),
+        lambda payload: payload.pop("alternatives"),
+    ],
+)
+def test_keys_outside_the_schema_or_missing_from_it_refuse_the_plan(change) -> None:
+    payload = json.loads(_answer())
+    change(payload)
+    with pytest.raises(PlanResponseError, match="keys differ"):
+        parse_plan(payload=json.dumps(payload), facts=_facts())
+
+
+def test_a_wholly_blank_entry_is_left_out() -> None:
+    payload = json.loads(_answer())
+    payload["risks"] = [{"risk": "  ", "mitigation": "\n"}]
+    rendered = render_plan_file(plan=parse_plan(payload=json.dumps(payload), facts=_facts()), made_at="x")
+    assert "## Risks\n\n- none" in rendered
+
+
+def test_the_documents_open_questions_reach_the_prompt() -> None:
+    questions = Doc(
+        doc_id=f"{SLUG}:questions", path=Path("questions.md"), kind=DocKind.ROLLOUT,
+        read_when=ReadWhen.IN_AREA, title="questions.md",
+        body="# Questions\n## Open questions\n- Can support own rollback?", project_slug=SLUG,
+    )
+    facts = milestone_facts(view=_view(), key="milestone-1", docs=(_doc(), questions), now=NOW)
+    assert "Can support own rollback?" in facts.open_questions
+    assert "- Can support own rollback?" in lead_prompt(facts=facts)
+
+
+def test_a_number_too_long_to_decode_is_a_manifest_error() -> None:
+    text = render_plan_file(plan=_plan(), made_at="x").replace('"order": 1', '"order": ' + "9" * 5000, 1)
+    with pytest.raises(ManifestError, match="not JSON"):
+        read_manifest(text=text)

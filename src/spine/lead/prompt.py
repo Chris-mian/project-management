@@ -45,6 +45,7 @@ def lead_prompt(*, facts: MilestoneFacts) -> str:
             _block(title="Plan items still open", lines=facts.open_items),
             _block(title="Tasks already filed under this milestone", lines=facts.tasks),
             _block(title="Questions already waiting on the owner", lines=facts.waiting_on_chris),
+            _block(title="Open questions the project's documents list", lines=facts.open_questions),
             _block(title="The project's other milestones", lines=facts.other_milestones),
         )
     )
