@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -47,7 +47,13 @@ from ..task.store import SessionTasks, TaskNotFoundError, TaskStore, machine_nam
 from ..task.sync import sync
 from ..taskboard.board import parse_stamp
 from ..tasksweep.constants import DEFAULT_CLAUDE_PROJECTS_DIR
-from .api import has_new_claim, is_backlog_card, is_card_run_unwanted, is_runner_carried
+from .api import (
+    go_stamp,
+    has_new_claim,
+    is_backlog_card,
+    is_card_run_unwanted,
+    is_runner_carried,
+)
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     BACKLOG_QUIET_HOURS,
@@ -62,10 +68,13 @@ from .constants import (
     FIELD_READ_BEFORE,
     FIELD_REPO,
     FIELD_RUN,
+    FIELD_SEEN_AT,
+    FIELD_SEEN_GO,
     FIELD_SESSION,
     FIELD_START_FAILED_AT,
     FIELD_STARTED,
     FIELD_STATE,
+    FIELD_WAIT,
     GO_BY_SESSION,
     HANDED_OVER_SOURCES,
     HELD_FILE_NAME,
@@ -77,6 +86,8 @@ from .constants import (
     STATE_WORKING,
     TICK_AGAIN_FILE_NAME,
     TICK_LOCK_DIR_NAME,
+    WAIT_GUARD,
+    WAIT_NO_SLOT,
 )
 from .launch import (
     GUARD_LOG_FILE_NAME,
@@ -678,7 +689,58 @@ class Runner:
         running = {run.task_id for run in self.runs.all()}
         room = self.config.max_parallel - len(running)
         if room <= 0:
+            waiting = self._work_plans(running=running)
+            self._note_waiting(plans=waiting, reason=WAIT_NO_SLOT, report=report)
             return
+        queue = self._start_queue(running=running, report=report)
+        for position, plan in enumerate(queue):
+            reason = WAIT_NO_SLOT if room <= 0 else ""
+            if not reason and not self._guard_holds(report=report):
+                reason = WAIT_GUARD
+            if reason:
+                self._note_waiting(plans=queue[position:], reason=reason, report=report)
+                return
+            if self._start(plan=plan, report=report):
+                room -= 1
+
+    def _work_plans(self, *, running: set[str]) -> list[Plan]:
+        """The work that would start now if a slot were free."""
+        plans: list[Plan] = []
+        for task in self.store.open_tasks():
+            if task.task_id in running:
+                continue
+            has_session = bool(self.sessions.sessions_for(task_id=task.task_id))
+            plan = plan_for(task=task, config=self.config, has_session=has_session, now=self.now)
+            if plan is not None and plan.phase == PHASE_WORK:
+                plans.append(plan)
+        return plans
+
+    def _note_waiting(self, *, plans: Sequence[Plan], reason: str, report: TickReport) -> None:
+        """Say on each task whose work cannot start this pass that its go was seen and why it
+        waits, once per go and reason, so its owner is not left guessing whether it was."""
+        for plan in plans:
+            if plan.phase != PHASE_WORK or not _owes_receipt(task=plan.task, reason=reason):
+                continue
+            # Read again: a task closed, dropped or given a new go since the scan owes nothing.
+            current = self.store.get(task_id=plan.task.task_id)
+            if current is None or current.go_by != plan.task.go_by:
+                continue
+            if current.step != TASK_STEP_GO or not _owes_receipt(task=current, reason=reason):
+                continue
+            try:
+                self.store.edit(
+                    task_id=current.task_id,
+                    message="go seen, not started yet",
+                    change=lambda task, seen_go=current.go_by: _with_waiting_receipt(
+                        task=task, seen_go=seen_go, reason=reason
+                    ),
+                )
+            except TaskNotFoundError:
+                continue
+            report.note(text=f"{current.task_id}: go seen, waiting: {reason}")
+
+    def _start_queue(self, *, running: set[str], report: TickReport) -> list[Plan]:
+        """What would start now, in the order it starts."""
         open_tasks = self.store.open_tasks()
         plans: list[Plan] = []
         for task in open_tasks:
@@ -696,13 +758,7 @@ class Runner:
             _is_failed_backlog_card(task=task) for task in open_tasks
         ):
             backlog = []
-        for plan in [*(plan for plan in plans if not plan.is_backlog), *failed, *backlog]:
-            if room <= 0:
-                return
-            if not self._guard_holds(report=report):
-                return
-            if self._start(plan=plan, report=report):
-                room -= 1
+        return [*(plan for plan in plans if not plan.is_backlog), *failed, *backlog]
 
     def _guard_holds(self, *, report: TickReport) -> bool:
         """Whether runs may start: the guard has been shown to stop a run from writing."""
@@ -973,6 +1029,39 @@ def _with_push(*, task: Task, published: Published) -> Task:
     )
 
 
+def _owes_receipt(*, task: Task, reason: str) -> bool:
+    """Whether the task's go has not been answered with this reason yet."""
+    seen_go = task.go_by
+    is_on_file = task.field(key=FIELD_SEEN_GO) == seen_go and task.field(key=FIELD_WAIT) == reason
+    return bool(go_stamp(task=task)) and not is_on_file
+
+
+def _with_waiting_receipt(*, task: Task, seen_go: str, reason: str) -> Task:
+    """The task saying its go was seen and why it waits. A go given since is left for the next
+    pass, and the time it was first seen is kept when only the reason changes."""
+    if task.go_by != seen_go or task.step != TASK_STEP_GO:
+        return task
+    is_same_go = task.field(key=FIELD_SEEN_GO) == seen_go
+    first_seen = task.field(key=FIELD_SEEN_AT) if is_same_go else ""
+    return task.with_fields(
+        fields={
+            FIELD_SEEN_GO: seen_go,
+            FIELD_SEEN_AT: first_seen or now_stamp(),
+            FIELD_WAIT: reason,
+            FIELD_MACHINE: machine_name(),
+        }
+    ).with_log_entry(event=f"go seen by the runner, waiting: {reason}")
+
+
+def _started_receipt(*, task: Task, run: Run) -> dict[str, object]:
+    """The receipt fields of a work run that started: the go it answers and when it was first
+    seen, which is now unless an earlier pass already saw it."""
+    seen_go = task.go_by
+    is_same_go = task.field(key=FIELD_SEEN_GO) == seen_go
+    first_seen = task.field(key=FIELD_SEEN_AT) if is_same_go else ""
+    return {FIELD_SEEN_GO: seen_go, FIELD_SEEN_AT: first_seen or run.started_at, FIELD_WAIT: ""}
+
+
 def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
     """Record on the task that a run has it, and that the run was given Chris's messages."""
     is_card = plan.phase == PHASE_CARD
@@ -993,6 +1082,7 @@ def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
         fields[FIELD_READ_BEFORE] = plan.task.field(key=FIELD_READ_BEFORE) or str(read_so_far)
     if not is_card:
         fields.update({"step": TASK_STEP_WORKING, FIELD_SESSION: run.session_id})
+        fields.update(_started_receipt(task=plan.task, run=run))
         if plan.task.field(key=FIELD_REPO):
             fields[FIELD_REPO] = plan.task.field(key=FIELD_REPO)
         if run.worktree:

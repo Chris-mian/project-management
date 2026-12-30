@@ -47,6 +47,7 @@ def merge_task_texts(*, base: str, ours: str, theirs: str) -> str | None:
     newer, older = (other, mine) if _is_later(first=other, second=mine) else (mine, other)
     merged = newer.with_fields(fields=_merged_fields(ancestor=ancestor, newer=newer, older=older))
     merged = _without_removed_keys(ancestor=ancestor, merged=merged, newer=newer, older=older)
+    merged = _with_one_receipt(merged=merged, newer=newer, older=older, ancestor=ancestor)
     for name in _section_order(newer=newer, older=older):
         text = _merged_section(
             name=name,
@@ -86,6 +87,30 @@ def _merged_fields(*, ancestor: Task | None, newer: Task, older: Task) -> dict[s
         if value != base.get(key) and newer_fields.get(key) == base.get(key):
             changed[key] = value
     return changed
+
+
+def _with_one_receipt(
+    *, merged: Task, newer: Task, older: Task, ancestor: Task | None
+) -> Task:
+    """The runner's start receipt whole from one side, never mixed: the side whose receipt
+    names the merged go, else a side that has any receipt, else the newer side. When both name
+    it, the side that changed the receipt since the common ancestor."""
+    from ..taskrun.constants import FIELD_SEEN_GO, RECEIPT_FIELDS
+
+    def receipt(task: Task | None) -> tuple[str, ...]:
+        return tuple(task.field(key=key) if task else "" for key in RECEIPT_FIELDS)
+
+    sides = (newer, older)
+    naming = [side for side in sides if side.field(key=FIELD_SEEN_GO) == merged.go_by]
+    changed = [side for side in naming if receipt(side) != receipt(ancestor)]
+    # With no receipt for the merged go, an older one is kept whole: the go it names shows the
+    # merged go as not seen, where an empty receipt would show nothing at all.
+    held = [side for side in sides if side.field(key=FIELD_SEEN_GO)]
+    source = (changed or naming or held or [newer])[0]
+    fields = dict(zip(RECEIPT_FIELDS, receipt(source), strict=True))
+    if all(merged.field(key=key) == value for key, value in fields.items()):
+        return merged
+    return merged.with_fields(fields=fields)
 
 
 def _without_removed_keys(*, ancestor: Task | None, merged: Task, newer: Task, older: Task) -> Task:

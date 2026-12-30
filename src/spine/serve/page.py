@@ -290,6 +290,10 @@ async function keepingScroll(reload){
   requestAnimationFrame(()=>window.scrollTo(0,before));
 }
 
+// A read the server never answers gives up after this long, so the next read can go out.
+const READ_TIMEOUT_MS=15*1000;
+const readJson=path=>fetch(path,{signal:AbortSignal.timeout(READ_TIMEOUT_MS)}).then(r=>r.json());
+
 function postForm(path,fields){
   return fetch(path,{method:'POST',
     headers:{'Content-Type':'application/x-www-form-urlencoded'},
@@ -385,7 +389,7 @@ let boardData={groups:[],projects:[]},selectedTask=null;
 // What a page part adds: rows the task panel can open, chips beside a row's project,
 // blocks in the task panel, what to redraw when the selection changes, what to refetch
 // after a task write.
-const pageHooks={rows:[],chips:[],panel:[],redraw:[],reload:[]};
+const pageHooks={rows:[],chips:[],where:[],panel:[],redraw:[],reload:[]};
 let groupBy='area',sortBy='due';
 const TASK_GO_STEPS=['saved','card_ready'];
 const TASK_CLOSED_STEPS=['done','dropped'];
@@ -757,6 +761,7 @@ function renderTaskPanel(){
   // The reply box sits under them, since that is where an answer goes. The rest folds away.
   [taskSection('problem',t.problem),
    taskWhere(t),
+   ...pageHooks.where.map(f=>f(t)),
    taskNeeds(t),
    taskReply(t),
    taskMessages(t),
@@ -773,12 +778,18 @@ function renderTaskPanel(){
   document.getElementById('main').classList.add('has-detail');
 }
 
+// An answer is drawn unless a newer one already was, so an older board never replaces a newer
+// one; an error is shown only for the latest request, and never hides a board that arrives.
+let tasksLoad=0,tasksShown=0;
 async function loadTasks(){
   const host=document.getElementById('taskgroups');
   const stats=document.getElementById('taskstats');
+  const load=++tasksLoad;
   try{
-    const j=await fetch('/api/tasks').then(r=>r.json());
-    if(j.error){swapIn(host,el('p','err',j.error));return}
+    const j=await readJson('/api/tasks');
+    if(j.error){if(load===tasksLoad&&load>tasksShown)swapIn(host,el('p','err',j.error));return}
+    if(load<tasksShown)return;
+    tasksShown=load;
     boardData=j;
     // Rebuilding the panel drops the focus; put it back in the reply box being typed in.
     const typing=document.activeElement&&document.activeElement.closest?
@@ -791,7 +802,10 @@ async function loadTasks(){
     stats.textContent=taskStats(j);
     taskCounts();
     renderProjects();
-  }catch(e){swapIn(host,el('p','err','Could not reach the server: '+e.message))}
+  }catch(e){
+    if(load===tasksLoad&&load>tasksShown)
+      swapIn(host,el('p','err','Could not reach the server: '+e.message));
+  }
 }
 
 async function addTask(ev){

@@ -22,6 +22,8 @@ PROJECT_COUNTS_FIELD = "project_counts"
 OPEN_TODOS_FIELD = "open_todos"
 PRIORITIES_FIELD = "priorities"
 OK_FIELD = "ok"
+SYNC_STARTED_FIELD = "started"
+KICKED_FIELD = "kicked"
 HEALTH_UNAVAILABLE = "health analysis is unavailable"
 EMPTY_TASK_MESSAGE = "describe a task to see what spine would load"
 TODOS_UNAVAILABLE = "todos are unavailable"
@@ -266,6 +268,29 @@ def _kick_after(*, payload: dict[str, object]) -> dict[str, object]:
             return payload
         taskrun_api.kick()
     return payload
+
+
+def task_sync_payload() -> dict[str, object]:
+    """Bring task changes from other machines in now and not with the next timed sync. The
+    page asks while a go waits for the runner's receipt; `started` says whether a sync began."""
+    try:
+        from ..task.resync import start_sync
+    except ImportError as cause:
+        return {ERROR_FIELD: f"{TASKS_UNAVAILABLE}: {cause}"}
+    return {OK_FIELD: True, SYNC_STARTED_FIELD: start_sync()}
+
+
+def task_kick_payload() -> dict[str, object]:
+    """Wake the runner, on this machine or the one it runs on, and start a sync so what it
+    writes comes back. `kicked` is False when the settings name nothing to run."""
+    try:
+        from ..task.resync import start_sync
+        from ..taskrun import api as taskrun_api
+    except ImportError as cause:
+        return {ERROR_FIELD: f"{TASKS_UNAVAILABLE}: {cause}"}
+    is_kickable = bool(taskrun_api.kick_command())
+    taskrun_api.kick()
+    return {OK_FIELD: True, KICKED_FIELD: is_kickable, SYNC_STARTED_FIELD: start_sync()}
 
 
 def task_add_payload(*, title: str) -> dict[str, object]:

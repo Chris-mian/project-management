@@ -499,6 +499,9 @@ TASK_FIELD_DUE = "due"
 TASK_FIELD_AREA = "area"
 # The key of the milestone a task belongs to, as its project's plan document names it.
 TASK_FIELD_MILESTONE = "milestone"
+# While a go waits for the runner's receipt, the dashboard may run the task repo's sync this
+# often at most, so the receipt arrives in seconds and not with the next timed sync.
+RECEIPT_SYNC_SECONDS = 20
 # The milestone value that keeps a task out of every milestone, whatever its ticket says.
 TASK_MILESTONE_NONE = "none"
 # What a request sends to clear the field, so the task's ticket places it again. Never stored.

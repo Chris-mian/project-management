@@ -10,9 +10,11 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from ..constants import TASK_STEP_GO, TASK_STEP_WORKING
 from ..paths import spine_home
 from ..task.model import Task
 from .constants import (
@@ -20,12 +22,22 @@ from .constants import (
     FIELD_BACKLOG,
     FIELD_CLAIM,
     FIELD_CLAIM_SEEN,
+    FIELD_MACHINE,
     FIELD_PREPARED_BY,
     FIELD_RUN,
+    FIELD_SEEN_AT,
+    FIELD_SEEN_GO,
+    FIELD_STARTED,
+    FIELD_STATE,
+    FIELD_WAIT,
     GO_BY_SESSION,
     HANDED_OVER_SOURCES,
     PREPARED_BY_RUNNER,
+    RECEIPT_NOT_SEEN,
+    RECEIPT_STARTED,
+    RECEIPT_WAITING,
     RUN_BACKGROUND,
+    STATE_WORKING,
 )
 
 SHORT_HASH_CHARS = 12
@@ -82,6 +94,77 @@ def is_runner_carried(*, task: Task) -> bool:
         _is_handed_back(task=task)
         or task.field(key=FIELD_RUN) == RUN_BACKGROUND
         or task.field(key=FIELD_PREPARED_BY) == PREPARED_BY_RUNNER
+    )
+
+
+def go_stamp(*, task: Task) -> str:
+    """When the go on file was given, as it was stamped; empty when there is none."""
+    return task.go_by.partition(" ")[2]
+
+
+@dataclass(frozen=True, slots=True)
+class StartReceipt:
+    """What the runner did with the go on file: not seen it, seen it and waiting, or started."""
+
+    state: str
+    go_at: str
+    seen_at: str = ""
+    machine: str = ""
+    wait: str = ""
+    started_at: str = ""
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "state": self.state,
+            "go_at": self.go_at,
+            "seen_at": self.seen_at,
+            "machine": self.machine,
+            "wait": self.wait,
+            "started_at": self.started_at,
+        }
+
+
+def start_receipt(*, task: Task) -> StartReceipt | None:
+    """The receipt for the go on file, or None when the runner owes none: there is no go, a
+    session does the work, or the work has stopped.
+
+    It is read from what the runner wrote on the task and from nothing else, so a go it has not
+    answered reads as not seen, never as started.
+    """
+    go_at = go_stamp(task=task)
+    if not go_at or not is_runner_carried(task=task):
+        return None
+    machine = task.field(key=FIELD_MACHINE)
+    # The receipt names the whole go it answers, so a later go, even one in the same second,
+    # is never answered by an earlier one.
+    is_answered = task.field(key=FIELD_SEEN_GO) == task.go_by
+    if (
+        task.step == TASK_STEP_WORKING
+        and task.field(key=FIELD_STATE) == STATE_WORKING
+        and is_answered
+    ):
+        return StartReceipt(
+            state=RECEIPT_STARTED,
+            go_at=go_at,
+            seen_at=task.field(key=FIELD_SEEN_AT),
+            machine=machine,
+            started_at=task.field(key=FIELD_STARTED),
+        )
+    # A run that answered an earlier go, and a newer go on file: the newer one is not seen yet.
+    # A run from before receipts existed names no go and owes none.
+    has_older_answer = bool(task.field(key=FIELD_SEEN_GO)) and not is_answered
+    if task.step == TASK_STEP_WORKING and has_older_answer:
+        return StartReceipt(state=RECEIPT_NOT_SEEN, go_at=go_at)
+    if task.step != TASK_STEP_GO:
+        return None
+    if not is_answered:
+        return StartReceipt(state=RECEIPT_NOT_SEEN, go_at=go_at)
+    return StartReceipt(
+        state=RECEIPT_WAITING,
+        go_at=go_at,
+        seen_at=task.field(key=FIELD_SEEN_AT),
+        machine=machine,
+        wait=task.field(key=FIELD_WAIT),
     )
 
 

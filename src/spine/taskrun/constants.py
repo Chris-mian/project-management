@@ -36,6 +36,19 @@ BACKLOG_YES = "yes"
 # until Go is pressed on one the owner had sent, which hands it to the runner.
 FIELD_CLAIM = "session_claim"
 FIELD_CLAIM_SEEN = "runner_claim_seen"
+# The start receipt: which go the runner last answered, named by that go's stamp, when it first
+# saw it, and, while the work has not started, why it waits. A go the receipt does not name has
+# not been seen by the runner yet.
+FIELD_SEEN_GO = "runner_seen_go"
+# The receipt's fields, which a merge of two machines' edits keeps together from one side.
+RECEIPT_FIELDS = ("runner_seen_go", "runner_seen_at", "runner_wait")
+FIELD_SEEN_AT = "runner_seen_at"
+FIELD_WAIT = "runner_wait"
+WAIT_NO_SLOT = "every background slot is busy"
+WAIT_GUARD = "the write guard check failed on the runner's machine"
+RECEIPT_NOT_SEEN = "not_seen"
+RECEIPT_WAITING = "waiting"
+RECEIPT_STARTED = "started"
 # The mark of the card a go was given for. A sync can bring another card in under that go.
 FIELD_GO_CARD = "go_card"
 # `messages_read` as it was before the runner's card runs. A session that takes the task is
