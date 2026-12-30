@@ -50,6 +50,7 @@ SUBCOMMAND_MODULES: tuple[str, ...] = (
     "tasklearn",
     "taskrun",
     "reviews",
+    "lead",
 )
 
 
