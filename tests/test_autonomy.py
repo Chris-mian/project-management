@@ -25,7 +25,9 @@ from spine.taskboard.board import (
     RULE_RESUME_CLAUSE,
     build_board,
     build_row,
+    group_key,
     local_autonomy,
+    logged_done_at,
 )
 from spine.taskrun.autonomy import Autonomy, is_rule_started, mark_decided
 from spine.taskrun.closing import closed_by_rule, reopened, with_rule_result
@@ -937,3 +939,15 @@ def test_step_done_on_a_rule_closed_task_records_the_owners_done(tmp_path: Path)
     assert main(["task", "step", "--id", task_id, "--step", "done"]) == 0
     task = _stored(task_id=task_id)
     assert not task.field(key=FIELD_CLOSED_BY) and task.field(key="owner_closed")
+
+
+def test_a_close_by_rule_counts_as_a_finish_and_stays_in_view_until_seen(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    task = _stored(task_id=task_id)
+    assert logged_done_at(task=task) is not None
+    much_later = datetime.now().astimezone() + timedelta(days=30)
+    assert group_key(task=task, now=much_later) == "done_this_week"
+    seen = mark_decided(task=task, reverse=False)
+    assert group_key(task=seen, now=much_later) is None

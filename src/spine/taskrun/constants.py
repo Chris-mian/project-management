@@ -153,5 +153,6 @@ FIELD_REOPEN_SAW = "reopen_saw"
 REOPEN_SAW_NONE = "none"
 OWNER_CLOSED_TEMPLATE = "{step} {at}"
 OWNER_DISPOSITION_EVENT = "the owner's own {step} kept over the close by rule"
-CLOSED_BY_RULE_EVENT = "closed by rule after {days} quiet days"
+# Read by the board as a finish, like any other done.
+CLOSED_BY_RULE_EVENT = "done, closed by rule after {days} quiet days"
 REOPENED_BY_REPLY_EVENT = "reopened: a reply came after the close by rule"

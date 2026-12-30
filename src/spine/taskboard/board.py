@@ -477,12 +477,21 @@ def finished_at(*, task: Task) -> datetime | None:
     return logged_done_at(task=task) or parse_stamp(text=task.updated_at)
 
 
+def _is_unseen_rule_close(*, task: Task) -> bool:
+    return task.field(key=FIELD_CLOSED_BY) == CLOSED_BY_RULE and not task.field(
+        key=FIELD_CLOSED_SEEN
+    )
+
+
 def group_key(*, task: Task, now: datetime) -> str | None:
     """Which group a task sits in; None for dropped tasks and work done before this week."""
     step = task.step
     if step == TASK_STEP_DROPPED:
         return None
     if step == TASK_STEP_DONE:
+        if _is_unseen_rule_close(task=task):
+            # Kept in view until Chris has seen it, however long ago the rule closed it.
+            return GROUP_DONE_THIS_WEEK
         finished = finished_at(task=task)
         if finished is None or now - finished > timedelta(days=TASKBOARD_DONE_WINDOW_DAYS):
             return None
