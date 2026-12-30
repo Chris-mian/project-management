@@ -614,3 +614,36 @@ def test_prose_that_spells_markdown_round_trips_through_the_reader(text: str) ->
     assert len(read_manifest(text=rendered).tasks) == 2
     decision = rendered.split("## Needs your decision\n\n")[1].splitlines()[0]
     assert decision.startswith(("- \\", "- See"))
+
+
+# ---- review follow-ups, round 5 -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("html", ["Note <script>", "> <!--", "a <b>bold</b>"])
+def test_hand_written_html_before_the_manifest_is_refused(html: str) -> None:
+    text = render_plan_file(plan=_plan(), made_at="x").replace("Ship the switch, then move route A.", html)
+    with pytest.raises(ManifestError, match="raw HTML"):
+        read_manifest(text=text)
+
+
+def test_a_byte_order_mark_does_not_hide_an_opener() -> None:
+    text = "\ufeff````text\n" + render_plan_file(plan=_plan(), made_at="x")
+    with pytest.raises(ManifestError, match="fence"):
+        read_manifest(text=text)
+    assert len(read_manifest(text="\ufeff" + render_plan_file(plan=_plan(), made_at="x")).tasks) == 2
+
+
+@pytest.mark.parametrize(
+    ("project", "milestone"),
+    [("relay~~~spine-manifest", "m1"), ("../escape", "m1"), ("relay", "a--b"), ("relay", "m 1")],
+)
+def test_a_name_that_cannot_name_a_plan_file_is_refused(project: str, milestone: str) -> None:
+    from spine.lead.plan_file import UnsafeNameError
+
+    with pytest.raises(UnsafeNameError):
+        plan_path(project=project, milestone=milestone)
+
+
+def test_the_manifest_command_refuses_an_unsafe_name(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["lead", "manifest", "--project", "../x", "--milestone", "m1"]) == 1
+    assert "cannot name a plan file" in capsys.readouterr().err

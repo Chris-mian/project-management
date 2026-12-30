@@ -693,6 +693,8 @@ LEAD_MANIFEST_VERSION = 1
 LEAD_MANIFEST_DIGEST_HEX = 12
 LEAD_MANIFEST_MAX_TASKS = 40
 LEAD_TASK_KEY_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
+# Project slugs and milestone keys a plan file is named after and writes verbatim.
+LEAD_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 LEAD_MODEL_ID = "claude-opus-5"
 LEAD_EFFORT = "high"
 LEAD_MAX_TOKENS = 16000

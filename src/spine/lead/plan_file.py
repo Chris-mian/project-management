@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..constants import (
+    LEAD_NAME_PATTERN,
     LEAD_PLAN_FILE_SEPARATOR,
     LEAD_PLAN_FILE_SUFFIX,
     LEAD_PLAN_STATUS_DRAFT,
@@ -21,6 +22,7 @@ from ..paths import tasks_dir
 from .manifest import MANIFEST_HEADING, manifest_block
 from .model import SECTIONS, LeadPlan
 
+SAFE_NAME = re.compile(LEAD_NAME_PATTERN)
 FRONT_MATTER_FENCE = "---"
 FRONT_MATTER_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(.*)$")
 ENTRY_JOINER = " — "
@@ -28,6 +30,10 @@ BLOCK_START = re.compile(r"^[#>+*=|\[-]")
 # Characters escaped wherever they stand: code, HTML and strike-through or fence runs.
 INLINE_ESCAPED = ("`", "<", "~")
 ORDERED_MARKER = re.compile(r"^(\d{1,9})([.)])(?=\s|$)")
+
+
+class UnsafeNameError(ValueError):
+    """A project or milestone name that cannot name a plan file or be written in one."""
 
 
 class PlanLockedError(RuntimeError):
@@ -53,7 +59,10 @@ def plans_dir() -> Path:
 
 
 def plan_path(*, project: str, milestone: str) -> Path:
-    """The one plan file for a project's milestone."""
+    """The one plan file for a project's milestone; a name outside the safe pattern is refused."""
+    for name in (project, milestone):
+        if SAFE_NAME.match(name) is None or LEAD_PLAN_FILE_SEPARATOR in name:
+            raise UnsafeNameError(f"{name!r} cannot name a plan file")
     return plans_dir() / f"{project}{LEAD_PLAN_FILE_SEPARATOR}{milestone}{LEAD_PLAN_FILE_SUFFIX}"
 
 
