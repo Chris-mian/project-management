@@ -25,6 +25,10 @@ from ..constants import (
 
 TASK_KEY = re.compile(LEAD_TASK_KEY_PATTERN)
 FENCE_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+# Markdown's own line endings; str.splitlines also splits on U+2028 and others inside JSON text.
+LINE_ENDING = re.compile(r"\r\n|\r|\n")
+# Raw HTML could hide a fence from a Markdown reader; plan files carry none.
+HTML_LINE = re.compile(r"^ {0,3}<")
 USABLE_KINDS = tuple(kind for kind in TASK_KINDS if kind != TASK_UNSET)
 USABLE_SIZES = tuple(size for size in TASK_SIZES if size != TASK_UNSET)
 
@@ -168,7 +172,7 @@ def manifest_from_dict(*, payload: object) -> Manifest:
     if not isinstance(payload, dict):
         raise ManifestError("the manifest must be a JSON object")
     version = payload.get("version")
-    if isinstance(version, bool) or version != LEAD_MANIFEST_VERSION:
+    if type(version) is not int or version != LEAD_MANIFEST_VERSION:
         raise ManifestError(f"manifest version must be {LEAD_MANIFEST_VERSION}")
     entries = payload.get("tasks")
     if not isinstance(entries, list) or not entries:
@@ -200,7 +204,7 @@ def manifest_bodies(*, text: str) -> list[str]:
     bodies: list[str] = []
     opener = ""
     body: list[str] | None = None
-    for line in text.splitlines():
+    for line in LINE_ENDING.split(text):
         if opener:
             if _closes(line=line, opener=opener):
                 if body is not None:
@@ -209,6 +213,8 @@ def manifest_bodies(*, text: str) -> list[str]:
             elif body is not None:
                 body.append(line)
             continue
+        if HTML_LINE.match(line):
+            raise ManifestError("the plan holds raw HTML, which could hide its manifest")
         match = FENCE_LINE.match(line)
         if match is None or (match.group(1)[0] == "`" and "`" in match.group(2)):
             continue

@@ -97,8 +97,8 @@ def read_plan_file(*, path: Path) -> PlanFile | None:
 
 
 def inline_text(*, text: str) -> str:
-    """Model text as one Markdown line that cannot open a heading, list, quote or fence."""
-    flat = " ".join(text.split()).replace("`", "\\`")
+    """Model text as one Markdown line that cannot open a heading, list, quote, fence or HTML."""
+    flat = " ".join(text.split()).replace("\\", "\\\\").replace("`", "\\`").replace("<", "\\<")
     return f"\\{flat}" if BLOCK_START.match(flat) else flat
 
 
