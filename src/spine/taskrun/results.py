@@ -28,10 +28,12 @@ from ..task.messages import MESSAGES_READ_FIELD
 from ..task.model import Task
 from ..task.store import TaskStore
 from .api import has_new_claim, is_card_run_unwanted
+from .autonomy import intake_of
 from .constants import (
     CARD_SIZES,
     FAILURE_DETAIL_MAX_CHARS,
     FIELD_BACKLOG,
+    FIELD_INTAKE,
     FIELD_PREPARED_BY,
     FIELD_READ_BEFORE,
     FIELD_REPO,
@@ -233,6 +235,10 @@ def _with_card(*, task: Task, output: RunOutput) -> Task:
         FIELD_RUN: RUN_BACKGROUND,
         FIELD_STATE: "",
     }
+    if not task.field(key=FIELD_INTAKE) and not task.has_card:
+        # Written at the first card only, before the card run's own kind and project replace
+        # the filed ones. A card written before this was recorded never gets an intake.
+        fields[FIELD_INTAKE] = intake_of(task=task)
     title = " ".join(_text(structured=structured, key="title").split())[:TASK_MAX_TITLE_CHARS]
     if title:
         fields["title"] = title

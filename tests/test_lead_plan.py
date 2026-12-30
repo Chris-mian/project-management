@@ -331,6 +331,7 @@ def test_manifest_prints_checked_json(
         "---\nproject: relay\nstatus: draft\nnot a field line\n---\n",
         "---\nproject: relay\nstatus: draft\n\n# body\n\n---\nmore\n",
         "no front matter at all\n",
+        "",
     ],
 )
 def test_a_plan_whose_front_matter_cannot_be_trusted_is_never_replaced(
@@ -614,3 +615,91 @@ def test_prose_that_spells_markdown_round_trips_through_the_reader(text: str) ->
     assert len(read_manifest(text=rendered).tasks) == 2
     decision = rendered.split("## Needs your decision\n\n")[1].splitlines()[0]
     assert decision.startswith(("- \\", "- See"))
+
+
+# ---- review follow-ups, round 5 -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("html", ["Note <script>", "> <!--", "a <b>bold</b>"])
+def test_hand_written_html_before_the_manifest_is_refused(html: str) -> None:
+    text = render_plan_file(plan=_plan(), made_at="x").replace("Ship the switch, then move route A.", html)
+    with pytest.raises(ManifestError, match="raw HTML"):
+        read_manifest(text=text)
+
+
+def test_a_byte_order_mark_does_not_hide_an_opener() -> None:
+    text = "\ufeff````text\n" + render_plan_file(plan=_plan(), made_at="x")
+    with pytest.raises(ManifestError, match="fence"):
+        read_manifest(text=text)
+    assert len(read_manifest(text="\ufeff" + render_plan_file(plan=_plan(), made_at="x")).tasks) == 2
+
+
+@pytest.mark.parametrize(
+    ("project", "milestone"),
+    [("relay~~~spine-manifest", "m1"), ("../escape", "m1"), ("relay", "a--b"), ("relay", "m 1")],
+)
+def test_a_name_that_cannot_name_a_plan_file_is_refused(project: str, milestone: str) -> None:
+    from spine.lead.plan_file import UnsafeNameError
+
+    with pytest.raises(UnsafeNameError):
+        plan_path(project=project, milestone=milestone)
+
+
+def test_the_manifest_command_refuses_an_unsafe_name(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["lead", "manifest", "--project", "../x", "--milestone", "m1"]) == 1
+    assert "cannot name a plan file" in capsys.readouterr().err
+
+
+# ---- review follow-ups, final round -----------------------------------------------------------
+
+
+def test_a_linked_plans_folder_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    approved = elsewhere / "relay--milestone-1.md"
+    approved.write_text("---\nstatus: approved\n---\n", encoding="utf-8")
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    (tasks / "lead-plans").symlink_to(elsewhere)
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tasks))
+    with pytest.raises(OSError):
+        write_plan_file(plan=_plan(), made_at="x")
+    assert approved.read_text(encoding="utf-8") == "---\nstatus: approved\n---\n"
+    assert sorted(entry.name for entry in elsewhere.iterdir()) == ["relay--milestone-1.md"]
+
+
+def test_a_linked_plan_file_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path))
+    target = tmp_path / "target.md"
+    target.write_text("---\nstatus: draft\n---\n", encoding="utf-8")
+    path = plan_path(project=SLUG, milestone="milestone-1")
+    path.parent.mkdir()
+    path.symlink_to(target)
+    with pytest.raises(OSError):
+        write_plan_file(plan=_plan(), made_at="x")
+    assert target.read_text(encoding="utf-8") == "---\nstatus: draft\n---\n"
+
+
+def test_a_manifest_nested_too_deep_is_a_manifest_error() -> None:
+    # Where the decoder hits its recursion limit depends on the Python build; either way the
+    # reader answers with a ManifestError, never a crash.
+    depth = 100_000
+    text = render_plan_file(plan=_plan(), made_at="x").replace('"order": 1', '"order": ' + "[" * depth + "1" + "]" * depth, 1)
+    with pytest.raises(ManifestError):
+        read_manifest(text=text)
+
+
+def test_a_recursion_error_while_decoding_is_a_manifest_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def too_deep(*args: object, **kwargs: object) -> object:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    text = render_plan_file(plan=_plan(), made_at="x")
+    monkeypatch.setattr("spine.lead.manifest.json.loads", too_deep)
+    with pytest.raises(ManifestError, match="not JSON"):
+        read_manifest(text=text)
+
+
+def test_a_plan_file_is_written_for_its_owner_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path))
+    path = write_plan_file(plan=_plan(), made_at="x")
+    assert path.stat().st_mode & 0o777 == 0o600

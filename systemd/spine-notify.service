@@ -1,0 +1,12 @@
+# Messages to Chris on the runner's machine: newly stalled approved work, and the morning
+# message once a day. One pass, started every hour by spine-notify.timer.
+# Install: copy both files to ~/.config/systemd/user/, then
+#   systemctl --user daemon-reload && systemctl --user enable --now spine-notify.timer
+# It sends nothing unless task-runner.json lists this machine and names a notify_command.
+[Unit]
+Description=spine notify (one pass)
+
+[Service]
+Type=oneshot
+Environment=SHELL=/usr/bin/zsh
+ExecStart=%h/.local/bin/spine notify run

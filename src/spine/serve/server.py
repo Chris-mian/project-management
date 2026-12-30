@@ -29,10 +29,12 @@ from .api import (
     steer_payload,
     task_add_payload,
     task_answer_payload,
+    task_decided_payload,
     task_go_payload,
     task_kick_payload,
     task_milestone_payload,
     task_milestones_payload,
+    task_resume_payload,
     task_say_payload,
     task_state_payload,
     task_sync_payload,
@@ -78,8 +80,10 @@ TASK_GO_PATH = "/api/task/go"
 TASK_STATE_PATH = "/api/task/state"
 TASK_SAY_PATH = "/api/task/say"
 TASK_ANSWER_PATH = "/api/task/answer"
+TASK_DECIDED_PATH = "/api/task/decided"
 TASK_SYNC_PATH = "/api/task/sync"
 TASK_KICK_PATH = "/api/task/kick"
+TASK_RESUME_PATH = "/api/task/resume"
 PROJECT_PAGE_PATH = "/api/project"
 LEAD_PLANS_PATH = "/api/lead/plans"
 PROJECT_PLAN_DOC_PATH = "/api/project/plan-doc"
@@ -121,8 +125,10 @@ MUTATING_PATHS = frozenset(
         TASK_STATE_PATH,
         TASK_SAY_PATH,
         TASK_ANSWER_PATH,
+        TASK_DECIDED_PATH,
         TASK_SYNC_PATH,
         TASK_KICK_PATH,
+        TASK_RESUME_PATH,
         TASK_MILESTONE_PATH,
         PROJECT_PLAN_DOC_PATH,
     }
@@ -131,6 +137,7 @@ MUTATING_PATHS = frozenset(
 ID_PARAM = "id"
 ACCEPT_PARAM = "accept"
 ACCEPT_TRUE = "true"
+REVERSE_PARAM = "reverse"
 SESSION_PARAM = "session"
 ACTION_PARAM = "action"
 BODY_PARAM = "body"
@@ -392,6 +399,11 @@ def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
             updated_at=_first(params=params, name=UPDATED_AT_PARAM),
             card_mark=_first(params=params, name=CARD_MARK_PARAM),
         )
+    if path == TASK_RESUME_PATH:
+        return task_resume_payload(
+            task_id=_first(params=params, name=ID_PARAM),
+            updated_at=_first(params=params, name=UPDATED_AT_PARAM),
+        )
     if path == TASK_STATE_PATH:
         return task_state_payload(
             task_id=_first(params=params, name=ID_PARAM),
@@ -417,6 +429,11 @@ def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
             brief_id=_first(params=params, name=BRIEF_PARAM),
             revision=_first(params=params, name=REVISION_PARAM),
             answer=_first(params=params, name=TEXT_PARAM),
+        )
+    if path == TASK_DECIDED_PATH:
+        return task_decided_payload(
+            task_id=_first(params=params, name=ID_PARAM),
+            reverse=_first(params=params, name=REVERSE_PARAM) == ACCEPT_TRUE,
         )
     if path == TASK_SAY_PATH:
         return task_say_payload(

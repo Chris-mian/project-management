@@ -36,6 +36,16 @@ def _summary(*, report: FreshReport, is_dry_run: bool) -> list[str]:
     return lines
 
 
+def _notify_lines() -> list[str]:
+    """Send what is due to Chris after the pass; a broken notifier never fails the pass."""
+    try:
+        from ..notify import notify_pass
+
+        return notify_pass(is_dry_run=False)
+    except Exception as failure:  # noqa: BLE001 - the task pass already succeeded.
+        return [f"notify failed: {failure}"]
+
+
 def _handle_run(args: argparse.Namespace) -> int:
     is_dry_run = bool(args.dry_run)
     report = run_fresh(
@@ -48,6 +58,9 @@ def _handle_run(args: argparse.Namespace) -> int:
     )
     for line in _summary(report=report, is_dry_run=is_dry_run):
         print(line)
+    if not is_dry_run:
+        for line in _notify_lines():
+            print(line)
     if is_dry_run:
         print()
         print(report.audit_text, end="")

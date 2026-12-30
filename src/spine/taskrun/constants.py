@@ -107,3 +107,31 @@ FAILURE_DETAIL_MAX_CHARS = 300
 
 # Owner messages on the task when a start last failed; only a later reply asks for another try.
 FIELD_START_FAILED_AT = "start_failed_at"
+
+# Autonomy by rule: the settings block that lets some work start with no go. Code work is never
+# covered (it needs a repository's allow lists), nor messages (they reach people).
+AUTONOMY_KEY = "autonomy"
+AUTONOMY_ALLOWED_KINDS = ("investigation", "doc", "design", "data", "review")
+AUTONOMY_DEFAULT_KINDS = ("investigation", "doc")
+AUTONOMY_DEFAULT_CLOSE_DAYS = 3
+# A start given by the rule, kept apart from `go_by`: which rule and when, the card it was for,
+# and whether the owner has seen it in "Decided for you".
+FIELD_GRANTED_BY = "granted_by"
+GRANTED_BY_RULE = "rule"
+FIELD_GRANTED_CARD = "granted_card"
+FIELD_GRANTED_SEEN = "granted_seen"
+# Why the rule did not start a task it otherwise covers (the sandbox could not be proven).
+FIELD_RULE_WAIT = "rule_wait"
+# The kind and project the task had before its first card run, written once. The rule trusts
+# these, never the ones a card run chose.
+FIELD_INTAKE = "intake"
+INTAKE_TEMPLATE = "kind={kind} goal={goal}"
+# Steps at which rule-started work can still be asked to reverse what it did.
+REVERSIBLE_STEPS = ("working", "needs_you", "in_review")
+# The locked self-test's result, kept apart from the full-trust one so neither re-runs the other.
+RULE_SELFTEST_RESULT_NAME = "rule-selftest.json"
+RULE_PROOF_FAILED = "the sandbox could not be proven on the runner's machine"
+REVERSAL_MESSAGE = (
+    "Reverse this: it was started by the autonomy rule, not by my go. Stop, undo what it "
+    "changed, and say what was undone."
+)
