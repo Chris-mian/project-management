@@ -622,6 +622,20 @@ TASK_PROMPT_CAPTURE_PREFIXES: dict[str, str] = {
 TASK_PROMPT_FEEDBACK_PREFIX = "card:"
 TASK_PROMPT_GO_PHRASES: tuple[str, ...] = ("go", "go ahead", "yes go", "approved")
 TASK_PROMPT_WAIVE_PHRASE = "no card"
+# A turn that carries one of these tags was written by a program (a peer session's message,
+# a notice, an event), not typed: the ledger reads nothing from it.
+TASK_PROMPT_MACHINE_TURN_TAGS: tuple[str, ...] = (
+    "cross-session-message",
+    "agent-message",
+    "task-notification",
+    "side-sessions-event",
+    "ci-monitor-event",
+)
+# Blocks that sit inside a typed turn. A go or a waiver is never read from inside one.
+TASK_PROMPT_PASTE_TAG = "pasted_content"
+TASK_PROMPT_EMBEDDED_TAGS: tuple[str, ...] = (TASK_PROMPT_PASTE_TAG, "system-reminder")
+# Stands in for an embedded block; padded so the words on either side cannot join into a phrase.
+TASK_PROMPT_BLOCK_MARK = " \u2423 "
 TASK_PROMPT_REWRITE_TRIGGER = "?"
 TASK_PROMPT_CONFUSION_PHRASES: tuple[str, ...] = (
     "what do you mean",

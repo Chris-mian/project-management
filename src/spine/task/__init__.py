@@ -311,13 +311,27 @@ def _handle_card(args: argparse.Namespace) -> int:
 
 
 def back_to_saved(*, step: str) -> dict[str, object]:
-    """A task moved back to saved waits for a new go: the old one is cleared with it."""
-    return {"go_by": "", FIELD_GO_CARD: ""} if step == TASK_STEP_SAVED else {}
+    """A task moved back to saved waits for a new go: the old go, or the rule's start, is
+    cleared with it."""
+    from ..taskrun.constants import FIELD_GRANTED_CARD
+
+    if step != TASK_STEP_SAVED:
+        return {}
+    return {"go_by": "", FIELD_GO_CARD: "", FIELD_GRANTED_CARD: ""}
 
 
 def _apply_go(*, task: Task, by: str) -> Task:
+    from ..taskrun.constants import FIELD_START_FAILED_AT
+
     check_no_required_open(task=task, action="go")
-    task = task.with_fields(fields={"go_by": f"{by} {now_stamp()}", FIELD_GO_CARD: task.card_mark})
+    # A go is also a retry: replies a failed start already had count again.
+    task = task.with_fields(
+        fields={
+            "go_by": f"{by} {now_stamp()}",
+            FIELD_GO_CARD: task.card_mark,
+            FIELD_START_FAILED_AT: "",
+        }
+    )
     if task.step in TASK_PRE_GO_STEPS:
         task = task.with_fields(fields={"step": TASK_STEP_GO})
     return task.with_log_entry(event=f"go from {by}")
@@ -469,22 +483,25 @@ def _apply_owner_answer(*, task: Task, number: int, answer: str) -> Task:
     task the runner carries, sent to it as his message so the run resumes. A question about the card's own run
     gets the bare answer, as the reply it asks for, and before go the task waits where it was."""
     from ..taskrun.api import is_runner_carried
+    from ..taskrun.autonomy import is_rule_started
     from ..taskrun.results import CARD_QUESTION_OPENINGS
 
     answer = clean_part(text=answer)
+    # Work the autonomy rule started resumes on an answer, as work after a go does.
+    has_go = bool(task.go_by) or is_rule_started(task=task)
     if not answer:
         raise InvalidTaskValueError("an answer cannot be empty")
     answered = _apply_answer(task=task, number=number, answer=answer)
     is_answered, text = task.questions()[number - 1]
     brief = parse_brief(text=text, answered=is_answered, number=number)
     if text.startswith(CARD_QUESTION_OPENINGS):
-        if not task.go_by:
+        if not has_go:
             answered = answered.with_fields(fields={"step": task.step})
         return add_message(task=answered, author=AUTHOR_YOU, text=answer)
     if not is_runner_carried(task=task):
         # A session reads its answers under Needs you.
         return answered
-    if not task.go_by:
+    if not has_go:
         # No run to resume: a carded task waits for go again once nothing is left to answer.
         is_settled = task.has_card and answered.step == TASK_STEP_WORKING
         return answered.with_fields(fields={"step": TASK_STEP_CARD_READY}) if is_settled else answered

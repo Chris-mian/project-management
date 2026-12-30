@@ -536,9 +536,9 @@ def run_selftest(
     return problem
 
 
-def _load() -> SelfTestResult | None:
+def _load(*, name: str = RESULT_FILE_NAME) -> SelfTestResult | None:
     try:
-        raw = json.loads((_state_dir() / RESULT_FILE_NAME).read_text(encoding="utf-8"))
+        raw = json.loads((_state_dir() / name).read_text(encoding="utf-8"))
         return SelfTestResult(
             fingerprint=str(raw["fingerprint"]),
             ok=raw["ok"] is True,
@@ -549,10 +549,10 @@ def _load() -> SelfTestResult | None:
         return None
 
 
-def _save(*, result: SelfTestResult) -> None:
+def _save(*, result: SelfTestResult, name: str = RESULT_FILE_NAME) -> None:
     directory = _state_dir()
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / RESULT_FILE_NAME).write_text(
+    (directory / name).write_text(
         json.dumps(
             {
                 "fingerprint": result.fingerprint,
@@ -581,6 +581,7 @@ def guard_problem(
     read: tuple[str, ...] = (),
     is_full_trust: bool = False,
     hard_stops: HardStops | None = None,
+    result_name: str = RESULT_FILE_NAME,
 ) -> str:
     """Empty when the guard is proven for the versions and trust settings in use; otherwise
     why no run may start.
@@ -594,7 +595,7 @@ def guard_problem(
     current = fingerprint(
         claude_binary=shutil.which(claude_binary, path=search_path) or "", settings=settings
     )
-    known = _load()
+    known = _load(name=result_name)
     if known is not None and known.fingerprint == current:
         if known.ok:
             return ""
@@ -604,6 +605,7 @@ def guard_problem(
         claude_binary=claude_binary, read=read, is_full_trust=is_full_trust, hard_stops=stops
     )
     _save(
-        result=SelfTestResult(fingerprint=current, ok=not problem, detail=problem, at=now_stamp())
+        result=SelfTestResult(fingerprint=current, ok=not problem, detail=problem, at=now_stamp()),
+        name=result_name,
     )
     return problem

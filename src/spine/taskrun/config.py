@@ -20,6 +20,7 @@ from ..guard.hardstops import (
 )
 from ..paths import claude_config_dir
 from ..task.store import machine_name
+from .autonomy import Autonomy, parse_autonomy
 from .constants import (
     CONFIG_FILE_NAME,
     DEFAULT_BASE_REF,
@@ -103,6 +104,8 @@ class RunnerConfig:
     notify_command: tuple[str, ...] = ()
     # The local hour from which the morning message goes out, once a day.
     digest_hour: int = NOTIFY_DIGEST_HOUR_DEFAULT
+    # Which work may start with no go. Off unless the settings carry an `autonomy` block.
+    autonomy: Autonomy = field(default_factory=Autonomy)
 
     @property
     def is_full_trust(self) -> bool:
@@ -267,6 +270,7 @@ def parse_config(*, text: str, machine: str | None = None) -> RunnerConfig:
         digest_hour=_hour(value=raw.get("digest_hour")),
         trust=_trust(value=raw.get("trust")),
         hard_stops=hard_stops,
+        autonomy=parse_autonomy(raw=raw),
     )
 
 

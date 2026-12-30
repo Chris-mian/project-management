@@ -6,6 +6,7 @@ terminal, the JSON and the dashboard all show the same thing.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -38,7 +39,12 @@ from ..task.decision_briefs import open_briefs, open_required
 from ..task.messages import messages, unread
 from ..task.model import Task
 from ..taskrun.api import held_commit, is_backlog_card, is_runner_carried, start_receipt
+from ..taskrun.autonomy import Autonomy, is_rule_started, rule_resume_refusal
+from ..taskrun.config import RunnerConfig
 from ..taskrun.constants import (
+    FIELD_GRANTED_BY,
+    FIELD_GRANTED_SEEN,
+    FIELD_RULE_WAIT,
     FIELD_STATE,
     RECEIPT_WAITING,
     RESULTS_DIR_NAME,
@@ -178,6 +184,8 @@ class BoardRow:
     owner_ended: bool = False
     # When a done task was finished (its done log line, else its last change), else "".
     finished_at: str = ""
+    # What the autonomy rule did with the task, or None when it did nothing: see `_decided`.
+    decided: dict[str, object] | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -228,6 +236,7 @@ class BoardRow:
             "last_line": self.last_line,
             "finished_at": self.finished_at,
             "stall_key": self.stall_key,
+            "decided": self.decided,
         }
 
 
@@ -309,6 +318,8 @@ class Board:
     untimed_count: int = 0
     # The last message sent to Chris and the last failure, from the notify state file.
     notify: dict[str, str] = field(default_factory=dict)
+    # One line on whether the autonomy rule is on, and for what.
+    autonomy: str = ""
 
     def group(self, *, key: str) -> BoardGroup:
         for group in self.groups:
@@ -339,6 +350,7 @@ class Board:
             "stalled_count": self.stalled_count,
             "untimed_count": self.untimed_count,
             "notify": dict(self.notify),
+            "autonomy": self.autonomy,
         }
 
     @property
@@ -529,6 +541,8 @@ BACKGROUND_GO_CLAUSE = "go given, waiting for the runner to pick it up"
 GO_SEEN_CLAUSE = "go seen by the runner, waiting"
 MESSAGE_RECEIVED_CLAUSE = "message received, starting in the background"
 SESSION_GO_CLAUSE = "go given, waiting for a session to pick it up"
+RULE_RESUME_CLAUSE = "your reply waits: the autonomy rule no longer covers this work, Go resumes it"
+RULE_HELD_CLAUSE = "your reply waits, not resumed by rule"
 RESULT_READY_CLAUSE = "result ready: Done to accept, or reply to send it back"
 HELD_CLAUSE = "finished, waiting for Push"
 
@@ -555,6 +569,44 @@ def _go_clause(*, task: Task) -> str:
     if receipt is not None and receipt.state == RECEIPT_WAITING:
         return _shorten(text=f"{GO_SEEN_CLAUSE}: {receipt.wait}")
     return BACKGROUND_GO_CLAUSE
+
+
+def _decided(
+    *, task: Task, autonomy: Autonomy | None, now: datetime
+) -> dict[str, object] | None:
+    """What the rule did: started the work (and whether Chris has seen that), or why it did
+    not start work it otherwise covers. None when the rule never touched the task."""
+    granted_by = task.field(key=FIELD_GRANTED_BY)
+    waited = task.field(key=FIELD_RULE_WAIT)
+    if not granted_by and not waited:
+        return None
+    is_current = is_rule_started(task=task)
+    needs_go = (
+        autonomy is not None
+        and is_current
+        and task.is_open
+        and bool(unread(task=task))
+        and bool(rule_resume_refusal(task=task, autonomy=autonomy, now=now))
+    )
+    is_pending = is_current and task.is_open and bool(unread(task=task))
+    return {
+        "by": granted_by,
+        "seen": bool(task.field(key=FIELD_GRANTED_SEEN)),
+        "current": is_current,
+        "go_to_resume": needs_go,
+        "wait": waited,
+        # A reply the rule's work has not taken yet, and something says why: show it.
+        "held": needs_go or (is_pending and bool(waited)),
+    }
+
+
+def _rule_status(*, decided: dict[str, object] | None) -> str:
+    """What the row says when the rule holds its reply back, or empty."""
+    if not decided or not decided["held"]:
+        return ""
+    if decided["go_to_resume"]:
+        return RULE_RESUME_CLAUSE
+    return _shorten(text=f"{RULE_HELD_CLAUSE}: {decided['wait']}")
 
 
 def _receipt(*, task: Task) -> dict[str, str] | None:
@@ -655,9 +707,12 @@ def build_row(
     task: Task,
     now: datetime,
     project_area: str = "",
+    autonomy: Autonomy | None = None,
     ended: frozenset[str] = frozenset(),
 ) -> BoardRow:
     """The board's view of one task; `ended` holds the session ids known to have ended."""
+    # Without the rule in force at hand, the row never claims the rule stopped covering it.
+    decided = _decided(task=task, autonomy=autonomy, now=now)
     updated = parse_stamp(text=task.updated_at)
     waiting = waits_on_you(task=task, now=now)
     reason = stall_reason(
@@ -678,7 +733,7 @@ def build_row(
         step=task.step,
         kind=task.kind,
         size=task.size,
-        status=status_clause(task=task, held_commit=held),
+        status=_rule_status(decided=decided) or status_clause(task=task, held_commit=held),
         machine=_machine(owner=task.owner),
         updated_at=task.updated_at,
         age=age_text(then=updated, now=now),
@@ -717,6 +772,7 @@ def build_row(
         finished_at=_finished_text(task=task),
         stall_key=stall_key(task=task, reason=reason),
         owner_ended=task.is_open and owner_session(task=task) in ended,
+        decided=decided,
     )
 
 
@@ -782,6 +838,7 @@ def build_board(
     projects: Sequence[Project] = (),
     ended: frozenset[str] = frozenset(),
     notify: dict[str, str] | None = None,
+    autonomy: Autonomy | None = None,
 ) -> Board:
     """Sort tasks into the six groups and count the card metrics. Pure."""
     tasks = [_filed_under_registered_slug(task=task, projects=projects) for task in tasks]
@@ -791,7 +848,13 @@ def build_board(
         key = group_key(task=task, now=now)
         if key is not None:
             rows[key].append(
-                build_row(task=task, now=now, project_area=areas.get(task.goal, ""), ended=ended)
+                build_row(
+                    task=task,
+                    now=now,
+                    project_area=areas.get(task.goal, ""),
+                    autonomy=autonomy,
+                    ended=ended,
+                )
             )
     rows[GROUP_DONE_THIS_WEEK].sort(key=_done_sort_key, reverse=True)
     return Board(
@@ -810,6 +873,7 @@ def build_board(
             1 for group in rows.values() for row in group if row.stall_reason == TASK_STALL_UNTIMED
         ),
         notify=dict(notify or {}),
+        autonomy=(autonomy or Autonomy()).status(now=now),
     )
 
 
@@ -821,6 +885,59 @@ def _registered_projects() -> tuple[tuple[Project, ...], tuple[str, ...]]:
         return TomlProjectRegistry().all_projects(), ()
     except (RegistryError, OSError) as error:
         return (), (str(error),)
+
+
+def _named_machines(*, text: str) -> tuple[str, ...]:
+    """Every machine the settings name: the shared `enabled_on`, then each machine entry and
+    the machines it enables, before any one machine's override is applied."""
+    from ..taskrun.config import _strings
+
+    raw = json.loads(text)
+    if not isinstance(raw, dict):
+        return ()
+    named = list(_strings(value=raw.get("enabled_on")))
+    entries = raw.get("machines")
+    for machine, entry in (entries if isinstance(entries, dict) else {}).items():
+        # Kept exact: it is the key the machine's own entry is looked up by.
+        named.append(machine)
+        if isinstance(entry, dict):
+            named.extend(_strings(value=entry.get("enabled_on")))
+    return tuple(dict.fromkeys(named))
+
+
+def _runner_view(*, text: str) -> RunnerConfig | None:
+    """The settings as the first named machine sees them whose own entry enables it. A
+    machine whose settings cannot be read here (its paths, say) is passed over."""
+    from ..taskrun.config import parse_config
+
+    for machine in _named_machines(text=text):
+        try:
+            seen = parse_config(text=text, machine=machine)
+        except Exception:  # noqa: BLE001, S112
+            continue
+        if machine in seen.enabled_on:
+            return seen
+    return None
+
+
+def local_autonomy() -> Autonomy:
+    """The autonomy rule as the runner sees it, not as this machine does, whose own entry may
+    differ. Or why there is none."""
+    from ..taskrun.config import config_path, load_config
+
+    try:
+        config = load_config()
+        if config is not None and not config.is_enabled_here:
+            text = config_path().read_text(encoding="utf-8")
+            config = _runner_view(text=text)
+            if config is None:
+                return Autonomy(problem="no machine in the runner settings runs the runner")
+    except Exception as problem:  # noqa: BLE001
+        # The board shows without the rule rather than not at all.
+        return Autonomy(problem=f"the runner settings cannot be read: {problem}")
+    if config is None:
+        return Autonomy(problem="this machine has no runner settings")
+    return config.autonomy
 
 
 def load_board(*, now: datetime | None = None) -> Board:
@@ -836,6 +953,7 @@ def load_board(*, now: datetime | None = None) -> Board:
         projects=projects,
         ended=ended_sessions(now=now or datetime.now().astimezone()),
         notify=_notify_status(),
+        autonomy=local_autonomy(),
     )
 
 
