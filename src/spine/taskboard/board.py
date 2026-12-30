@@ -820,11 +820,15 @@ def _registered_projects() -> tuple[tuple[Project, ...], tuple[str, ...]]:
 
 
 def local_autonomy() -> Autonomy:
-    """The autonomy rule in this machine's runner settings, or why there is none."""
-    from ..taskrun.config import RunnerConfigError, load_config
+    """The autonomy rule as the runner sees it: the settings read as the first machine they
+    enable, not as this one, whose own entry may differ. Or why there is none."""
+    from ..taskrun.config import RunnerConfigError, config_path, load_config, parse_config
 
     try:
         config = load_config()
+        if config is not None and not config.is_enabled_here and config.enabled_on:
+            text = config_path().read_text(encoding="utf-8")
+            config = parse_config(text=text, machine=config.enabled_on[0])
     except (RunnerConfigError, OSError) as problem:
         return Autonomy(problem=f"the runner settings cannot be read: {problem}")
     if config is None:

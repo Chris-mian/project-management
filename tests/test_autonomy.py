@@ -16,7 +16,7 @@ from spine.task.messages import AUTHOR_YOU, add_message, unread
 from spine.task.model import InvalidTaskValueError, Task, parse_task, render_task
 from spine.task.store import TaskStore, machine_name
 from spine.taskboard.actions import go_task
-from spine.taskboard.board import RULE_RESUME_CLAUSE, build_board, build_row
+from spine.taskboard.board import RULE_RESUME_CLAUSE, build_board, build_row, local_autonomy
 from spine.taskrun.autonomy import Autonomy, is_rule_started, mark_decided
 from spine.taskrun.config import RunnerConfig, parse_config
 from spine.taskrun.constants import (
@@ -443,3 +443,15 @@ def test_reopened_rule_work_loses_its_grant_and_cannot_be_reversed(tmp_path: Pat
     with pytest.raises(InvalidTaskValueError):
         mark_decided(task=reopened, reverse=True)
     assert mark_decided(task=reopened, reverse=False).field(key=FIELD_GRANTED_SEEN)
+
+
+def test_the_board_reads_the_rule_as_the_runner_machine_sees_it(isolated_env: Path) -> None:
+    settings = {
+        "enabled_on": ["runner-box"],
+        "autonomy": RULE,
+        "machines": {"runner-box": {"autonomy": None}},
+    }
+    path = isolated_env / "claude-config" / "task-runner.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    assert local_autonomy().rule is None
