@@ -36,8 +36,12 @@ from ..task.model import Task
 from ..taskboard.board import finished_at, parse_stamp, waits_on_you
 from ..taskboard.project import project_view
 
-# `step X` alone, or as the last clause of an event such as "taskfresh: ...; step in_review".
-LOG_STEP = re.compile(r"^- (\S+) (?:.*; )?step ([a-z_]+)\s*$")
+# A step change as the task writers log it: `step X` alone or as the last clause of an event
+# ("taskfresh: ...; step in_review"), a drop ("dropped", "dropped from dashboard"), or a go.
+LOG_STEP = re.compile(
+    r"^- (\S+) (?:(?:.*; )?step (?P<step>[a-z_]+)|(?P<dropped>dropped)(?: from \S+)?"
+    r"|(?P<go>go) from \S+)\s*$"
+)
 ELLIPSIS = "…"
 
 
@@ -70,7 +74,8 @@ def _last_step_since(*, task: Task, since: datetime, now: datetime) -> str:
         match = LOG_STEP.match(line.strip())
         stamp = parse_stamp(text=match.group(1)) if match is not None else None
         if stamp is not None:
-            return match.group(2) if _within(stamp=stamp, since=since, now=now) else ""
+            step = match.group("step") or match.group("dropped") or match.group("go")
+            return step if _within(stamp=stamp, since=since, now=now) else ""
     return ""
 
 
@@ -102,28 +107,34 @@ def next_lines(*, project: Project, tasks: Sequence[Task], plan: PlanState, now:
     return tuple(texts)
 
 
-def _project_lines(
-    *, project: Project, tasks: Sequence[Task], plan: PlanState, now: datetime, with_waits: bool
+def _task_lines(
+    *, slug: str, own: Sequence[Task], now: datetime, with_waits: bool
 ) -> list[BriefingLine]:
+    """The waits and moved lines for one project's tasks, or the tasks filed under none."""
     since = now.astimezone(UTC) - timedelta(hours=BRIEFING_WINDOW_HOURS)
-    own = [task for task in tasks if task.goal == project.slug]
     lines: list[BriefingLine] = []
     if with_waits:
         lines += [
             BriefingLine(
-                project_slug=project.slug,
-                section=BRIEFING_SECTION_WAITS,
-                text=waits_line(task=task),
+                project_slug=slug, section=BRIEFING_SECTION_WAITS, text=waits_line(task=task)
             )
             for task in own
             if task.is_open and waits_on_you(task=task, now=now)
         ]
     moved = (moved_line(task=task, since=since, now=now) for task in own)
     lines += [
-        BriefingLine(project_slug=project.slug, section=BRIEFING_SECTION_MOVED, text=text)
+        BriefingLine(project_slug=slug, section=BRIEFING_SECTION_MOVED, text=text)
         for text in moved
         if text
     ]
+    return lines
+
+
+def _project_lines(
+    *, project: Project, tasks: Sequence[Task], plan: PlanState, now: datetime, with_waits: bool
+) -> list[BriefingLine]:
+    own = [task for task in tasks if task.goal == project.slug]
+    lines = _task_lines(slug=project.slug, own=own, now=now, with_waits=with_waits)
     lines += [
         BriefingLine(project_slug=project.slug, section=BRIEFING_SECTION_NEXT, text=text)
         for text in next_lines(project=project, tasks=tasks, plan=plan, now=now)
@@ -139,14 +150,16 @@ def own_lines(
     now: datetime,
     with_waits: bool,
 ) -> list[BriefingLine]:
-    """The briefing's own lines for every registered project."""
+    """The briefing's own lines for every registered project, then for tasks filed under none."""
     lines: list[BriefingLine] = []
     for project in projects:
         plan = plans.get(project.slug) or PlanState(project_slug=project.slug)
         lines += _project_lines(
             project=project, tasks=tasks, plan=plan, now=now, with_waits=with_waits
         )
-    return lines
+    slugs = {project.slug for project in projects}
+    unfiled = [task for task in tasks if task.goal not in slugs]
+    return lines + _task_lines(slug="", own=unfiled, now=now, with_waits=with_waits)
 
 
 def _as_line(*, item: object) -> BriefingLine | None:
@@ -300,6 +313,8 @@ def _pin_problems(*, projects: Sequence[Project], plans: Mapping[str, PlanState]
         try:
             project.docs_dir.stat()
         except FileNotFoundError:
+            if project.plan_doc:
+                problems.append(f"{project.name}: its pinned plan {project.plan_doc} is missing")
             continue
         except OSError as error:
             problems.append(f"{project.name}: its documents could not be read: {error}")

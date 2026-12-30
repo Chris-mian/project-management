@@ -344,3 +344,29 @@ def test_a_pinned_plan_with_no_milestones_and_an_unreadable_folder_are_reported(
         "Pinned: its pinned plan README.md names no milestone",
         "Locked: its documents could not be read: denied",
     ]
+
+
+# ---- review follow-ups, round 3 -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("event", "said"),
+    [("dropped", "now dropped"), ("dropped from dashboard", "now dropped"), ("go from cli", "now go")],
+)
+def test_drops_and_gos_as_the_writers_log_them_count_as_moved(event: str, said: str) -> None:
+    since = NOW - timedelta(hours=24)
+    task = _task(task_id="T12", step="dropped", log=(f"- {OLD} step working", f"- {RECENT} {event}"))
+    assert moved_line(task=task, since=since, now=NOW) == f"T12 {said}: title T12"
+
+
+def test_a_task_filed_under_no_project_still_reports_movement() -> None:
+    unfiled = _task(task_id="T13", step="done", log=(f"- {RECENT} done",)).with_fields(fields={"goal": ""})
+    text = _briefing(tasks=(unfiled,))
+    assert "no project\n- Moved: T13 finished: title T13" in text
+
+
+def test_a_pinned_plan_whose_folder_is_gone_is_reported(tmp_path: Path) -> None:
+    from spine.lead.briefing import _pin_problems
+
+    gone = Project(slug="g", name="Gone", docs_dir=tmp_path / "gone", plan_doc="README.md")
+    assert _pin_problems(projects=(gone,), plans={}) == ["Gone: its pinned plan README.md is missing"]
