@@ -142,7 +142,7 @@ def _filing_event(*, milestone: str) -> str:
     return f"filed under {milestone}" if milestone else BY_TICKET_EVENT
 
 
-def _with_finish_time_kept(*, task: Task) -> Task:
+def keep_finish_time(*, task: Task) -> Task:
     """A finished task whose log never said when it was done gets that line now, stamped with
     its last change, so the edit that follows does not read as finishing it again."""
     if task.step != TASK_STEP_DONE or not task.updated_at:
@@ -161,7 +161,7 @@ def _filer(*, milestone: str, keys_of: MilestoneKeys) -> Callable[[Task], Task]:
     def apply(task: Task) -> Task:
         if milestone not in ("", TASK_MILESTONE_NONE):
             _check_in_plan(task=task, milestone=milestone, keys_of=keys_of)
-        kept = _with_finish_time_kept(task=task)
+        kept = keep_finish_time(task=task)
         return kept.with_fields(fields={TASK_FIELD_MILESTONE: milestone}).with_log_entry(
             event=f"{_filing_event(milestone=milestone)} from dashboard"
         )

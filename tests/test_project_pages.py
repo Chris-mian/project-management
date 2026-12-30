@@ -749,3 +749,14 @@ def test_a_pin_is_checked_again_against_the_docs_the_entry_has_when_written(
         pin_plan_doc(slug=SLUG, plan_doc="README.md")
     kept = TomlProjectRegistry().get(SLUG)
     assert kept is not None and kept.docs_dir == moved and kept.plan_doc is None
+
+
+def test_filing_a_finished_task_from_the_command_line_keeps_its_finish_time() -> None:
+    store = TaskStore()
+    task_id = store.add(title="Old", request="Old", source="t", goal=SLUG, step="done").task_id
+    aged = store.get(task_id=task_id).with_fields(fields={"updated_at": LONG_AGO})
+    store.path_for(task_id=task_id).write_text(render_task(task=aged), encoding="utf-8")
+    assert main(["task", "step", "--id", task_id, "--milestone", "milestone-1"]) == 0
+    filed = store.get(task_id=task_id)
+    assert filed.milestone == "milestone-1" and filed.step == "done"
+    assert logged_done_at(task=filed) == datetime.fromisoformat(LONG_AGO)
