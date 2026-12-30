@@ -681,8 +681,20 @@ def test_a_linked_plan_file_is_refused(tmp_path: Path, monkeypatch: pytest.Monke
 
 
 def test_a_manifest_nested_too_deep_is_a_manifest_error() -> None:
+    # Where the decoder hits its recursion limit depends on the Python build; either way the
+    # reader answers with a ManifestError, never a crash.
     depth = 100_000
     text = render_plan_file(plan=_plan(), made_at="x").replace('"order": 1', '"order": ' + "[" * depth + "1" + "]" * depth, 1)
+    with pytest.raises(ManifestError):
+        read_manifest(text=text)
+
+
+def test_a_recursion_error_while_decoding_is_a_manifest_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def too_deep(*args: object, **kwargs: object) -> object:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    text = render_plan_file(plan=_plan(), made_at="x")
+    monkeypatch.setattr("spine.lead.manifest.json.loads", too_deep)
     with pytest.raises(ManifestError, match="not JSON"):
         read_manifest(text=text)
 
