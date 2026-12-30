@@ -698,3 +698,34 @@ LEAD_EFFORT = "high"
 LEAD_MAX_TOKENS = 16000
 # How much of the milestone's own section of the plan document goes into the prompt.
 LEAD_SECTION_MAX_LINES = 120
+
+# The morning briefing (`lead/briefing.py`): one message, by project, in this section order.
+BRIEFING_SECTION_STALLED = "stalled"
+BRIEFING_SECTION_WAITS = "waits"
+BRIEFING_SECTION_MOVED = "moved"
+BRIEFING_SECTION_NEXT = "next"
+BRIEFING_SECTIONS: tuple[str, ...] = (
+    BRIEFING_SECTION_STALLED,
+    BRIEFING_SECTION_WAITS,
+    BRIEFING_SECTION_MOVED,
+    BRIEFING_SECTION_NEXT,
+)
+BRIEFING_SECTION_LABELS: dict[str, str] = {
+    BRIEFING_SECTION_STALLED: "Stalled",
+    BRIEFING_SECTION_WAITS: "Waits on you",
+    BRIEFING_SECTION_MOVED: "Moved",
+    BRIEFING_SECTION_NEXT: "Next",
+}
+BRIEFING_WINDOW_HOURS = 24
+# Lines per section in one project's block; seven in all, so each section gets a say.
+BRIEFING_SECTION_CAPS: dict[str, int] = {
+    BRIEFING_SECTION_STALLED: 2,
+    BRIEFING_SECTION_WAITS: 2,
+    BRIEFING_SECTION_MOVED: 2,
+    BRIEFING_SECTION_NEXT: 1,
+}
+BRIEFING_LINE_CHARS = 140
+BRIEFING_NO_PROJECT = "no project"
+# Other modules' lines, as `module:function`; a module that is not there is skipped. When one
+# runs, its lines replace the briefing's own waits lines, so a question is never listed twice.
+BRIEFING_EXTRA_SOURCES: tuple[str, ...] = ("spine.taskboard.stalled:briefing_lines",)

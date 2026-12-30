@@ -1,4 +1,4 @@
-"""The lead: a read-only plan for a milestone, with the manifest of tasks it would create."""
+"""The lead: a read-only plan for a milestone with its manifest, and the morning briefing."""
 
 from __future__ import annotations
 
@@ -72,6 +72,14 @@ def _handle_manifest(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _handle_briefing(args: argparse.Namespace) -> int:
+    from .briefing import morning_briefing
+
+    text = morning_briefing(now=datetime.now().astimezone())
+    print(text or "nothing to report this morning")
+    return EXIT_OK
+
+
 def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     """Attach `spine lead` to the CLI."""
     parser = subparsers.add_parser("lead", help="The lead's plan for a milestone.")
@@ -89,3 +97,6 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     reader.add_argument("--project", required=True)
     reader.add_argument("--milestone", required=True)
     reader.set_defaults(handler=_handle_manifest)
+
+    briefer = verbs.add_parser("briefing", help="The morning briefing, by project.")
+    briefer.set_defaults(handler=_handle_briefing)
