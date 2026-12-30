@@ -15,13 +15,14 @@ let leadPlans=[],leadPlansError='',leadPlansLoad=0;
 async function loadLeadPlans(){
   const load=++leadPlansLoad;
   try{
-    const r=await fetch('/api/lead/plans');const j=await r.json();
+    const j=await readJson('/api/lead/plans');
     if(load!==leadPlansLoad)return;
     leadPlans=j.plans||[];leadPlansError=j.error||'';
   }catch(e){if(load===leadPlansLoad)leadPlansError='Could not read the plans: '+e}
   if(load===leadPlansLoad&&shownView==='home'&&typeof renderHome==='function')renderHome();
 }
 pageHooks.reload.push(loadLeadPlans);
+loadLeadPlans();
 
 function leadPlanItem(p){
   const item=el('div','hitem lplan');
@@ -33,13 +34,14 @@ function leadPlanItem(p){
 }
 
 function homeLeadPlans(){
-  const waiting=leadPlans.filter(p=>p.waits_for_approval||p.problem);
-  if(!waiting.length&&!leadPlansError)return null;
+  const shown=leadPlans.filter(p=>p.waits_for_approval||p.problem);
+  if(!shown.length&&!leadPlansError)return null;
+  const ready=shown.filter(p=>p.waits_for_approval).length;
   const box=el('section','hsec');
-  const head=el('h2',null,'Plans to approve');head.append(el('span','meta',String(waiting.length)));
+  const head=el('h2',null,'Plans to approve');head.append(el('span','meta',String(ready)));
   box.append(head);
   if(leadPlansError)box.append(el('p','err',leadPlansError));
-  box.append(...waiting.map(leadPlanItem));
+  box.append(...shown.map(leadPlanItem));
   return box;
 }
 if(typeof homeTop!=='undefined')homeTop.push(homeLeadPlans);

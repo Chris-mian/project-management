@@ -86,12 +86,16 @@ def listing_of(*, path: Path) -> PlanListing:
 
 
 def all_plans() -> tuple[PlanListing, ...]:
-    """Every plan file, newest first; an unreadable file is listed with its problem."""
-    folder = plans_dir()
-    if not folder.is_dir():
+    """Every plan file, newest first; an unreadable file is listed with its problem, and a folder
+    that cannot be listed raises, so the page shows the error."""
+    try:
+        entries = sorted(plans_dir().iterdir())
+    except FileNotFoundError:
         return ()
     found: list[PlanListing] = []
-    for path in folder.glob(f"*{LEAD_PLAN_FILE_SUFFIX}"):
+    for path in entries:
+        if path.name.startswith(".") or path.suffix != LEAD_PLAN_FILE_SUFFIX:
+            continue
         try:
             found.append(listing_of(path=path))
         except (OSError, UnicodeDecodeError) as error:

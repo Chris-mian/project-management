@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -14,6 +13,7 @@ from spine.serve.page import render_page
 from spine.serve.page_parts import PARTS
 from spine.serve.server import LEAD_PLANS_PATH, MUTATING_PATHS
 from tests.test_lead_plan import _plan
+from tests.test_serve import _get, running_server  # noqa: F401 - a fixture used by name
 
 
 @pytest.fixture
@@ -51,17 +51,43 @@ def test_a_broken_plan_is_listed_with_its_problem(tasks_dir: Path) -> None:
     assert "found 0" in listed.problem and not listed.waits_for_approval
 
 
-def test_the_route_is_read_only_and_answers_json(tasks_dir: Path) -> None:
-    assert LEAD_PLANS_PATH == "/api/lead/plans"
+def test_the_route_answers_the_list_over_http(tasks_dir: Path, running_server) -> None:  # noqa: F811
+    write_plan_file(plan=_plan(), made_at="x")
+    status, payload = _get(server=running_server, path=LEAD_PLANS_PATH)
+    assert status == 200
+    assert [plan["milestone"] for plan in payload["plans"]] == ["milestone-1"]
     assert LEAD_PLANS_PATH not in MUTATING_PATHS
-    json.dumps(lead_plans_payload())
+
+
+def test_a_folder_that_cannot_be_listed_is_an_error_not_an_empty_list(
+    tasks_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_plan_file(plan=_plan(), made_at="x")
+
+    def refuse(self):
+        raise PermissionError("no entry")
+
+    monkeypatch.setattr(Path, "iterdir", refuse)
+    payload = lead_plans_payload()
+    assert payload["plans"] == [] and "no entry" in payload["error"]
+
+
+def test_one_broken_manifest_does_not_hide_the_other_plans(tasks_dir: Path) -> None:
+    good = write_plan_file(plan=_plan(), made_at="x")
+    broken = plan_path(project="relay", milestone="m9")
+    broken.write_text(good.read_text().replace('"order": 1', '"order": ' + "9" * 5000, 1))
+    listed = {Path(plan["path"]).name: plan for plan in lead_plans_payload()["plans"]}
+    assert listed["relay--milestone-1.md"]["waits_for_approval"] is True
+    assert "not JSON" in listed["relay--m9.md"]["problem"]
 
 
 def test_the_part_comes_after_home_and_joins_its_top_hook() -> None:
     names = [part.name for part in PARTS]
     assert names.index("lead-plans") > names.index("home")
     page = render_page()
-    assert "fetch('/api/lead/plans')" in page
+    assert "await readJson('/api/lead/plans')" in page
+    assert "pageHooks.reload.push(loadLeadPlans);\nloadLeadPlans();" in page
+    assert "const ready=shown.filter(p=>p.waits_for_approval).length;" in page
     assert "if(typeof homeTop!=='undefined')homeTop.push(homeLeadPlans);" in page
     assert "pageHooks.reload.push(loadLeadPlans);" in page
     assert "if(load!==leadPlansLoad)return;" in page
