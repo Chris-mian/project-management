@@ -634,8 +634,6 @@ TASK_PROMPT_MACHINE_TURN_TAGS: tuple[str, ...] = (
 # Blocks that sit inside a typed turn. A go or a waiver is never read from inside one.
 TASK_PROMPT_PASTE_TAG = "pasted_content"
 TASK_PROMPT_EMBEDDED_TAGS: tuple[str, ...] = (TASK_PROMPT_PASTE_TAG, "system-reminder")
-# A paste that carries an id closes with the same id, which text inside it cannot guess.
-TASK_PROMPT_PASTE_CLOSER = '</pasted_content id="{paste_id}">'
 # Stands in for an embedded block; padded so the words on either side cannot join into a phrase.
 TASK_PROMPT_BLOCK_MARK = " \u2423 "
 TASK_PROMPT_REWRITE_TRIGGER = "?"

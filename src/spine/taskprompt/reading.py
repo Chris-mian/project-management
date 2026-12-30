@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from dataclasses import dataclass
 
 from ..constants import (
@@ -13,7 +14,6 @@ from ..constants import (
     TASK_PROMPT_FEEDBACK_PREFIX,
     TASK_PROMPT_GO_PHRASES,
     TASK_PROMPT_MACHINE_TURN_TAGS,
-    TASK_PROMPT_PASTE_CLOSER,
     TASK_PROMPT_PASTE_TAG,
     TASK_PROMPT_REWRITE_TRIGGER,
     TASK_PROMPT_WAIVE_PHRASE,
@@ -32,9 +32,10 @@ EMBEDDED_OPENER_PATTERN = re.compile(
     "<(?P<tag>" + "|".join(re.escape(tag) for tag in TASK_PROMPT_EMBEDDED_TAGS) + ")" + TAG_END,
     TAG_FLAGS,
 )
-PASTE_OPENER_PATTERN = re.compile(
-    "<" + re.escape(TASK_PROMPT_PASTE_TAG) + r'\s+id="(?P<paste_id>[^"<>]*)"\s*>', TAG_FLAGS
-)
+# A paste that carries an id closes with the same id, which text inside it cannot guess.
+PASTE_ID = r'\s+id="(?P<paste_id>[^"<>]*)"\s*>'
+PASTE_OPENER_PATTERN = re.compile("<" + re.escape(TASK_PROMPT_PASTE_TAG) + PASTE_ID, TAG_FLAGS)
+PASTE_CLOSER_PATTERN = re.compile("</" + re.escape(TASK_PROMPT_PASTE_TAG) + PASTE_ID, TAG_FLAGS)
 EMBEDDED_CLOSER_PATTERNS: dict[str, re.Pattern[str]] = {
     tag: re.compile("</" + re.escape(tag) + TAG_END, TAG_FLAGS)
     for tag in TASK_PROMPT_EMBEDDED_TAGS
@@ -65,13 +66,21 @@ class PromptReading:
         return self.confusion_phrase
 
 
-def is_machine_turn(*, prompt: str) -> bool:
+def is_machine_turn(*, text: str) -> bool:
     """Whether a program wrote this turn: a peer session's message, a notice, an event.
 
-    One such tag anywhere is enough: a closing tag quoted inside a peer's message cannot be told
-    from the real one, so no part of the turn is read.
+    One such tag anywhere outside a paste is enough: a closing tag quoted inside a peer's message
+    cannot be told from the real one, so no part of the turn is read.
     """
-    return MACHINE_TURN_PATTERN.search(prompt) is not None
+    return MACHINE_TURN_PATTERN.search(text) is not None
+
+
+def _paste_ends(*, text: str) -> dict[str, list[int]]:
+    """Where each paste id's closing tags end, in the order they appear."""
+    ends: dict[str, list[int]] = {}
+    for closer in PASTE_CLOSER_PATTERN.finditer(text):
+        ends.setdefault(closer.group("paste_id"), []).append(closer.end())
+    return ends
 
 
 def _block_end(*, text: str, tag: str, after: int) -> int | None:
@@ -84,42 +93,36 @@ def _block_end(*, text: str, tag: str, after: int) -> int | None:
 
 
 def _without_pastes(*, text: str) -> str:
-    """`text` with each paste that carries an id, up to the closing tag with that id, marked out.
+    """`text` with each paste that opens and closes with the same id marked out.
 
-    A paste whose closing tag is missing runs to the end.
+    An opening tag whose id never closes is left in place for `_without_named_blocks`.
     """
+    ends = _paste_ends(text=text)
     kept: list[str] = []
     position = 0
-    while (opener := PASTE_OPENER_PATTERN.search(text, position)) is not None:
+    for opener in PASTE_OPENER_PATTERN.finditer(text):
+        closes = ends.get(opener.group("paste_id"), [])
+        after = bisect_right(closes, opener.end())
+        if opener.start() < position or after == len(closes):
+            continue
         kept += [text[position : opener.start()], TASK_PROMPT_BLOCK_MARK]
-        closer = TASK_PROMPT_PASTE_CLOSER.format(paste_id=opener.group("paste_id"))
-        closed_at = text.find(closer, opener.end())
-        if closed_at < 0:
-            return "".join(kept)
-        position = closed_at + len(closer)
+        position = closes[after]
     return "".join([*kept, text[position:]])
 
 
 def _without_named_blocks(*, text: str) -> str:
-    """`text` with each block that carries no id marked out.
+    """`text` with each remaining paste or reminder marked out.
 
     Such a block runs from its first opening tag to the last closing tag of that name, so a
     closing tag quoted inside it does not end it early. With no closing tag it runs to the end.
+    Words typed between two such blocks are lost with them: the text alone cannot tell two
+    blocks from one block that quotes a closing tag.
     """
     while (opener := EMBEDDED_OPENER_PATTERN.search(text)) is not None:
         end = _block_end(text=text, tag=opener.group("tag").lower(), after=opener.end())
         tail = "" if end is None else text[end:]
         text = text[: opener.start()] + TASK_PROMPT_BLOCK_MARK + tail
     return text
-
-
-def typed_text(*, prompt: str) -> str:
-    """The prompt with each paste or reminder replaced by a mark that matches no phrase.
-
-    Pastes with an id go first: their ends are certain, so a closing tag quoted inside one
-    cannot end a block that started before it.
-    """
-    return _without_named_blocks(text=_without_pastes(text=prompt))
 
 
 def _flat_lower(*, text: str) -> str:
@@ -150,13 +153,14 @@ def read_prompt(*, prompt: str) -> PromptReading:
     A turn a program wrote asks for nothing. A capture or card feedback keeps a paste that
     follows its prefix; a go, a waiver and a confusion phrase are never read from inside one.
     """
-    if is_machine_turn(prompt=prompt):
+    unpasted = _without_pastes(text=prompt)
+    if is_machine_turn(text=unpasted):
         return PromptReading()
     for prefix, source in TASK_PROMPT_CAPTURE_PREFIXES.items():
         text = _after_prefix(prompt=prompt, prefix=prefix)
         if text is not None:
             return PromptReading(capture_source=source, capture_text=text)
-    flat = _flat_lower(text=typed_text(prompt=prompt))
+    flat = _flat_lower(text=_without_named_blocks(text=unpasted))
     confusion = next((phrase for phrase in TASK_PROMPT_CONFUSION_PHRASES if phrase in flat), None)
     return PromptReading(
         feedback_text=_after_prefix(prompt=prompt, prefix=TASK_PROMPT_FEEDBACK_PREFIX),
