@@ -9,9 +9,10 @@ file is only what a session gets wrong when nobody tells it.
 - This repo is public. No company names, internal project names or people's names from work in
   code, tests, commit messages or PR text.
 - A task on the board comes first: `spine task current --session <session id>` shows the
-  session's task. The task gate (`hooks/spine-task-gate.sh`) refuses edits until the task is on
-  record: a tiny task passes straight away, a small one once its card is on file, a big one only
-  after a go.
+  session's task. In an attended session the task gate (`hooks/spine-task-gate.sh`) refuses
+  edits until the task is on record: a tiny task passes straight away, a small one once its card
+  is on file, a big one only after a go. A card also fails while a document its project marks as
+  a must-read has not been read. A session that is not attended is warned, not stopped.
 
 ## Code
 
@@ -25,7 +26,8 @@ file is only what a session gets wrong when nobody tells it.
   (`serve/page_part.py`, registered in `serve/page_parts.py`), not by editing the base page. The
   base script exposes `pageHooks` (`rows`, `chips`, `where`, `panel`, `redraw`, `reload`).
   `/reviews` is a separate page with its own renderer; a `PagePart` does not reach it.
-- The main dashboard never sets `textContent=''`; a test enforces it.
+- A loader on the main dashboard never empties its container before a fetch; it swaps the new
+  content in with one `replaceChildren`. A test refuses the literal `textContent=''` in the page.
 
 ## Tests and lint
 
@@ -46,10 +48,11 @@ file is only what a session gets wrong when nobody tells it.
   `spine task done --id <id>`).
 - The installed `spine` may be a snapshot, separate from the checkout (README, "install it
   editable"). After a merge that changes Python code, bring the primary checkout to the new main,
-  then: an editable install needs only a restart of the dashboard service; a snapshot install
-  needs a reinstall first, with the same extras it was installed with
-  (`uv tool install --force --reinstall --no-cache --with anthropic .`), or the change is not
-  live. The shell scripts in `hooks/` are linked to the primary checkout and need no reinstall.
+  then restart the dashboard service, or the change is not live. A snapshot install needs a
+  reinstall from that checkout before the restart, with the same extras it was installed with
+  (`uv tool install --force --reinstall --no-cache --with anthropic .`); an editable install
+  needs only the restart. The shell scripts in `hooks/` are linked to the primary checkout and
+  need no reinstall.
 
 ## When you stop
 
