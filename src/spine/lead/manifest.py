@@ -31,6 +31,10 @@ LINE_ENDING = re.compile(r"\r\n|\r|\n")
 HTML_LINE = re.compile(r"^ {0,3}<")
 USABLE_KINDS = tuple(kind for kind in TASK_KINDS if kind != TASK_UNSET)
 USABLE_SIZES = tuple(size for size in TASK_SIZES if size != TASK_UNSET)
+TASK_FIELDS = frozenset({"key", "title", "kind", "size", "order", "depends_on", "card", "ticket"})
+MANIFEST_FIELDS = frozenset({"version", "project", "milestone", "tasks"})
+# Closing-fence and info-string blanks as Markdown counts them; str.strip also takes U+00A0.
+MARKDOWN_BLANKS = " \t"
 
 
 class ManifestError(ValueError):
@@ -91,14 +95,29 @@ def _text_field(*, entry: dict[str, object], name: str) -> str:
     value = entry.get(name, "")
     if not isinstance(value, str) or not value.strip():
         raise ManifestError(f"task field {name!r} must be non-empty text")
-    return value.strip()
+    return _check_encodable(value=value, name=name).strip()
+
+
+def _check_fields(*, entry: dict[str, object], expected: frozenset[str], where: str) -> None:
+    if set(entry) != expected:
+        missing = sorted(expected - set(entry))
+        extra = sorted(set(entry) - expected)
+        raise ManifestError(f"{where} keys differ: missing {missing}, unexpected {extra}")
+
+
+def _check_encodable(*, value: str, name: str) -> str:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as cause:
+        raise ManifestError(f"task field {name!r} holds text that cannot be written") from cause
+    return value
 
 
 def _optional_text(*, entry: dict[str, object], name: str) -> str:
     value = entry.get(name, "")
     if not isinstance(value, str):
         raise ManifestError(f"task field {name!r} must be text")
-    return value.strip()
+    return _check_encodable(value=value, name=name).strip()
 
 
 def _choice(*, entry: dict[str, object], name: str, allowed: tuple[str, ...]) -> str:
@@ -126,6 +145,7 @@ def task_from_dict(*, entry: object) -> ManifestTask:
     """One manifest task, with each field checked."""
     if not isinstance(entry, dict):
         raise ManifestError("each task must be an object")
+    _check_fields(entry=entry, expected=TASK_FIELDS, where="a task's")
     key = _text_field(entry=entry, name="key")
     if TASK_KEY.match(key) is None:
         raise ManifestError(f"task key {key!r} must be lower-case words joined by '-'")
@@ -171,6 +191,7 @@ def manifest_from_dict(*, payload: object) -> Manifest:
     """A checked manifest from its decoded JSON."""
     if not isinstance(payload, dict):
         raise ManifestError("the manifest must be a JSON object")
+    _check_fields(entry=payload, expected=MANIFEST_FIELDS, where="the manifest's")
     version = payload.get("version")
     if type(version) is not int or version != LEAD_MANIFEST_VERSION:
         raise ManifestError(f"manifest version must be {LEAD_MANIFEST_VERSION}")
@@ -195,7 +216,7 @@ def _closes(*, line: str, opener: str) -> bool:
         match is not None
         and match.group(1)[0] == opener[0]
         and len(match.group(1)) >= len(opener)
-        and not match.group(2).strip()
+        and not match.group(2).strip(MARKDOWN_BLANKS)
     )
 
 
@@ -219,7 +240,7 @@ def manifest_bodies(*, text: str) -> list[str]:
         if match is None or (match.group(1)[0] == "`" and "`" in match.group(2)):
             continue
         opener = match.group(1)
-        is_manifest = match.group(2).strip() == LEAD_MANIFEST_FENCE_INFO
+        is_manifest = match.group(2).strip(MARKDOWN_BLANKS) == LEAD_MANIFEST_FENCE_INFO
         body = [] if is_manifest else None
     if body is not None:
         bodies.append("\n".join(body))
@@ -229,6 +250,12 @@ def manifest_bodies(*, text: str) -> list[str]:
 def read_manifest(*, text: str) -> Manifest:
     """The one manifest block in a plan file, checked."""
     blocks = manifest_bodies(text=text)
+    # Every spelling of the opener anywhere, nested in a list or quote included, must be the block.
+    openers = sum(text.count(f"{mark}{LEAD_MANIFEST_FENCE_INFO}") for mark in ("```", "~~~"))
+    if openers != len(blocks):
+        raise ManifestError(
+            f"the plan names {LEAD_MANIFEST_FENCE_INFO} {openers} times, outside one top-level block"
+        )
     if len(blocks) != 1:
         raise ManifestError(
             f"expected one ```{LEAD_MANIFEST_FENCE_INFO} block, found {len(blocks)}"
@@ -242,5 +269,10 @@ def read_manifest(*, text: str) -> Manifest:
 
 def manifest_block(*, manifest: Manifest) -> str:
     """The fenced block that carries the manifest in a plan file."""
-    body = json.dumps(manifest.as_dict(), indent=2, ensure_ascii=False)
+    # Backticks and tildes only occur inside JSON strings; escaped, no card can spell a fence.
+    body = (
+        json.dumps(manifest.as_dict(), indent=2, ensure_ascii=False)
+        .replace("`", "\\u0060")
+        .replace("~", "\\u007e")
+    )
     return f"```{LEAD_MANIFEST_FENCE_INFO}\n{body}\n```"
