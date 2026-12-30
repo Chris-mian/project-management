@@ -13,7 +13,7 @@ from spine.notify import notify_pass
 from spine.notify.run import run_notify
 from spine.notify.state import load_state
 from spine.serve.page import render_page
-from spine.task.model import Task, new_task
+from spine.task.model import Task, new_task, render_task
 from spine.taskboard import build_board
 from spine.taskboard.board import Board
 from spine.taskboard.stalled import lines_from_rows
@@ -98,7 +98,7 @@ def test_a_task_left_by_an_ended_session_with_work_missing_stalls_at_once() -> N
         step="working",
         hours_ago=1,
         go_by=GO_BY,
-        session_claim="2026-12-09T10:00:00-05:00 abc12345",
+        owner="devbox:abc12345-0000-full-id",
     ).with_section(name=TASK_SECTION_MISSING, text="tests for the parser")
     board = build_board(tasks=[task], now=NOW, ended=frozenset({"abc12345-0000-full-id"}))
     assert _row(board, "T1").stall_reason == "session_ended"
@@ -198,7 +198,7 @@ def test_only_the_runner_machine_with_a_command_sends(tmp_path: Path) -> None:
     (config_dir / "task-runner.json").write_text(
         json.dumps({"enabled_on": ["some-other-machine"], "notify_command": ["true"]})
     )
-    assert notify_pass(is_dry_run=True) == ["notify off on this machine (not listed in enabled_on)"]
+    assert notify_pass(is_dry_run=True) == ["notify off on this machine (not the first machine in enabled_on)"]
 
 
 def test_the_settings_read_the_notify_command_and_the_morning_hour() -> None:
@@ -213,3 +213,92 @@ def test_home_carries_the_stalled_section_above_needs_you() -> None:
     assert "const parts=[...homeTop.map(f=>f()).filter(Boolean)," in page
     assert "homeSection('Stalled',stalledRows(),stalledItem)" in page
     assert "The last message to you failed at " in page
+
+
+def test_the_command_sender_passes_the_text_and_reports_a_failed_exit() -> None:
+    from spine.notify.sender import command_sender
+
+    assert command_sender(command=["cat"])("hello") is None
+    failure = command_sender(command=["sh", "-c", "echo boom >&2; exit 3"])("hello")
+    assert failure is not None and "exited 3" in failure and "boom" in failure
+    assert command_sender(command=["/no/such/program"])("hello")
+
+
+ENDED = frozenset({"s-ended"})
+
+
+def _left(*, hours_ago: float | None = 1, **fields: str) -> Task:
+    return _task(
+        task_id="T1", step="working", hours_ago=hours_ago, go_by=GO_BY, owner="box:s-ended", **fields
+    ).with_section(name=TASK_SECTION_MISSING, text="tests for the parser")
+
+
+def test_an_unreadable_time_is_untimed_even_when_the_session_ended() -> None:
+    board = build_board(tasks=[_left(hours_ago=None)], now=NOW, ended=ENDED)
+    assert not _row(board, "T1").stalled and board.untimed_count == 1
+
+
+def test_an_edit_to_a_task_its_session_left_is_not_a_new_stall(tmp_path: Path) -> None:
+    state, sender = tmp_path / "_notify.json", FakeSender()
+    for task in (_left(hours_ago=1), _left(hours_ago=0.1, priority="high")):
+        run_notify(
+            board=build_board(tasks=[task], now=NOW, ended=ENDED),
+            now=NOW, sender=sender, state_path=state, digest_hour=23, morning=None, is_dry_run=False,
+        )
+    assert len(sender.sent) == 1
+
+
+def test_eleven_new_stalls_go_out_in_two_messages_naming_every_task(tmp_path: Path) -> None:
+    state, sender = tmp_path / "_notify.json", FakeSender()
+    tasks = [_task(task_id=f"T{n}", step="working", hours_ago=30, go_by=GO_BY) for n in range(1, 12)]
+    _pass(tasks=tasks, state=state, sender=sender)
+    assert len(sender.sent) == 2 and "T11 Task T11" in sender.sent[1]
+    assert len(load_state(path=state).reported) == 11
+
+
+def test_a_task_missing_from_one_read_is_not_reported_again(tmp_path: Path) -> None:
+    state, sender = tmp_path / "_notify.json", FakeSender()
+    tasks = [_task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY)]
+    _pass(tasks=tasks, state=state, sender=sender)
+    _pass(tasks=[], state=state, sender=sender)
+    _pass(tasks=tasks, state=state, sender=sender)
+    assert len(sender.sent) == 1
+
+
+def test_a_digest_failure_after_a_delivered_stall_message_still_shows(tmp_path: Path) -> None:
+    state = tmp_path / "_notify.json"
+
+    def stall_ok_digest_fails(text: str) -> str | None:
+        return None if text.startswith("Approved work") else FAILED
+
+    run_notify(
+        board=build_board(tasks=[_task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY)], now=NOW),
+        now=NOW, sender=stall_ok_digest_fails, state_path=state, digest_hour=9, morning=None,
+        is_dry_run=False,
+    )
+    assert load_state(path=state).status()["last_error"] == FAILED
+
+
+def test_an_old_finish_edited_today_is_not_finished_since_yesterday(tmp_path: Path) -> None:
+    old_done = _task(task_id="T2", step="done", hours_ago=1).with_section(
+        name="Log", text=f"- {(NOW - timedelta(days=3)).isoformat()} done"
+    )
+    sender = FakeSender()
+    _pass(tasks=[old_done], state=tmp_path / "_notify.json", sender=sender, hour=9)
+    assert sender.sent == []
+
+
+def test_resume_hands_the_task_to_the_runner() -> None:
+    from spine.taskboard.actions import WrongStepError, apply_resume
+    from spine.taskrun.api import is_runner_carried, is_session_held
+
+    held = _task(
+        task_id="T1", step="working", hours_ago=30, go_by=GO_BY, owner="box:s1",
+        session_claim="2026-12-08T09:00:00-05:00 c1",
+    )
+    assert is_session_held(task=held)
+    resumed = apply_resume(task=held)
+    assert not is_session_held(task=resumed) and is_runner_carried(task=resumed)
+    assert resumed.owner == "" and "Resume:" in render_task(task=resumed)
+    with pytest.raises(WrongStepError):
+        apply_resume(task=_task(task_id="T2", step="saved", hours_ago=30))

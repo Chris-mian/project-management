@@ -23,11 +23,11 @@ from ..constants import (
     TASK_STALL_LAST_LINE_MAX_CHARS,
     TASK_STALL_QUIET,
     TASK_STALL_SESSION_ENDED,
+    TASK_STALL_SESSION_GONE_HOURS,
     TASK_STALL_STEPS,
     TASK_STALL_UNTIMED,
 )
 from ..task.model import Task
-from ..taskrun.constants import FIELD_CLAIM
 
 if TYPE_CHECKING:
     from .board import BoardRow
@@ -36,6 +36,7 @@ SECTION_STALLED = "stalled"
 SECTION_WAITS = "waits"
 LOG_LINE_PREFIX = "- "
 AGE_SUFFIX = " ago"
+OWNER_SEPARATOR = ":"
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,15 +52,15 @@ def _is_approved(*, task: Task) -> bool:
     return task.is_open and (bool(task.go_by) or task.step in TASK_STALL_STEPS)
 
 
-def claim_session(*, task: Task) -> str:
-    """The short session id in the task's claim (`<stamp> <id>`), or ""."""
-    return task.field(key=FIELD_CLAIM).partition(" ")[2].strip()
+def owner_session(*, task: Task) -> str:
+    """The session id in the task's owner (`<machine>:<session id>`), or ""."""
+    return task.owner.partition(OWNER_SEPARATOR)[2].strip()
 
 
 def _session_ended(*, task: Task, ended_sessions: Collection[str]) -> bool:
-    short = claim_session(task=task)
+    session = owner_session(task=task)
     has_work_left = bool(task.section(name=TASK_SECTION_MISSING).strip())
-    return bool(short) and has_work_left and any(s.startswith(short) for s in ended_sessions)
+    return bool(session) and has_work_left and session in ended_sessions
 
 
 def stall_reason(
@@ -73,10 +74,10 @@ def stall_reason(
     """Why the task is stalled: quiet, session_ended, untimed (no readable time), or ""."""
     if not _is_approved(task=task) or waits_on_chris:
         return ""
-    if _session_ended(task=task, ended_sessions=ended_sessions):
-        return TASK_STALL_SESSION_ENDED
     if updated is None:
         return TASK_STALL_UNTIMED
+    if _session_ended(task=task, ended_sessions=ended_sessions):
+        return TASK_STALL_SESSION_ENDED
     if now - updated >= timedelta(hours=TASK_STALE_AFTER_HOURS):
         return TASK_STALL_QUIET
     return ""
@@ -101,18 +102,38 @@ def last_line(*, task: Task) -> str:
     return ""
 
 
-def ended_sessions() -> frozenset[str]:
-    """Session ids this machine saw report and that have since gone quiet. Another machine's
-    sessions are not known here, so their tasks stall only by the clock."""
+def ended_sessions(*, now: datetime) -> frozenset[str]:
+    """Session ids this machine saw report and that have been silent for
+    TASK_STALL_SESSION_GONE_HOURS. Another machine's sessions are not known here, so their
+    tasks stall only by the clock."""
     try:
         from ..live.store import LiveStore
 
-        store = LiveStore()
-        everyone = store.live_sessions(include_stale=True)
-        alive = {session.session_id for session in store.live_sessions()}
+        everyone = LiveStore().live_sessions(include_stale=True)
     except Exception:  # noqa: BLE001 - a broken session store must not break the board.
         return frozenset()
-    return frozenset(session.session_id for session in everyone if session.session_id not in alive)
+    cutoff = now - timedelta(hours=TASK_STALL_SESSION_GONE_HOURS)
+    return frozenset(
+        session.session_id
+        for session in everyone
+        if (seen := _aware(text=session.updated_at)) is not None and seen < cutoff
+    )
+
+
+def _aware(*, text: str) -> datetime | None:
+    try:
+        stamp = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo is not None else stamp.astimezone()
+
+
+def stall_key(*, task: Task, reason: str) -> str:
+    """What one stall is known by, so it is reported once: the session that left it, or the
+    last change before the quiet. A later edit to a left task is the same stall."""
+    if reason == TASK_STALL_SESSION_ENDED:
+        return f"{TASK_STALL_SESSION_ENDED} {owner_session(task=task)}"
+    return task.updated_at if reason else ""
 
 
 def stall_line(*, row: BoardRow) -> str:
@@ -170,10 +191,11 @@ __all__ = [
     "SECTION_WAITS",
     "BriefingLine",
     "briefing_lines",
-    "claim_session",
     "ended_sessions",
     "last_line",
     "lines_from_rows",
+    "owner_session",
+    "stall_key",
     "stall_line",
     "stall_reason",
     "waits_line",

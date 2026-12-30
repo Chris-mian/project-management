@@ -46,7 +46,7 @@ from ..taskrun.constants import (
     STATE_QUEUED,
     STATE_WORKING,
 )
-from .stalled import ended_sessions, last_line, stall_reason
+from .stalled import ended_sessions, last_line, stall_key, stall_reason
 
 # Board-only limits; candidates to move into constants.py.
 TASKBOARD_DONE_WINDOW_DAYS = 7
@@ -172,6 +172,10 @@ class BoardRow:
     stalled: bool = False
     stall_reason: str = ""
     last_line: str = ""
+    # What this stall is known by, so a message reports it once.
+    stall_key: str = ""
+    # When a done task was finished (its done log line, else its last change), else "".
+    finished_at: str = ""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -220,6 +224,8 @@ class BoardRow:
             "stalled": self.stalled,
             "stall_reason": self.stall_reason,
             "last_line": self.last_line,
+            "finished_at": self.finished_at,
+            "stall_key": self.stall_key,
         }
 
 
@@ -706,7 +712,14 @@ def build_row(
         stalled=bool(reason) and reason != TASK_STALL_UNTIMED,
         stall_reason=reason,
         last_line=last_line(task=task) if reason else "",
+        finished_at=_finished_text(task=task),
+        stall_key=stall_key(task=task, reason=reason),
     )
+
+
+def _finished_text(*, task: Task) -> str:
+    finished = finished_at(task=task) if task.step == TASK_STEP_DONE else None
+    return finished.isoformat() if finished is not None else ""
 
 
 def feedback_by_kind(*, tasks: Sequence[Task]) -> tuple[KindFeedback, ...]:
@@ -818,7 +831,7 @@ def load_board(*, now: datetime | None = None) -> Board:
         now=now or datetime.now().astimezone(),
         problems=(*(str(problem) for problem in store.problems()), *registry_problems),
         projects=projects,
-        ended=ended_sessions(),
+        ended=ended_sessions(now=now or datetime.now().astimezone()),
         notify=_notify_status(),
     )
 

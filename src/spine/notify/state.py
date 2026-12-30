@@ -32,9 +32,9 @@ class NotifyState:
     last_error: str = ""
 
     def status(self) -> dict[str, str]:
-        """The fields the board shows: the last send, and the last failure when it is newer."""
+        """The fields the board shows: the last send, and the failure no later pass cleared."""
         found = {KEY_LAST_SENT_AT: self.last_sent_at}
-        if self.last_failed_at and self.last_failed_at > self.last_sent_at:
+        if self.last_error:
             found[KEY_LAST_FAILED_AT] = self.last_failed_at
             found[KEY_LAST_ERROR] = self.last_error
         return {key: value for key, value in found.items() if value}
@@ -53,6 +53,10 @@ class NotifyState:
 
     def failed(self, *, at: str, error: str) -> NotifyState:
         return replace(self, last_failed_at=at, last_error=error)
+
+    def cleared(self) -> NotifyState:
+        """After a pass whose every send went through: no failure is left to show."""
+        return replace(self, last_error="")
 
 
 def notify_state_path() -> Path:

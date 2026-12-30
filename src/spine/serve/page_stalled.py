@@ -10,8 +10,6 @@ _STYLE = """
 
 _SCRIPT = """
 // ---- Home: stalled work, above "Needs you" ---------------------------------------------------
-const STALL_RESUME_TEXT='Resume: this stopped moving. Pick it up where it stopped, or ask me '+
-  'the one question that blocks it.';
 const stalledRows=()=>openRows().filter(t=>t.stalled);
 homeTop.push(homeStalled);
 
@@ -27,7 +25,7 @@ function stalledItem(t){
   const briefs=t.briefs||[];
   if(briefs.length){item.append(taskBrief(t,briefs[0]));return item}
   const acts=el('span','acts');
-  acts.append(taskButton('Resume',()=>taskAct('/api/task/say',{id:t.id,text:STALL_RESUME_TEXT})),
+  acts.append(taskButton('Resume',()=>taskAct('/api/task/resume',{id:t.id})),
     taskButton('Close',taskSetState(t,'done')));
   acts.firstChild.className='main';
   item.append(acts);

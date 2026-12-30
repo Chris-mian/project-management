@@ -20,8 +20,16 @@ from ..constants import (
 from ..task import _apply_go as store_apply_go
 from ..task import back_to_saved
 from ..task.decision_briefs import check_no_required_open
+from ..task.messages import AUTHOR_YOU, add_message
 from ..task.model import Task
 from ..task.store import TaskStore
+from ..taskrun.constants import (
+    FIELD_CLAIM,
+    FIELD_CLAIM_SEEN,
+    FIELD_RUN,
+    GO_BY_SESSION,
+    RUN_BACKGROUND,
+)
 from .board import logged_done_at, parse_stamp
 
 DASHBOARD_GO_BY = "dashboard"
@@ -82,6 +90,35 @@ STATE_ACTIONS: dict[str, tuple[str, bool, str, str | None]] = {
     "keep": (TASK_STEP_SAVED, False, "kept", TASK_STEP_SUGGESTED),
     "discard": (TASK_STEP_DROPPED, False, "discarded", TASK_STEP_SUGGESTED),
 }
+
+
+RESUME_TEXT = (
+    "Resume: this stopped moving. Pick it up where it stopped, or ask me the one question "
+    + "that blocks it."
+)
+RESUME_EVENT = "handed to the runner to resume, from dashboard"
+
+
+def apply_resume(*, task: Task) -> Task:
+    """Hand stalled approved work to the runner: release the session's claim, mark it a
+    background run, and leave the owner's message the runner resumes on."""
+    if not task.is_open or not task.go_by:
+        raise WrongStepError(f"{task.task_id} has no go on file to resume")
+    if task.go_by.startswith(GO_BY_SESSION):
+        raise WrongStepError(f"{task.task_id}: its go was given inside a session; say go again")
+    released = task.with_fields(
+        fields={"owner": "", FIELD_RUN: RUN_BACKGROUND, FIELD_CLAIM_SEEN: task.field(key=FIELD_CLAIM)}
+    )
+    return add_message(task=released, author=AUTHOR_YOU, text=RESUME_TEXT).with_log_entry(
+        event=RESUME_EVENT
+    )
+
+
+def resume_task(*, task_id: str, store: TaskStore | None = None) -> Task:
+    """Apply `apply_resume` under the store's lock."""
+    return (store or TaskStore()).edit(
+        task_id=task_id, message=RESUME_EVENT, change=lambda task: apply_resume(task=task)
+    )
 
 
 def add_task(*, title: str, store: TaskStore | None = None) -> Task:

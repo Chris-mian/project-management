@@ -364,6 +364,17 @@ def task_answer_payload(
     )
 
 
+def task_resume_payload(*, task_id: str) -> dict[str, object]:
+    """Hand one stalled task back to the runner and wake it."""
+    if not task_id.strip():
+        return {ERROR_FIELD: NO_TASK_NAMED_MESSAGE}
+    from ..taskboard.actions import resume_task
+
+    return _kick_after(
+        payload=_task_write(write=lambda: resume_task(task_id=task_id.strip()), task_id=task_id)
+    )
+
+
 def task_state_payload(*, task_id: str, action: str) -> dict[str, object]:
     """keep, discard, done, drop or reopen one task."""
     from ..taskboard.actions import STATE_ACTIONS, change_state

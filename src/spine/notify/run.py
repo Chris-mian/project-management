@@ -21,7 +21,6 @@ from .state import NotifyState, load_state, save_state
 STALL_HEADING = "Approved work stopped moving:"
 DIGEST_HEADING = "Morning: what stalled, what waits on you, what finished"
 SECTION_FINISHED = "finished"
-MORE_LINE = "+{count} more on Home"
 FINISHED_WINDOW = timedelta(days=1)
 
 Morning = Callable[[datetime], str]
@@ -44,22 +43,26 @@ def board_rows(*, board: Board) -> tuple[BoardRow, ...]:
 def new_stalls(*, rows: Sequence[BoardRow], state: NotifyState) -> tuple[BoardRow, ...]:
     """Stalled rows not yet reported for this stall; a resumed task's stall has a new key."""
     return tuple(
-        row for row in rows if row.stalled and state.reported.get(row.task_id) != row.updated_at
+        row for row in rows if row.stalled and state.reported.get(row.task_id) != row.stall_key
     )
 
 
+def stall_batches(*, rows: Sequence[BoardRow]) -> tuple[tuple[BoardRow, ...], ...]:
+    """The new stalls in messages of at most NOTIFY_STALL_LINES_MAX tasks each."""
+    size = NOTIFY_STALL_LINES_MAX
+    return tuple(tuple(rows[start : start + size]) for start in range(0, len(rows), size))
+
+
 def stall_message(*, rows: Sequence[BoardRow]) -> str:
-    """One message for every newly stalled task, the longest lists cut short."""
-    shown = [f"- {stall_line(row=row)}" for row in rows[:NOTIFY_STALL_LINES_MAX]]
-    if len(rows) > NOTIFY_STALL_LINES_MAX:
-        shown.append(MORE_LINE.format(count=len(rows) - NOTIFY_STALL_LINES_MAX))
-    return "\n".join([STALL_HEADING, *shown])
+    """One message naming each of `rows`."""
+    return "\n".join([STALL_HEADING, *(f"- {stall_line(row=row)}" for row in rows)])
 
 
 def still_reported(*, rows: Sequence[BoardRow], state: NotifyState) -> dict[str, str]:
-    """The reported stalls of tasks still stalled; a resumed or closed task is forgotten."""
-    stalled = {row.task_id for row in rows if row.stalled}
-    return {task_id: key for task_id, key in state.reported.items() if task_id in stalled}
+    """Reported stalls minus tasks the board shows moving again or closed. A task the board
+    could not read this pass keeps its record, so it is not reported twice."""
+    moving = {row.task_id for row in rows if not row.stalled}
+    return {task_id: key for task_id, key in state.reported.items() if task_id not in moving}
 
 
 def is_digest_due(*, now: datetime, hour: int, state: NotifyState) -> bool:
@@ -70,7 +73,7 @@ def finished_lines(*, rows: Sequence[BoardRow], now: datetime) -> tuple[Briefing
     """Tasks marked done in the last day."""
     found = []
     for row in rows:
-        stamp = parse_stamp(text=row.updated_at)
+        stamp = parse_stamp(text=row.finished_at)
         if row.step == TASK_STEP_DONE and stamp is not None and now - stamp <= FINISHED_WINDOW:
             found.append(
                 BriefingLine(
@@ -108,23 +111,25 @@ def _deliver(
     *, text: str, sender: Sender, state: NotifyState, now: datetime
 ) -> tuple[NotifyState, str | None]:
     failure = sender(text)
-    stamp = now.isoformat(timespec="seconds")
     if failure is None:
-        return state.sent(at=stamp), None
-    return state.failed(at=stamp, error=failure), failure
+        return state.sent(at=now.isoformat(timespec="seconds")), None
+    return state, failure
 
 
 def _send_stalls(
-    *, text: str, fresh: Sequence[BoardRow], sender: Sender, state: NotifyState, now: datetime
+    *, batches: Sequence[Sequence[BoardRow]], sender: Sender, state: NotifyState, now: datetime
 ) -> tuple[NotifyState, str | None]:
-    """Send the stall message; only a delivered message marks its stalls as reported."""
-    if not text:
-        return state, None
-    state, failure = _deliver(text=text, sender=sender, state=state, now=now)
-    if failure is None:
-        reported = {**state.reported, **{row.task_id: row.updated_at for row in fresh}}
+    """Send each batch; the stalls a delivered batch names count as reported. The first failure
+    stops the pass, and the rest wait for the next one."""
+    for batch in batches:
+        state, failure = _deliver(
+            text=stall_message(rows=batch), sender=sender, state=state, now=now
+        )
+        if failure is not None:
+            return state, failure
+        reported = {**state.reported, **{row.task_id: row.stall_key for row in batch}}
         state = replace(state, reported=reported)
-    return state, failure
+    return state, None
 
 
 def _send_digest(
@@ -153,8 +158,8 @@ def run_notify(
     rows = board_rows(board=board)
     state = load_state(path=state_path)
     state = replace(state, reported=still_reported(rows=rows, state=state))
-    fresh = new_stalls(rows=rows, state=state)
-    stall_text = stall_message(rows=fresh) if fresh else ""
+    batches = stall_batches(rows=new_stalls(rows=rows, state=state))
+    stall_text = "\n\n".join(stall_message(rows=batch) for batch in batches)
     is_due = is_digest_due(now=now, hour=digest_hour, state=state)
     digest_text = ""
     if is_due:
@@ -163,18 +168,27 @@ def run_notify(
         return NotifyReport(
             stall_text=stall_text, digest_text=digest_text, failures=(), is_state_written=False
         )
-    state, stall_failure = _send_stalls(
-        text=stall_text, fresh=fresh, sender=sender, state=state, now=now
-    )
+    state, stall_failure = _send_stalls(batches=batches, sender=sender, state=state, now=now)
     digest_failure = None
     if is_due:
         state, digest_failure = _send_digest(text=digest_text, sender=sender, state=state, now=now)
+    failures = tuple(f for f in (stall_failure, digest_failure) if f)
+    state = _with_outcome(state=state, failures=failures, has_sent=bool(batches or digest_text), now=now)
     return NotifyReport(
         stall_text=stall_text,
         digest_text=digest_text,
-        failures=tuple(f for f in (stall_failure, digest_failure) if f),
+        failures=failures,
         is_state_written=save_state(path=state_path, state=state),
     )
+
+
+def _with_outcome(
+    *, state: NotifyState, failures: Sequence[str], has_sent: bool, now: datetime
+) -> NotifyState:
+    """Record this pass's failure, or clear the last one when everything went through."""
+    if failures:
+        return state.failed(at=now.isoformat(timespec="seconds"), error="; ".join(failures))
+    return state.cleared() if has_sent else state
 
 
 __all__ = [
@@ -185,6 +199,7 @@ __all__ = [
     "new_stalls",
     "own_morning",
     "run_notify",
+    "stall_batches",
     "stall_message",
     "still_reported",
 ]

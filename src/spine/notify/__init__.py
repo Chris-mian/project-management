@@ -5,17 +5,26 @@ command the runner settings name in `notify_command`."""
 from __future__ import annotations
 
 import argparse
+import fcntl
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from ..cli import EXIT_OK
+from ..constants import NOTIFY_LOCK_FILE_NAME
 from .run import Morning, NotifyReport, run_notify
 from .sender import command_sender
 from .state import notify_state_path
 
+if TYPE_CHECKING:
+    from ..taskrun.config import RunnerConfig
+
 __all__ = ["NotifyReport", "notify_pass", "register_subcommand", "run_notify"]
 
 OFF_NO_SETTINGS = "notify off: no runner settings"
-OFF_OTHER_MACHINE = "notify off on this machine (not listed in enabled_on)"
+OFF_OTHER_MACHINE = "notify off on this machine (not the first machine in enabled_on)"
+BUSY = "notify: another pass is running on this machine"
 OFF_NO_COMMAND = "notify off: the runner settings name no notify_command"
 MORNING_MODULE = "spine.lead.briefing"
 MORNING_FUNCTION = "morning_briefing"
@@ -42,31 +51,63 @@ def _summary(*, report: NotifyReport, is_dry_run: bool) -> list[str]:
     return lines or ["nothing to send"]
 
 
-def notify_pass(*, is_dry_run: bool) -> list[str]:
-    """One pass where this machine is the sender; otherwise one line saying why not."""
-    from ..task.sync import sync
-    from ..taskboard.board import load_board
+@contextmanager
+def _pass_lock() -> Iterator[bool]:
+    """True while this process holds the machine's notify lock, False when another pass has it."""
+    from ..paths import ensure_spine_home, spine_home
+
+    ensure_spine_home()
+    with open(spine_home() / NOTIFY_LOCK_FILE_NAME, "w", encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _sender_config() -> tuple[RunnerConfig | None, str]:
+    """The runner settings when this machine is the one sender, else None and why not. The
+    sender is the first machine in `enabled_on`, so two listed machines never both send."""
+    from ..task.store import machine_name
     from ..taskrun.config import RunnerConfigError, load_config
 
     try:
         config = load_config()
     except RunnerConfigError as problem:
-        return [f"notify off: {problem}"]
+        return None, f"notify off: {problem}"
     if config is None:
-        return [OFF_NO_SETTINGS]
-    if not config.is_enabled_here:
-        return [OFF_OTHER_MACHINE]
+        return None, OFF_NO_SETTINGS
+    if not config.enabled_on or config.enabled_on[0] != machine_name():
+        return None, OFF_OTHER_MACHINE
     if not config.notify_command:
-        return [OFF_NO_COMMAND]
-    report = run_notify(
-        board=load_board(),
-        now=datetime.now().astimezone(),
-        sender=command_sender(command=config.notify_command),
-        state_path=notify_state_path(),
-        digest_hour=config.digest_hour,
-        morning=_morning(),
-        is_dry_run=is_dry_run,
-    )
+        return None, OFF_NO_COMMAND
+    return config, ""
+
+
+def notify_pass(*, is_dry_run: bool) -> list[str]:
+    """One pass where this machine is the sender; otherwise one line saying why not."""
+    from ..task.sync import sync
+    from ..taskboard.board import load_board
+
+    config, why_not = _sender_config()
+    if config is None:
+        return [why_not]
+    with _pass_lock() as is_held:
+        if not is_held:
+            return [BUSY]
+        report = run_notify(
+            board=load_board(),
+            now=datetime.now().astimezone(),
+            sender=command_sender(command=config.notify_command),
+            state_path=notify_state_path(),
+            digest_hour=config.digest_hour,
+            morning=_morning(),
+            is_dry_run=is_dry_run,
+        )
     if report.is_state_written:
         sync(paths=(notify_state_path(),), message="notify: state", wait_seconds=0)
     return _summary(report=report, is_dry_run=is_dry_run)
