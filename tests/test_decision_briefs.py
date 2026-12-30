@@ -380,3 +380,16 @@ def test_a_task_with_an_open_required_question_still_waits_on_you() -> None:
     task = _stored(task_id=task_id)
     assert unread(task=task)
     assert waits_on_you(task=task, now=NOW)
+
+
+def test_an_answer_message_quotes_the_whole_question() -> None:
+    task_id = _go(title="Tidy")
+    question = "Skip invalid import rows " + "x" * 120 + " for daily uploads?"
+    _ask(task_id=task_id, question=question)
+    assert main(["task", "answer", "--id", task_id, "--n", "1", "--text", "no"]) == 0
+    (message,) = unread(task=_stored(task_id=task_id))
+    assert message.text == f'Answer to "{question}": no'
+
+
+def test_a_draft_answer_is_kept_per_question_version() -> None:
+    assert "const key=t.id+' '+b.id+' '+b.rev;" in render_page()

@@ -14,7 +14,6 @@ from pathlib import Path
 
 from ..cli import EXIT_OK
 from ..constants import (
-    BRIEF_ANSWER_QUOTE_CHARS,
     BRIEF_ID_PREFIX,
     TASK_AREAS,
     TASK_DEFAULT_CLI_SOURCE,
@@ -484,10 +483,8 @@ def _apply_owner_answer(*, task: Task, number: int, answer: str) -> Task:
 
 
 def _answer_message(*, brief: Brief, answer: str) -> str:
-    question = brief.question
-    if len(question) > BRIEF_ANSWER_QUOTE_CHARS:
-        question = question[: BRIEF_ANSWER_QUOTE_CHARS - 1].rstrip() + "…"
-    return f'Answer to "{question}": {answer}'
+    """The whole question, so two that differ late still tell their answers apart."""
+    return f'Answer to "{brief.question}": {answer}'
 
 
 def answer_brief(*, task: Task, brief_id: str, revision: str, answer: str) -> Task:

@@ -545,7 +545,8 @@ function taskBrief(t,b){
   const form=el('form','kreply');
   const answerBox=document.createElement('input');answerBox.placeholder='or type an answer';
   answerBox.setAttribute('aria-label','Answer to '+b.question);
-  const key=t.id+' '+b.id;answerBox.value=briefDrafts.get(key)||'';
+  // A draft belongs to the version typed against: a changed question starts empty.
+  const key=t.id+' '+b.id+' '+b.rev;answerBox.value=briefDrafts.get(key)||'';
   answerBox.addEventListener('input',()=>{
     answerBox.value?briefDrafts.set(key,answerBox.value):briefDrafts.delete(key)});
   const answer=document.createElement('button');answer.type='submit';answer.textContent='Answer';
