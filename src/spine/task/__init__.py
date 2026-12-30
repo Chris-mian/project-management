@@ -59,6 +59,7 @@ from ..todo.dates import UnparseableDueDateError, parse_due
 from .decision_briefs import (
     Brief,
     BriefParts,
+    answer_message,
     brief_text,
     check_no_required_open,
     clean_part,
@@ -478,13 +479,8 @@ def _apply_owner_answer(*, task: Task, number: int, answer: str) -> Task:
     if not (task.go_by and is_runner_carried(task=task)):
         # A session reads its answers under Needs you; before go there is no run to resume.
         return answered
-    message = _answer_message(brief=brief, answer=answer)
+    message = answer_message(brief=brief, answer=answer)
     return add_message(task=answered, author=AUTHOR_YOU, text=message)
-
-
-def _answer_message(*, brief: Brief, answer: str) -> str:
-    """The whole question, so two that differ late still tell their answers apart."""
-    return f'Answer to "{brief.question}": {answer}'
 
 
 def answer_brief(*, task: Task, brief_id: str, revision: str, answer: str) -> Task:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from spine.task import _apply_ask, _apply_card, _apply_go, answer_brief
 from spine.task.decision_briefs import (
     Brief,
     BriefParts,
+    answer_message,
     brief_text,
     briefs_of,
     open_briefs,
@@ -25,7 +27,9 @@ from spine.task.model import InvalidTaskValueError, Task, parse_task, render_tas
 from spine.task.store import TaskStore
 from spine.taskboard.actions import WrongStepError, apply_go, change_state
 from spine.taskboard.board import build_row, waits_on_you
+from spine.taskrun.config import parse_config
 from spine.taskrun.results import RunOutput, settle_work
+from spine.taskrun.tick import _repo_named_in
 
 from .test_start_receipt import _go, _runner, _stored
 from .test_taskrun import NOW, FakeLauncher
@@ -393,3 +397,17 @@ def test_an_answer_message_quotes_the_whole_question() -> None:
 
 def test_a_draft_answer_is_kept_per_question_version() -> None:
     assert "const key=t.id+' '+b.id+' '+b.rev;" in render_page()
+
+
+@pytest.mark.parametrize(
+    ("answer", "named"), [("Stop. Neither is correct.", ""), ("alpha", "alpha")]
+)
+def test_an_answer_picks_a_repository_by_its_own_words_not_the_question(
+    answer: str, named: str
+) -> None:
+    config = parse_config(
+        text=json.dumps({"repos": {name: {"path": f"/{name}"} for name in ("alpha", "beta")}})
+    )
+    brief = parse_brief(text="Which repository, alpha or beta?", answered=False, number=1)
+    message = answer_message(brief=brief, answer=answer)
+    assert _repo_named_in(texts=(message,), config=config) == named

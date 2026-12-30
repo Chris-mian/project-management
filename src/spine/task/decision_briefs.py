@@ -12,6 +12,7 @@ whole text is the question and its id comes from its revision.
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 from dataclasses import dataclass
 
@@ -44,6 +45,8 @@ SAFE_ANSWER_SEPARATOR = " - answer: "
 OPTION_MARK = BRIEF_OPTION_SEPARATOR.strip()
 SAFE_OPTION_MARK = "/"
 REQUIRED_PREFIX = "Required before go and done: "
+ANSWER_MESSAGE_TEMPLATE = 'Answer to "{question}": {answer}'
+ANSWER_MESSAGE_PATTERN = re.compile(r'^Answer to "(?P<question>.*)": (?P<answer>.*)$')
 ELLIPSIS = "…"
 
 
@@ -244,3 +247,14 @@ def find_open_brief(*, task: Task, brief_id: str, revision: str) -> Brief:
             f"question {brief_id} on {task.task_id} changed after the page loaded; reload it"
         )
     return matches[0]
+
+
+def answer_message(*, brief: Brief, answer: str) -> str:
+    """What the runner is sent: the whole question, so answers that differ late stay apart."""
+    return ANSWER_MESSAGE_TEMPLATE.format(question=brief.question, answer=answer)
+
+
+def owner_words(*, text: str) -> str:
+    """Only what Chris wrote: an answer message without the question it quotes."""
+    match = ANSWER_MESSAGE_PATTERN.match(text)
+    return match.group("answer") if match else text
