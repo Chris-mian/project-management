@@ -9,7 +9,6 @@ from pathlib import Path
 
 from ..constants import (
     NOTIFY_DIGEST_LINES_PER_PROJECT,
-    NOTIFY_DIGEST_WAIT_HOURS,
     NOTIFY_NO_PROJECT,
     NOTIFY_STALL_LINES_MAX,
     TASK_STEP_DONE,
@@ -23,6 +22,7 @@ STALL_HEADING = "Approved work stopped moving:"
 DIGEST_HEADING = "Morning: what stalled, what waits on you, what finished"
 SECTION_FINISHED = "finished"
 FINISHED_WINDOW = timedelta(days=1)
+UNREAD_NOTE = "{count} task files could not be read; what they hold is missing here (see Home)."
 
 Morning = Callable[[datetime], str]
 
@@ -103,6 +103,15 @@ def digest_message(*, lines: Sequence[BriefingLine]) -> str:
     return "\n".join(parts)
 
 
+def _with_unread_note(*, text: str, problem_count: int) -> str:
+    """The morning message, saying how many task files could not be read: what they hold is
+    missing from it."""
+    if not problem_count:
+        return text
+    note = UNREAD_NOTE.format(count=problem_count)
+    return f"{text}\n{note}" if text else note
+
+
 def own_morning(*, rows: Sequence[BoardRow], now: datetime) -> str:
     """The stalled-work digest, used when no richer morning briefing is installed."""
     return digest_message(lines=(*lines_from_rows(rows=rows), *finished_lines(rows=rows, now=now)))
@@ -133,22 +142,13 @@ def _send_stalls(
     return state, None
 
 
-def _is_digest_ready(*, board: Board, now: datetime, hour: int) -> bool:
-    """A complete read, or NOTIFY_DIGEST_WAIT_HOURS past the hour: a file that failed to read
-    may hold a question the morning message should carry."""
-    return not board.problems or now.hour >= hour + NOTIFY_DIGEST_WAIT_HOURS
-
-
 def _send_digest(
-    *, text: str, sender: Sender, state: NotifyState, now: datetime, is_complete: bool
+    *, text: str, sender: Sender, state: NotifyState, now: datetime
 ) -> tuple[NotifyState, str | None]:
-    """Send the morning message. A day with nothing to say counts as sent, but only when every
-    task file was read: a file that failed to read may hold the question it should carry."""
+    """Send the morning message; a day with nothing to say counts as sent."""
     failure = None
     if text:
         state, failure = _deliver(text=text, sender=sender, state=state, now=now)
-    elif not is_complete:
-        return state, None
     if failure is None:
         state = replace(state, digest_day=now.date().isoformat())
     return state, failure
@@ -174,16 +174,15 @@ def run_notify(
     digest_text = ""
     if is_due:
         digest_text = morning(now) if morning is not None else own_morning(rows=rows, now=now)
+        digest_text = _with_unread_note(text=digest_text, problem_count=len(board.problems))
     if is_dry_run:
         return NotifyReport(
             stall_text=stall_text, digest_text=digest_text, failures=(), is_state_written=False
         )
     state, stall_failure = _send_stalls(batches=batches, sender=sender, state=state, now=now)
     digest_failure = None
-    if is_due and _is_digest_ready(board=board, now=now, hour=digest_hour):
-        state, digest_failure = _send_digest(
-            text=digest_text, sender=sender, state=state, now=now, is_complete=not board.problems
-        )
+    if is_due:
+        state, digest_failure = _send_digest(text=digest_text, sender=sender, state=state, now=now)
     failures = tuple(f for f in (stall_failure, digest_failure) if f)
     is_owed = is_digest_due(now=now, hour=digest_hour, state=state)
     has_sent = bool(batches or digest_text) and not is_owed

@@ -331,16 +331,6 @@ def test_a_stall_whose_reason_flips_is_reported_once(tmp_path: Path) -> None:
     assert len(sender.sent) == 1
 
 
-def test_a_morning_with_unread_files_and_nothing_to_say_is_tried_again(tmp_path: Path) -> None:
-    state = tmp_path / "_notify.json"
-    run_notify(
-        board=build_board(tasks=[], now=NOW, problems=("T9.md: cannot read",)),
-        now=NOW, sender=FakeSender(), state_path=state, digest_hour=9, morning=None,
-        is_dry_run=False,
-    )
-    assert load_state(path=state).digest_day == ""
-
-
 def test_a_machine_that_lists_itself_only_in_its_overrides_does_not_send(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -358,18 +348,6 @@ def test_a_machine_that_lists_itself_only_in_its_overrides_does_not_send(
     ]
 
 
-def test_a_morning_waits_for_unread_files_then_goes_out_anyway(tmp_path: Path) -> None:
-    state, sender = tmp_path / "_notify.json", FakeSender()
-    tasks = [_task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY)]
-    for hour_offset in (0, 3):
-        run_notify(
-            board=build_board(tasks=tasks, now=NOW, problems=("T9.md: cannot read",)),
-            now=NOW + timedelta(hours=hour_offset), sender=sender, state_path=state,
-            digest_hour=12, morning=None, is_dry_run=False,
-        )
-    assert [text.startswith("Morning") for text in sender.sent] == [False, True]
-
-
 def test_a_left_task_edited_in_its_grace_is_not_reported_again(tmp_path: Path) -> None:
     state, sender = tmp_path / "_notify.json", FakeSender()
     for task in (_left(hours_ago=3), _left(hours_ago=0.1, priority="high"), _left(hours_ago=3)):
@@ -384,7 +362,7 @@ def test_resume_refuses_a_task_whose_session_is_live(monkeypatch: pytest.MonkeyP
     from spine.taskboard import actions
     from spine.taskboard.actions import WrongStepError, apply_resume
 
-    monkeypatch.setattr(actions, "live_sessions", lambda: frozenset({"s1"}))
+    monkeypatch.setattr(actions, "live_sessions", lambda now: frozenset({"s1"}))
     task = _task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY, owner="box:s1").with_section(
         name="Card", text="Goal: x"
     )
@@ -408,3 +386,13 @@ def test_the_sender_is_the_first_shared_machine(
     config_dir.mkdir()
     (config_dir / "task-runner.json").write_text(json.dumps({**settings, "notify_command": ["true"]}))
     assert (_elected_sender() == machine) is is_sender
+
+
+def test_the_morning_says_how_many_task_files_could_not_be_read(tmp_path: Path) -> None:
+    state, sender = tmp_path / "_notify.json", FakeSender()
+    run_notify(
+        board=build_board(tasks=[], now=NOW, problems=("T9.md: cannot read",)),
+        now=NOW, sender=sender, state_path=state, digest_hour=9, morning=None, is_dry_run=False,
+    )
+    assert sender.sent == ["1 task files could not be read; what they hold is missing here (see Home)."]
+    assert load_state(path=state).digest_day == NOW.date().isoformat()

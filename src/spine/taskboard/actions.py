@@ -7,6 +7,7 @@ Go calls the store's own go change, so the two cannot drift.
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 
 from ..constants import (
     TASK_FIELD_MILESTONE,
@@ -108,7 +109,7 @@ def apply_resume(*, task: Task, seen_updated_at: str) -> Task:
         raise CardChangedError(f"{task.task_id} changed since the page loaded; look again")
     if not task.is_open or not task.go_by or not task.has_card:
         raise WrongStepError(f"{task.task_id} needs a card and a go before the runner can resume it")
-    if owner_session(task=task) in live_sessions():
+    if owner_session(task=task) in live_sessions(now=datetime.now().astimezone()):
         raise WrongStepError(f"{task.task_id}: its session is live again; leave it to that session")
     if task.go_by.startswith(GO_BY_SESSION):
         raise WrongStepError(f"{task.task_id}: its go was given inside a session; say go again")

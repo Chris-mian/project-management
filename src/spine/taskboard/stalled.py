@@ -122,14 +122,17 @@ def ended_sessions(*, now: datetime) -> frozenset[str]:
     )
 
 
-def live_sessions() -> frozenset[str]:
-    """Session ids that reported to this machine recently; empty when the store is broken."""
+def live_sessions(*, now: datetime) -> frozenset[str]:
+    """Session ids that reported to this machine within TASK_STALL_SESSION_GONE_HOURS: the same
+    window that calls a session ended, so no session is both."""
     try:
         from ..live.store import LiveStore
 
-        return frozenset(session.session_id for session in LiveStore().live_sessions())
+        everyone = LiveStore().live_sessions(include_stale=True)
     except Exception:  # noqa: BLE001 - a broken session store must not break a write.
         return frozenset()
+    gone = ended_sessions(now=now)
+    return frozenset(session.session_id for session in everyone) - gone
 
 
 def _aware(*, text: str) -> datetime | None:
