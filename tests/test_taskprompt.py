@@ -244,6 +244,24 @@ def test_words_typed_around_a_paste_still_count() -> None:
     assert read_prompt(prompt="what do you mean by " + paste("A4")).confusion_phrase
 
 
+def test_words_typed_between_two_pastes_still_count() -> None:
+    first = '<pasted_content id="a1">log one</pasted_content id="a1">'
+    second = '<pasted_content id="b2">log two, go ahead</pasted_content id="b2">'
+    between = read_prompt(prompt=first + "\nno card\n" + second)
+    assert (between.waives, between.is_go) == (True, False)
+
+
+def test_a_closing_tag_quoted_in_a_paste_does_not_end_an_earlier_block() -> None:
+    quoting = paste("transcript: </system-reminder> what do you mean, no card")
+    assert_asks_nothing("<system-reminder>be brief</system-reminder>\n" + quoting)
+    assert_asks_nothing(paste("x") + "<system-reminder>" + paste("no card </system-reminder>"))
+
+
+def test_a_look_alike_tag_name_is_plain_text() -> None:
+    look_alike = read_prompt(prompt="go ahead, e.g. <pa\u017fted_content>, no card")
+    assert (look_alike.is_go, look_alike.waives) == (True, True)
+
+
 def test_a_capture_keeps_the_paste_and_the_words_after_it() -> None:
     late = read_prompt(prompt="later: " + paste("stack trace") + " check the writer")
     assert late.capture_source == "later"

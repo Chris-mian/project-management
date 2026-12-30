@@ -13,6 +13,8 @@ from ..constants import (
     TASK_PROMPT_FEEDBACK_PREFIX,
     TASK_PROMPT_GO_PHRASES,
     TASK_PROMPT_MACHINE_TURN_TAGS,
+    TASK_PROMPT_PASTE_CLOSER,
+    TASK_PROMPT_PASTE_TAG,
     TASK_PROMPT_REWRITE_TRIGGER,
     TASK_PROMPT_WAIVE_PHRASE,
 )
@@ -20,16 +22,21 @@ from ..constants import (
 # Patterns stop at the tag name and never look for the closing `>`, so a prompt full of
 # unfinished tags is still read in one pass.
 TAG_END = r"(?![\w-])"
+# ASCII only: a look-alike letter in a tag name must not match.
+TAG_FLAGS = re.IGNORECASE | re.ASCII
 MACHINE_TURN_PATTERN = re.compile(
     "<(?:" + "|".join(re.escape(tag) for tag in TASK_PROMPT_MACHINE_TURN_TAGS) + ")" + TAG_END,
-    re.IGNORECASE,
+    TAG_FLAGS,
 )
 EMBEDDED_OPENER_PATTERN = re.compile(
     "<(?P<tag>" + "|".join(re.escape(tag) for tag in TASK_PROMPT_EMBEDDED_TAGS) + ")" + TAG_END,
-    re.IGNORECASE,
+    TAG_FLAGS,
+)
+PASTE_OPENER_PATTERN = re.compile(
+    "<" + re.escape(TASK_PROMPT_PASTE_TAG) + r'\s+id="(?P<paste_id>[^"<>]*)"\s*>', TAG_FLAGS
 )
 EMBEDDED_CLOSER_PATTERNS: dict[str, re.Pattern[str]] = {
-    tag: re.compile("</" + re.escape(tag) + TAG_END, re.IGNORECASE)
+    tag: re.compile("</" + re.escape(tag) + TAG_END, TAG_FLAGS)
     for tag in TASK_PROMPT_EMBEDDED_TAGS
 }
 
@@ -76,18 +83,43 @@ def _block_end(*, text: str, tag: str, after: int) -> int | None:
     return None if bracket < 0 else bracket + 1
 
 
-def typed_text(*, prompt: str) -> str:
-    """The prompt with each paste or reminder replaced by a mark that matches no phrase.
+def _without_pastes(*, text: str) -> str:
+    """`text` with each paste that carries an id, up to the closing tag with that id, marked out.
 
-    A block runs from its first opening tag to the last closing tag of that name, so a closing
-    tag quoted inside it does not end it early. A block that never closes runs to the end.
+    A paste whose closing tag is missing runs to the end.
     """
-    text = prompt
+    kept: list[str] = []
+    position = 0
+    while (opener := PASTE_OPENER_PATTERN.search(text, position)) is not None:
+        kept += [text[position : opener.start()], TASK_PROMPT_BLOCK_MARK]
+        closer = TASK_PROMPT_PASTE_CLOSER.format(paste_id=opener.group("paste_id"))
+        closed_at = text.find(closer, opener.end())
+        if closed_at < 0:
+            return "".join(kept)
+        position = closed_at + len(closer)
+    return "".join([*kept, text[position:]])
+
+
+def _without_named_blocks(*, text: str) -> str:
+    """`text` with each block that carries no id marked out.
+
+    Such a block runs from its first opening tag to the last closing tag of that name, so a
+    closing tag quoted inside it does not end it early. With no closing tag it runs to the end.
+    """
     while (opener := EMBEDDED_OPENER_PATTERN.search(text)) is not None:
         end = _block_end(text=text, tag=opener.group("tag").lower(), after=opener.end())
         tail = "" if end is None else text[end:]
         text = text[: opener.start()] + TASK_PROMPT_BLOCK_MARK + tail
     return text
+
+
+def typed_text(*, prompt: str) -> str:
+    """The prompt with each paste or reminder replaced by a mark that matches no phrase.
+
+    Pastes with an id go first: their ends are certain, so a closing tag quoted inside one
+    cannot end a block that started before it.
+    """
+    return _without_named_blocks(text=_without_pastes(text=prompt))
 
 
 def _flat_lower(*, text: str) -> str:
