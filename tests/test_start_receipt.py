@@ -313,3 +313,21 @@ def test_a_merge_keeps_the_receipt_the_runner_changed_when_both_sides_name_the_g
     assert merged_text is not None
     merged = parse_task(text=merged_text, source=fresh.task_id)
     assert merged.field(key="runner_wait") == WAIT_GUARD
+
+
+def test_a_go_merged_in_over_a_started_run_still_reads_as_not_seen(tmp_path: Path) -> None:
+    launcher = FakeLauncher()
+    task_id = _go(title="Twice")
+    base = _stored(task_id=task_id)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    runner_side = _stored(task_id=task_id)
+    laptop_side = base.with_fields(
+        fields={"go_by": "cli 2099-01-01T00:00:00-05:00", "updated_at": "2099-01-01T00:00:01-05:00"}
+    )
+    for ours, theirs in ((runner_side, laptop_side), (laptop_side, runner_side)):
+        merged_text = merge_task_texts(
+            base=render_task(task=base), ours=render_task(task=ours), theirs=render_task(task=theirs)
+        )
+        assert merged_text is not None
+        receipt = start_receipt(task=parse_task(text=merged_text, source=task_id))
+        assert receipt is not None and receipt.state == RECEIPT_NOT_SEEN
