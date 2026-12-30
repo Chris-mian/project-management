@@ -16,6 +16,8 @@ _STYLE = """
 .rcpt button{padding:3px 10px;font-size:12px}
 .chip.rc{background:var(--sunk);color:var(--muted)}
 .chip.rc.warn{background:var(--warn-soft);color:var(--warn)}
+/* The project page hides a row's other chips; the receipt chip stays, it is the row's status. */
+#view-project .row .pcell>.chip.rc{display:inline-block}
 """
 
 _SCRIPT = """
@@ -110,7 +112,18 @@ const receiptReload=()=>keepingScroll(()=>
 // A cheap local check runs every few seconds and decides from the board on screen whether a
 // read is due, so a fresh go is watched at once. While a receipt is awaited the task repo's
 // sync is asked for RECEIPT_SYNC_WAIT_MS before the read, so the read finds the answer.
-let receiptReadAt=Date.now(),receiptSyncedAt=0,receiptBusy=false,receiptSyncOpen=false;
+let receiptReadAt=Date.now(),receiptSyncedAt=0,receiptBusy=false;
+// Ask for the sync, giving up at the deadline: the request is aborted, so a hung one neither
+// holds a connection nor stops the next cycle from asking again.
+async function receiptSync(){
+  const stop=new AbortController();
+  const timer=setTimeout(()=>stop.abort(),RECEIPT_STEP_DEADLINE_MS);
+  try{
+    await fetch('/api/task/sync',{method:'POST',signal:stop.signal,
+      headers:{'Content-Type':'application/x-www-form-urlencoded'},body:''});
+  }catch(e){}finally{clearTimeout(timer)}
+}
+
 async function receiptCheck(){
   if(receiptBusy||document.hidden||!receiptWatched().length)return;
   const now=Date.now(),due=receiptReadAt+receiptDelay();
@@ -121,13 +134,7 @@ async function receiptCheck(){
     // request came back, whatever the cadence has become meanwhile.
     const hasSynced=receiptSyncedAt>receiptReadAt;
     if(!hasSynced&&isAwaited&&now>=due-RECEIPT_SYNC_WAIT_MS){
-      // One sync request at a time: one that hangs past the deadline is not sent again.
-      if(!receiptSyncOpen){
-        receiptSyncOpen=true;
-        const sent=postForm('/api/task/sync',{}).catch(()=>null)
-          .finally(()=>{receiptSyncOpen=false});
-        await receiptWithin(sent);
-      }
+      await receiptSync();
       receiptSyncedAt=Date.now();
     }else if(hasSynced?now>=receiptSyncedAt+RECEIPT_SYNC_WAIT_MS:now>=due){
       receiptReadAt=now;

@@ -189,12 +189,14 @@ def test_the_page_shows_the_receipt_and_reloads_while_one_is_awaited() -> None:
     assert "pageHooks.chips.push(receiptChip);" in page
     assert "The runner has not picked it up yet." in page
     assert "taskAct('/api/task/kick',{id:t.id})" in page
-    assert "postForm('/api/task/sync',{})" in page
+    assert "fetch('/api/task/sync',{method:'POST',signal:stop.signal," in page
     assert "if(receiptBusy||document.hidden||!receiptWatched().length)return;" in page
     assert "setInterval(receiptCheck,RECEIPT_CHECK_MS);" in page
     # A request that never answers holds the timer for at most one deadline.
     assert "await receiptWithin(receiptReload());" in page
-    assert "if(!receiptSyncOpen){" in page
+    # A sync request that hangs is aborted at the deadline, and the next cycle asks again.
+    assert "setTimeout(()=>stop.abort(),RECEIPT_STEP_DEADLINE_MS)" in page
+    assert "#view-project .row .pcell>.chip.rc{display:inline-block}" in page
     # Rows the project page shows are watched as well as the board's.
     assert "const receiptRows=()=>[...pageHooks.rows.flatMap(f=>f()),...openRows()]" in page
     # The read after a sync waits from when the sync request came back, at any cadence.
