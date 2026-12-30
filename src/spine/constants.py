@@ -622,6 +622,20 @@ TASK_PROMPT_CAPTURE_PREFIXES: dict[str, str] = {
 TASK_PROMPT_FEEDBACK_PREFIX = "card:"
 TASK_PROMPT_GO_PHRASES: tuple[str, ...] = ("go", "go ahead", "yes go", "approved")
 TASK_PROMPT_WAIVE_PHRASE = "no card"
+# A turn that carries one of these tags was written by a program (a peer session's message,
+# a notice, an event), not typed: the ledger reads nothing from it.
+TASK_PROMPT_MACHINE_TURN_TAGS: tuple[str, ...] = (
+    "cross-session-message",
+    "agent-message",
+    "task-notification",
+    "side-sessions-event",
+    "ci-monitor-event",
+)
+# Blocks that sit inside a typed turn. A go or a waiver is never read from inside one.
+TASK_PROMPT_PASTE_TAG = "pasted_content"
+TASK_PROMPT_EMBEDDED_TAGS: tuple[str, ...] = (TASK_PROMPT_PASTE_TAG, "system-reminder")
+# Stands in for an embedded block; padded so the words on either side cannot join into a phrase.
+TASK_PROMPT_BLOCK_MARK = " \u2423 "
 TASK_PROMPT_REWRITE_TRIGGER = "?"
 TASK_PROMPT_CONFUSION_PHRASES: tuple[str, ...] = (
     "what do you mean",
@@ -638,6 +652,26 @@ TASK_REPLY_MAX_LINES_WITHOUT_HEADER = 40
 
 # Freshness and learning.
 TASK_STALE_AFTER_HOURS = 24
+# A stalled task: a go on file (or at working / in review), quiet this long or left by a session
+# that ended. Why it stalled, as the board and the messages say it.
+TASK_STALL_QUIET = "quiet"
+TASK_STALL_SESSION_ENDED = "session_ended"
+TASK_STALL_UNTIMED = "untimed"
+TASK_STALL_STEPS = frozenset({TASK_STEP_WORKING, TASK_STEP_IN_REVIEW})
+TASK_STALL_LAST_LINE_MAX_CHARS = 120
+
+# Messages to Chris (`spine notify run`): one machine sends, the one the runner runs on.
+NOTIFY_STATE_FILE_NAME = "_notify.json"
+NOTIFY_SEND_TIMEOUT_SECONDS = 300
+NOTIFY_DIGEST_HOUR_DEFAULT = 9
+NOTIFY_HOURS_IN_DAY = 24
+# A session silent this long is taken as ended: there is no session-end signal to read.
+TASK_STALL_SESSION_GONE_HOURS = 2
+NOTIFY_LOCK_FILE_NAME = "notify.lock"
+NOTIFY_STALL_LINES_MAX = 10
+NOTIFY_DIGEST_LINES_PER_PROJECT = 7
+NOTIFY_ERROR_MAX_CHARS = 300
+NOTIFY_NO_PROJECT = "no project"
 TASK_UNMOVED_AFTER_DAYS = 7
 TASK_RECENTLY_CORRECTED_EXPIRY_DAYS = 30
 TASK_CHECKLIST_CAP = 7

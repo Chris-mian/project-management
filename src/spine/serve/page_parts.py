@@ -6,8 +6,9 @@ from .page_home import HOME_VIEW
 from .page_part import PagePart
 from .page_project import PROJECT_PAGE
 from .page_receipt import START_RECEIPT
+from .page_stalled import STALLED_WORK
 
-PARTS: tuple[PagePart, ...] = (PROJECT_PAGE, START_RECEIPT, HOME_VIEW)
+PARTS: tuple[PagePart, ...] = (PROJECT_PAGE, START_RECEIPT, HOME_VIEW, STALLED_WORK)
 
 
 def styles() -> str:

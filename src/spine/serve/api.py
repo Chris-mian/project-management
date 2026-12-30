@@ -339,6 +339,25 @@ def task_say_payload(*, task_id: str, text: str) -> dict[str, object]:
     )
 
 
+def task_decided_payload(*, task_id: str, reverse: bool) -> dict[str, object]:
+    """Mark a start by the autonomy rule as seen; with `reverse`, also ask for it undone."""
+    if not task_id.strip():
+        return {ERROR_FIELD: NO_TASK_NAMED_MESSAGE}
+    from ..task.store import TaskStore
+    from ..taskrun.autonomy import mark_decided
+
+    return _kick_after(
+        payload=_task_write(
+            write=lambda: TaskStore().edit(
+                task_id=task_id.strip(),
+                message="rule start reversal asked" if reverse else "rule start seen",
+                change=lambda task: mark_decided(task=task, reverse=reverse),
+            ),
+            task_id=task_id,
+        )
+    )
+
+
 def task_answer_payload(
     *, task_id: str, brief_id: str, revision: str, answer: str
 ) -> dict[str, object]:
@@ -359,6 +378,20 @@ def task_answer_payload(
                     task=task, brief_id=brief_id.strip(), revision=revision.strip(), answer=answer
                 ),
             ),
+            task_id=task_id,
+        )
+    )
+
+
+def task_resume_payload(*, task_id: str, updated_at: str) -> dict[str, object]:
+    """Hand one stalled task, as the page showed it at `updated_at`, to the runner."""
+    if not task_id.strip():
+        return {ERROR_FIELD: NO_TASK_NAMED_MESSAGE}
+    from ..taskboard.actions import resume_task
+
+    return _kick_after(
+        payload=_task_write(
+            write=lambda: resume_task(task_id=task_id.strip(), seen_updated_at=updated_at),
             task_id=task_id,
         )
     )
