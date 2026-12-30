@@ -18,10 +18,11 @@ async function loadLeadPlans(){
     const j=await readJson('/api/lead/plans');
     if(load!==leadPlansLoad)return;
     leadPlans=j.plans||[];leadPlansError=j.error||'';
-  }catch(e){if(load===leadPlansLoad)leadPlansError='Could not read the plans: '+e}
+  }catch(e){if(load===leadPlansLoad){leadPlans=[];leadPlansError='Could not read the plans: '+e}}
   if(load===leadPlansLoad&&shownView==='home'&&typeof renderHome==='function')renderHome();
 }
 pageHooks.reload.push(loadLeadPlans);
+document.getElementById('taskform').addEventListener('submit',()=>loadLeadPlans());
 loadLeadPlans();
 
 function leadPlanItem(p){

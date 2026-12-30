@@ -68,6 +68,8 @@ def listing_of(*, path: Path) -> PlanListing:
     fields = front_matter(text=text) or {}
     title = next((line[len(TITLE_PREFIX):] for line in lines if line.startswith(TITLE_PREFIX)), "")
     problem = "" if fields else "its front matter cannot be read"
+    if fields and not fields.get("status"):
+        problem = "it has no status"
     try:
         task_count = len(read_manifest(text=text).tasks)
     except ManifestError as error:

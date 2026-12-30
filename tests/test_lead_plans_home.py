@@ -86,9 +86,18 @@ def test_the_part_comes_after_home_and_joins_its_top_hook() -> None:
     assert names.index("lead-plans") > names.index("home")
     page = render_page()
     assert "await readJson('/api/lead/plans')" in page
-    assert "pageHooks.reload.push(loadLeadPlans);\nloadLeadPlans();" in page
+    assert "pageHooks.reload.push(loadLeadPlans);" in page
+    assert "addEventListener('submit',()=>loadLeadPlans());\nloadLeadPlans();" in page
+    assert "{leadPlans=[];leadPlansError='Could not read the plans: '+e}" in page
     assert "const ready=shown.filter(p=>p.waits_for_approval).length;" in page
     assert "if(typeof homeTop!=='undefined')homeTop.push(homeLeadPlans);" in page
     assert "pageHooks.reload.push(loadLeadPlans);" in page
     assert "if(load!==leadPlansLoad)return;" in page
     assert "textContent=''" not in page
+
+
+def test_a_plan_with_no_status_is_listed_with_a_problem(tasks_dir: Path) -> None:
+    path = write_plan_file(plan=_plan(), made_at="x")
+    path.write_text(path.read_text().replace("status: draft\n", ""))
+    (listed,) = all_plans()
+    assert listed.problem == "it has no status" and not listed.waits_for_approval
