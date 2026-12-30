@@ -51,3 +51,8 @@ def test_a_long_home_section_opens_in_place() -> None:
     page = render_page()
     assert "homeExpanded.add(title);renderHome()" in page
     assert "showView('tasks',filter)" not in page
+
+
+def test_a_brief_on_home_wraps() -> None:
+    assert "#view-home .brief pre{" in render_page()
+    assert "white-space:pre-wrap;overflow-wrap:anywhere}" in render_page()

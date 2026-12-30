@@ -6,6 +6,9 @@ from .page_part import PagePart
 
 _STYLE = """
 .hsec{margin-top:18px}
+/* A brief wraps here as it does in the task panel, so the whole question shows. */
+#view-home .brief pre{margin:0;padding:8px 10px;background:var(--sunk);border-radius:6px;
+  font:12px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .hsec>h2{font-size:13.5px;font-weight:650;margin:0 0 6px;display:flex;gap:8px;align-items:baseline}
 .hsec>h2 .meta{font-weight:400;color:var(--muted);font-size:12.5px}
 .hitem{border:1px solid var(--rule);border-radius:8px;padding:8px 10px;margin-top:8px;
