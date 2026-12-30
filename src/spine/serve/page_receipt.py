@@ -25,6 +25,10 @@ const RECEIPT_WARN_MS=2*60*1000;
 // Reload often just after a go, then calmly; the sync the page asks for runs detached.
 const RECEIPT_FAST_MS=20*1000,RECEIPT_SLOW_MS=2*60*1000,RECEIPT_FAST_FOR_MS=5*60*1000;
 const RECEIPT_SYNC_WAIT_MS=8*1000,RECEIPT_CHECK_MS=2*1000;
+// The longest the timer waits on one step, so a request that never answers cannot stop it.
+const RECEIPT_STEP_DEADLINE_MS=15*1000;
+const receiptWithin=work=>Promise.race([work,
+  new Promise(done=>setTimeout(done,RECEIPT_STEP_DEADLINE_MS))]);
 
 const receiptSince=iso=>{const at=Date.parse(iso||'');return isNaN(at)?null:Date.now()-at};
 const receiptMinutes=ms=>Math.max(0,Math.round(ms/60000));
@@ -114,11 +118,11 @@ async function receiptCheck(){
     // request came back, whatever the cadence has become meanwhile.
     const hasSynced=receiptSyncedAt>receiptReadAt;
     if(!hasSynced&&isAwaited&&now>=due-RECEIPT_SYNC_WAIT_MS){
-      await postForm('/api/task/sync',{}).catch(()=>null);
+      await receiptWithin(postForm('/api/task/sync',{}).catch(()=>null));
       receiptSyncedAt=Date.now();
     }else if(hasSynced?now>=receiptSyncedAt+RECEIPT_SYNC_WAIT_MS:now>=due){
       receiptReadAt=now;
-      await receiptReload();
+      await receiptWithin(receiptReload());
     }
   }catch(e){}finally{receiptBusy=false}
 }

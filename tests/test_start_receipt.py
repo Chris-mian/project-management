@@ -192,6 +192,9 @@ def test_the_page_shows_the_receipt_and_reloads_while_one_is_awaited() -> None:
     assert "postForm('/api/task/sync',{})" in page
     assert "if(receiptBusy||document.hidden||!receiptWatched().length)return;" in page
     assert "setInterval(receiptCheck,RECEIPT_CHECK_MS);" in page
+    # A request that never answers holds the timer for at most one deadline.
+    assert "await receiptWithin(receiptReload());" in page
+    assert "await receiptWithin(postForm('/api/task/sync',{}).catch(()=>null));" in page
     # The read after a sync waits from when the sync request came back, at any cadence.
     assert "receiptSyncedAt=Date.now();" in page
     assert "hasSynced?now>=receiptSyncedAt+RECEIPT_SYNC_WAIT_MS:now>=due" in page
