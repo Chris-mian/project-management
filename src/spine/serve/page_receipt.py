@@ -82,12 +82,15 @@ function receiptChip(t){
 }
 
 // The open rows that still owe or await something from the runner.
-const receiptAwaited=()=>openRows().filter(t=>t.receipt&&t.receipt.state!=='started');
+// Every open row on screen: the board's, and any a page part shows (the project page).
+const receiptRows=()=>[...pageHooks.rows.flatMap(f=>f()),...openRows()]
+  .filter(t=>!TASK_CLOSED_STEPS.includes(t.step));
+const receiptAwaited=()=>receiptRows().filter(t=>t.receipt&&t.receipt.state!=='started');
 // After a task write the board is watched for a while even if what it shows has nothing in
 // flight: an answer read before the write may have arrived after it.
 let receiptWatchUntil=0;
 const receiptWatched=()=>{
-  const rows=openRows().filter(t=>
+  const rows=receiptRows().filter(t=>
     (t.receipt&&t.receipt.state!=='started')||TASK_RUNNING_STEPS.includes(t.step));
   return rows.length||Date.now()>=receiptWatchUntil?rows:[null];
 };
@@ -107,7 +110,7 @@ const receiptReload=()=>keepingScroll(()=>
 // A cheap local check runs every few seconds and decides from the board on screen whether a
 // read is due, so a fresh go is watched at once. While a receipt is awaited the task repo's
 // sync is asked for RECEIPT_SYNC_WAIT_MS before the read, so the read finds the answer.
-let receiptReadAt=Date.now(),receiptSyncedAt=0,receiptBusy=false;
+let receiptReadAt=Date.now(),receiptSyncedAt=0,receiptBusy=false,receiptSyncOpen=false;
 async function receiptCheck(){
   if(receiptBusy||document.hidden||!receiptWatched().length)return;
   const now=Date.now(),due=receiptReadAt+receiptDelay();
@@ -118,7 +121,13 @@ async function receiptCheck(){
     // request came back, whatever the cadence has become meanwhile.
     const hasSynced=receiptSyncedAt>receiptReadAt;
     if(!hasSynced&&isAwaited&&now>=due-RECEIPT_SYNC_WAIT_MS){
-      await receiptWithin(postForm('/api/task/sync',{}).catch(()=>null));
+      // One sync request at a time: one that hangs past the deadline is not sent again.
+      if(!receiptSyncOpen){
+        receiptSyncOpen=true;
+        const sent=postForm('/api/task/sync',{}).catch(()=>null)
+          .finally(()=>{receiptSyncOpen=false});
+        await receiptWithin(sent);
+      }
       receiptSyncedAt=Date.now();
     }else if(hasSynced?now>=receiptSyncedAt+RECEIPT_SYNC_WAIT_MS:now>=due){
       receiptReadAt=now;
