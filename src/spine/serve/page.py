@@ -435,6 +435,9 @@ function taskMainActions(t){
     if((t.briefs||[]).some(b=>b.required)){
       acts.lastChild.disabled=true;acts.lastChild.title='answer the required question first'}
   }
+  // Work the rule started, with a reply the rule no longer covers: Go resumes it.
+  if(t.decided&&t.decided.go_to_resume)
+    add('Go',()=>taskAct('/api/task/go',{id:t.id,updated_at:t.updated_at,card_mark:t.card_mark}));
   if(t.step==='suggested'){add('Keep',taskSetState(t,'keep'));add('Discard',taskSetState(t,'discard'))}
   if(t.held_commit&&TASK_RESTING_STEPS.includes(t.step)){
     add('Push',()=>taskAct('/api/task/say',{id:t.id,text:'push'}));

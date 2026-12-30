@@ -17,12 +17,14 @@ from ..model import Doc, Project
 from ..plan.model import ItemStatus, Milestone, PlanState, WorkItem
 from ..plan.tickets import tickets_in
 from ..task.model import Task
+from ..taskrun.autonomy import Autonomy
 from .board import (
     BoardRow,
     ProjectSummary,
     _filed_under_registered_slug,
     _registered_projects,
     build_row,
+    local_autonomy,
     summarize_project,
 )
 
@@ -226,13 +228,16 @@ def project_view(
     plan: PlanState,
     now: datetime,
     candidates: Sequence[PlanCandidate] = (),
+    autonomy: Autonomy | None = None,
 ) -> ProjectView:
     """The project page over `tasks`, the same set its done and open counts are taken from."""
     own = project_tasks(project=project, tasks=tasks)
     placed = placements_for(tasks=own, plan=plan)
     rows_by_key: dict[str, list[BoardRow]] = {}
     for task in own:
-        row = build_row(task=task, now=now, project_area=project.area or "")
+        row = build_row(
+            task=task, now=now, project_area=project.area or "", autonomy=autonomy
+        )
         rows_by_key.setdefault(placed[task.task_id].key, []).append(row)
     current = _current_key(plan=plan, rows_by_key=rows_by_key)
     groups = tuple(
@@ -322,6 +327,7 @@ def load_project_view(*, slug: str, now: datetime | None = None) -> ProjectView 
         plan=_plan_in(project=project, docs=docs),
         now=now or datetime.now().astimezone(),
         candidates=plan_candidates(project=project, docs=docs),
+        autonomy=local_autonomy(),
     )
 
 

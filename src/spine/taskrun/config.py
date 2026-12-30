@@ -19,6 +19,7 @@ from ..guard.hardstops import (
 )
 from ..paths import claude_config_dir
 from ..task.store import machine_name
+from .autonomy import Autonomy, parse_autonomy
 from .constants import (
     CONFIG_FILE_NAME,
     DEFAULT_BASE_REF,
@@ -97,6 +98,8 @@ class RunnerConfig:
     # The command that syncs the task repo (commit, rebase, push), run at once when a
     # task's push is refused because another machine pushed first.
     push_rejected_command: tuple[str, ...] = ()
+    # Which work may start with no go. Off unless the settings carry an `autonomy` block.
+    autonomy: Autonomy = field(default_factory=Autonomy)
 
     @property
     def is_full_trust(self) -> bool:
@@ -252,6 +255,7 @@ def parse_config(*, text: str, machine: str | None = None) -> RunnerConfig:
         push_rejected_command=_strings(value=raw.get("push_rejected_command")),
         trust=_trust(value=raw.get("trust")),
         hard_stops=hard_stops,
+        autonomy=parse_autonomy(raw=raw),
     )
 
 
