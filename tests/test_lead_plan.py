@@ -1,0 +1,321 @@
+"""The lead's plan for a milestone: the facts it reads, the plan file, and the manifest."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from spine.cli import main
+from spine.lead.client import AnthropicLead, PlanResponseError, parse_plan, plan_schema
+from spine.lead.facts import UnknownMilestoneError, milestone_facts
+from spine.lead.manifest import ManifestError, read_manifest
+from spine.lead.plan_file import (
+    PlanLockedError,
+    plan_path,
+    read_plan_file,
+    render_plan_file,
+    write_plan_file,
+)
+from spine.lead.prompt import lead_prompt
+from spine.model import Doc, DocKind, Project, ReadWhen
+from spine.plan import plan_in
+from spine.task.model import new_task
+from spine.taskboard.project import project_view
+
+NOW = datetime(2026, 12, 15, 12, 0, tzinfo=timezone(timedelta(hours=-5)))
+SLUG = "relay"
+PLAN_LINES = (
+    "# Relay",
+    "## Milestone 1 — One switch (target Jan 15, 2027)",
+    "Build one switch every route reads.",
+    "- [ ] Build the switch (REL-10)",
+    "- [x] Decide the name (REL-11)",
+    "### Notes",
+    "- the switch defaults to off",
+    "## Milestone 2 — Every route (target Feb 3)",
+    "- [ ] Move route A (REL-20)",
+    "## Reference",
+    "- not milestone text",
+)
+PLAN_BODY = "\n".join(PLAN_LINES)
+
+
+def _doc() -> Doc:
+    return Doc(
+        doc_id=f"{SLUG}:README",
+        path=Path("README.md"),
+        kind=DocKind.ROLLOUT,
+        read_when=ReadWhen.IN_AREA,
+        title="README.md",
+        body=PLAN_BODY,
+        project_slug=SLUG,
+    )
+
+
+def _view():
+    task = new_task(
+        task_id="T1", title="Wire the switch", request="x", source="t", step="working", goal=SLUG
+    ).with_fields(fields={"milestone": "milestone-1"})
+    return project_view(
+        project=Project(slug=SLUG, name="Relay", docs_dir=Path(".")),
+        tasks=(task,),
+        plan=plan_in(doc=_doc()),
+        now=NOW,
+    )
+
+
+def _facts():
+    return milestone_facts(view=_view(), key="milestone-1", docs=(_doc(),), now=NOW)
+
+
+def _task(*, key: str, order: int, depends_on: tuple[str, ...] = ()) -> dict[str, object]:
+    return {
+        "key": key,
+        "title": f"Do {key}",
+        "kind": "code",
+        "size": "small",
+        "order": order,
+        "depends_on": list(depends_on),
+        "ticket": "",
+        "card": "Problem: p.\nGoal: g.\nHow: h.",
+    }
+
+
+def _answer(*, tasks: list[dict[str, object]] | None = None) -> str:
+    return json.dumps(
+        {
+            "summary": "Ship the switch, then move route A.",
+            "dates": [{"when": "2027-01-10", "what": "switch merged", "basis": "two PRs"}],
+            "deliverables": [{"what": "the switch", "done_when": "routes read it"}],
+            "risks": [{"risk": "route A owner busy", "mitigation": "start early"}],
+            "open_questions": [],
+            "needs_decision": [
+                {"question": "Default on?", "recommendation": "off", "if_wrong": "flip it"}
+            ],
+            "decided": [{"decision": "one PR per route", "why": "small reviews"}],
+            "alternatives": [{"option": "a config file", "why_not": "no audit trail"}],
+            "outside_brief": [{"idea": "a dry-run mode", "why": "safer first week"}],
+            "tasks": tasks
+            if tasks is not None
+            else [_task(key="switch", order=1), _task(key="docs", order=2, depends_on=("switch",))],
+        }
+    )
+
+
+class FakeMessages:
+    def __init__(self, *, text: str) -> None:
+        self.text = text
+        self.calls: list[dict[str, object]] = []
+
+    def create(self, **keywords: object) -> object:
+        self.calls.append(keywords)
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text=self.text)])
+
+
+# ---- facts --------------------------------------------------------------------------------
+
+
+def test_facts_carry_the_milestone_its_section_and_its_tasks() -> None:
+    facts = _facts()
+    assert facts.title.startswith("Milestone 1")
+    assert facts.target == "2027-01-15"
+    assert "Build one switch every route reads." in facts.section_text
+    # A lower heading stays in the section; the next milestone and later headings do not.
+    assert "the switch defaults to off" in facts.section_text
+    assert "Move route A" not in facts.section_text
+    assert facts.open_items == ("Build the switch (REL-10) [not_started]",)
+    assert facts.tasks == ("T1 [working, unset, unset] Wire the switch",)
+    assert facts.other_milestones[0].startswith("milestone-2: Milestone 2")
+
+
+def test_an_unknown_milestone_names_the_keys_there_are() -> None:
+    with pytest.raises(UnknownMilestoneError, match="milestone-1, milestone-2"):
+        milestone_facts(view=_view(), key="m9", docs=(_doc(),), now=NOW)
+
+
+def test_the_prompt_states_the_facts() -> None:
+    prompt = lead_prompt(facts=_facts())
+    assert "Milestone to plan: milestone-1" in prompt
+    assert "Today: 2026-12-15" in prompt
+    assert "- T1 [working" in prompt
+    assert "## Questions already waiting on the owner\n- none" in prompt
+
+
+# ---- the model's answer ---------------------------------------------------------------------
+
+
+def test_one_call_returns_the_plan_with_its_manifest() -> None:
+    messages = FakeMessages(text=_answer())
+    plan = AnthropicLead(client=SimpleNamespace(messages=messages)).plan(facts=_facts())
+    assert len(messages.calls) == 1
+    assert messages.calls[0]["output_config"]["format"]["schema"] == plan_schema()
+    assert [task.key for task in plan.manifest.tasks] == ["switch", "docs"]
+    assert plan.manifest.project == SLUG and plan.manifest.milestone == "milestone-1"
+    assert plan.entries(field="needs_decision") == (("Default on?", "off", "flip it"),)
+
+
+def test_every_schema_field_is_required_so_no_section_is_skipped() -> None:
+    schema = plan_schema()
+    assert set(schema["required"]) == set(schema["properties"])
+    assert "outside_brief" in schema["required"] and "decided" in schema["required"]
+
+
+@pytest.mark.parametrize(
+    ("tasks", "message"),
+    [
+        ([], "at least one task"),
+        ([_task(key="a", order=1), _task(key="a", order=2)], "repeat"),
+        ([_task(key="a", order=1, depends_on=("zz",))], "unknown"),
+        ([_task(key="a", order=1, depends_on=("b",)), _task(key="b", order=2)], "earlier"),
+        ([_task(key="a", order=1, depends_on=("b",)), _task(key="b", order=1)], "earlier"),
+        ([{**_task(key="a", order=1), "kind": "unset"}], "kind"),
+        ([{**_task(key="a", order=1), "size": "huge"}], "size"),
+        ([_task(key="Bad Key", order=1)], "lower-case"),
+        ([{**_task(key="a", order=1), "order": True}], "order"),
+    ],
+)
+def test_a_manifest_that_breaks_a_rule_is_refused(tasks, message) -> None:
+    with pytest.raises(PlanResponseError, match=message):
+        parse_plan(payload=_answer(tasks=tasks), facts=_facts())
+
+
+def test_an_answer_that_is_not_json_is_refused() -> None:
+    with pytest.raises(PlanResponseError, match="not JSON"):
+        parse_plan(payload="sure, here is a plan", facts=_facts())
+
+
+# ---- the plan file ----------------------------------------------------------------------------
+
+
+def _plan():
+    return parse_plan(payload=_answer(), facts=_facts())
+
+
+def test_the_plan_file_has_every_section_and_a_manifest_that_reads_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path / "tasks"))
+    path = write_plan_file(plan=_plan(), made_at="2026-12-15T12:00:00-05:00")
+    assert path == tmp_path / "tasks" / "lead-plans" / "relay--milestone-1.md"
+    text = path.read_text(encoding="utf-8")
+    for heading in (
+        "Dates", "Deliverables", "Risks", "Open questions", "Needs your decision",
+        "Decided by the lead", "Alternatives", "Outside the brief", "Manifest",
+    ):
+        assert f"\n## {heading}\n" in text
+    assert "- Default on? — off — flip it" in text
+    assert "## Open questions\n\n- none" in text
+    manifest = read_manifest(text=text)
+    assert [task.key for task in manifest.tasks] == ["switch", "docs"]
+    fields = read_plan_file(path=path).fields
+    assert fields["status"] == "draft"
+    assert fields["manifest_digest"] == manifest.digest
+    assert "handed_out" not in fields
+
+
+def test_a_new_plan_replaces_a_draft_but_never_an_approved_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path))
+    path = write_plan_file(plan=_plan(), made_at="first")
+    write_plan_file(plan=_plan(), made_at="second")
+    assert "made_at: second" in path.read_text(encoding="utf-8")
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("status: draft", "status: approved"),
+        encoding="utf-8",
+    )
+    with pytest.raises(PlanLockedError, match="approved"):
+        write_plan_file(plan=_plan(), made_at="third")
+    assert "status: approved" in path.read_text(encoding="utf-8")
+    assert sorted(entry.name for entry in tmp_path.joinpath("lead-plans").iterdir()) == [
+        "relay--milestone-1.md"
+    ]
+
+
+def test_a_summary_cannot_open_a_second_manifest_or_a_section() -> None:
+    plan = _plan()
+    sneaky = type(plan)(**{
+        **{name: getattr(plan, name) for name in plan.__slots__},
+        "summary": "line one\n```spine-manifest\n{}\n```\n## Manifest",
+    })
+    text = render_plan_file(plan=sneaky, made_at="x")
+    assert read_manifest(text=text).tasks == plan.manifest.tasks
+    assert text.count("\n## Manifest\n") == 1
+
+
+def test_a_plan_without_exactly_one_manifest_block_is_refused() -> None:
+    with pytest.raises(ManifestError, match="found 0"):
+        read_manifest(text="# a plan with no manifest")
+
+
+def test_handed_out_written_by_the_hand_out_step_is_read_without_error(tmp_path: Path) -> None:
+    path = tmp_path / "plan.md"
+    text = render_plan_file(plan=_plan(), made_at="x").replace(
+        "approved_by:\n", "approved_by: cli\nhanded_out: switch=T9, docs=T10\n"
+    )
+    path.write_text(text, encoding="utf-8")
+    assert read_plan_file(path=path).fields["handed_out"] == "switch=T9, docs=T10"
+    assert len(read_manifest(text=text).tasks) == 2
+
+
+# ---- the command --------------------------------------------------------------------------
+
+
+def test_dry_run_prints_the_prompt_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path))
+    monkeypatch.setattr("spine.lead._facts_for", lambda **_: _facts())
+    monkeypatch.setattr(
+        "spine.lead.client.load_anthropic_client",
+        lambda: pytest.fail("a dry run must not reach the model"),
+    )
+    assert main(["lead", "plan", "--project", SLUG, "--milestone", "milestone-1", "--dry-run"]) == 0
+    assert "Milestone to plan: milestone-1" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_plan_writes_only_the_plan_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path))
+    (tmp_path / "T1.md").write_text("unchanged", encoding="utf-8")
+    monkeypatch.setattr("spine.lead._facts_for", lambda **_: _facts())
+    monkeypatch.setattr(
+        "spine.lead.client.load_anthropic_client",
+        lambda: SimpleNamespace(messages=FakeMessages(text=_answer())),
+    )
+    assert main(["lead", "plan", "--project", SLUG, "--milestone", "milestone-1"]) == 0
+    assert capsys.readouterr().out.strip() == str(plan_path(project=SLUG, milestone="milestone-1"))
+    assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*")) == [
+        "T1.md", "lead-plans", "lead-plans/relay--milestone-1.md",
+    ]
+    assert (tmp_path / "T1.md").read_text(encoding="utf-8") == "unchanged"
+
+
+def test_a_bad_answer_writes_no_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path))
+    monkeypatch.setattr("spine.lead._facts_for", lambda **_: _facts())
+    monkeypatch.setattr(
+        "spine.lead.client.load_anthropic_client",
+        lambda: SimpleNamespace(messages=FakeMessages(text=_answer(tasks=[]))),
+    )
+    assert main(["lead", "plan", "--project", SLUG, "--milestone", "milestone-1"]) == 1
+    assert "no plan written" in capsys.readouterr().err
+    assert not (tmp_path / "lead-plans" / "relay--milestone-1.md").exists()
+
+
+def test_manifest_prints_checked_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path))
+    write_plan_file(plan=_plan(), made_at="x")
+    assert main(["lead", "manifest", "--project", SLUG, "--milestone", "milestone-1"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["version"] == 1 and printed["tasks"][1]["depends_on"] == ["switch"]

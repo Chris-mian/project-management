@@ -1,0 +1,150 @@
+"""One model call that turns a milestone's facts into the lead's plan."""
+
+from __future__ import annotations
+
+import json
+
+from ..classify.client import (
+    ADAPTIVE_THINKING,
+    JSON_SCHEMA_FORMAT,
+    TEXT_BLOCK_TYPE,
+    USER_ROLE,
+    ModelUnavailableError,
+    first_text_block,
+    load_anthropic_client,
+)
+from ..constants import (
+    LEAD_EFFORT,
+    LEAD_MANIFEST_VERSION,
+    LEAD_MAX_TOKENS,
+    LEAD_MODEL_ID,
+)
+from .facts import MilestoneFacts
+from .manifest import USABLE_KINDS, USABLE_SIZES, ManifestError, manifest_from_dict
+from .model import SECTIONS, LeadPlan
+from .prompt import LEAD_SYSTEM, lead_prompt
+
+SUMMARY_FIELD = "summary"
+TASKS_FIELD = "tasks"
+TEXT_SCHEMA = {"type": "string"}
+
+
+class PlanResponseError(ValueError):
+    """The model's answer is not a usable plan."""
+
+
+def _object_schema(*, properties: dict[str, object]) -> dict[str, object]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+def _task_schema() -> dict[str, object]:
+    return _object_schema(
+        properties={
+            "key": TEXT_SCHEMA,
+            "title": TEXT_SCHEMA,
+            "kind": {"type": "string", "enum": list(USABLE_KINDS)},
+            "size": {"type": "string", "enum": list(USABLE_SIZES)},
+            "order": {"type": "integer"},
+            "depends_on": {"type": "array", "items": TEXT_SCHEMA},
+            "ticket": TEXT_SCHEMA,
+            "card": TEXT_SCHEMA,
+        }
+    )
+
+
+def plan_schema() -> dict[str, object]:
+    """Structured output shape for one plan."""
+    sections = {
+        name: {
+            "type": "array",
+            "items": _object_schema(properties={column: TEXT_SCHEMA for column in columns}),
+        }
+        for name, _, columns in SECTIONS
+    }
+    return _object_schema(
+        properties={
+            SUMMARY_FIELD: TEXT_SCHEMA,
+            **sections,
+            TASKS_FIELD: {"type": "array", "items": _task_schema()},
+        }
+    )
+
+
+def _section_rows(*, decoded: dict[str, object], name: str, columns: tuple[str, ...]):
+    entries = decoded.get(name, [])
+    if not isinstance(entries, list):
+        raise PlanResponseError(f"{name} must be a list")
+    return tuple(
+        tuple(" ".join(str(entry.get(column, "")).split()) for column in columns)
+        for entry in entries
+        if isinstance(entry, dict)
+    )
+
+
+def parse_plan(*, payload: str, facts: MilestoneFacts) -> LeadPlan:
+    """The plan from the model's JSON, with its manifest checked."""
+    try:
+        decoded = json.loads(payload)
+    except json.JSONDecodeError as cause:
+        raise PlanResponseError(f"the plan is not JSON: {cause}") from cause
+    if not isinstance(decoded, dict):
+        raise PlanResponseError("the plan must be a JSON object")
+    try:
+        manifest = manifest_from_dict(
+            payload={
+                "version": LEAD_MANIFEST_VERSION,
+                "project": facts.project_slug,
+                "milestone": facts.key,
+                "tasks": decoded.get(TASKS_FIELD),
+            }
+        )
+    except ManifestError as cause:
+        raise PlanResponseError(f"the plan's tasks do not form a manifest: {cause}") from cause
+    return LeadPlan(
+        project=facts.project_slug,
+        milestone=facts.key,
+        milestone_title=facts.title,
+        summary=str(decoded.get(SUMMARY_FIELD, "")).strip(),
+        sections=tuple(
+            (name, _section_rows(decoded=decoded, name=name, columns=columns))
+            for name, _, columns in SECTIONS
+        ),
+        manifest=manifest,
+    )
+
+
+class AnthropicLead:
+    """Plans a milestone with one model call; the client is injectable for tests."""
+
+    def __init__(self, *, client: object | None = None) -> None:
+        self._client = client
+
+    def _ensure_client(self) -> object:
+        if self._client is None:
+            self._client = load_anthropic_client()
+        return self._client
+
+    def plan(self, *, facts: MilestoneFacts) -> LeadPlan:
+        """The plan for the milestone these facts describe."""
+        try:
+            response = self._ensure_client().messages.create(
+                model=LEAD_MODEL_ID,
+                max_tokens=LEAD_MAX_TOKENS,
+                thinking=ADAPTIVE_THINKING,
+                output_config={
+                    "effort": LEAD_EFFORT,
+                    "format": {"type": JSON_SCHEMA_FORMAT, "schema": plan_schema()},
+                },
+                system=[{"type": TEXT_BLOCK_TYPE, "text": LEAD_SYSTEM}],
+                messages=[{"role": USER_ROLE, "content": lead_prompt(facts=facts)}],
+            )
+        except ModelUnavailableError:
+            raise
+        except Exception as cause:
+            raise ModelUnavailableError(f"lead plan call failed: {cause}") from cause
+        return parse_plan(payload=first_text_block(response=response), facts=facts)
