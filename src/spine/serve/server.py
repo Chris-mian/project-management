@@ -33,6 +33,7 @@ from .api import (
     task_kick_payload,
     task_milestone_payload,
     task_milestones_payload,
+    task_resume_payload,
     task_say_payload,
     task_state_payload,
     task_sync_payload,
@@ -81,6 +82,7 @@ TASK_ANSWER_PATH = "/api/task/answer"
 TASK_DECIDED_PATH = "/api/task/decided"
 TASK_SYNC_PATH = "/api/task/sync"
 TASK_KICK_PATH = "/api/task/kick"
+TASK_RESUME_PATH = "/api/task/resume"
 PROJECT_PAGE_PATH = "/api/project"
 PROJECT_PLAN_DOC_PATH = "/api/project/plan-doc"
 TASK_MILESTONES_PATH = "/api/task-milestones"
@@ -124,6 +126,7 @@ MUTATING_PATHS = frozenset(
         TASK_DECIDED_PATH,
         TASK_SYNC_PATH,
         TASK_KICK_PATH,
+        TASK_RESUME_PATH,
         TASK_MILESTONE_PATH,
         PROJECT_PLAN_DOC_PATH,
     }
@@ -390,6 +393,11 @@ def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
             task_id=_first(params=params, name=ID_PARAM),
             updated_at=_first(params=params, name=UPDATED_AT_PARAM),
             card_mark=_first(params=params, name=CARD_MARK_PARAM),
+        )
+    if path == TASK_RESUME_PATH:
+        return task_resume_payload(
+            task_id=_first(params=params, name=ID_PARAM),
+            updated_at=_first(params=params, name=UPDATED_AT_PARAM),
         )
     if path == TASK_STATE_PATH:
         return task_state_payload(

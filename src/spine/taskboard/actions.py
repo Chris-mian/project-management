@@ -7,6 +7,7 @@ Go calls the store's own go change, so the two cannot drift.
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 
 from ..constants import (
     TASK_FIELD_MILESTONE,
@@ -20,9 +21,17 @@ from ..constants import (
 from ..task import _apply_go as store_apply_go
 from ..task import settled_fields
 from ..task.decision_briefs import check_no_required_open
+from ..task.messages import AUTHOR_YOU, add_message
 from ..task.model import Task
 from ..task.store import TaskStore
+from ..taskrun.constants import (
+    FIELD_CLAIM,
+    FIELD_CLAIM_SEEN,
+    FIELD_RUN,
+    RUN_BACKGROUND,
+)
 from .board import logged_done_at, parse_stamp
+from .stalled import can_resume, live_sessions, owner_session
 
 DASHBOARD_GO_BY = "dashboard"
 DASHBOARD_SOURCE = "dashboard"
@@ -82,6 +91,40 @@ STATE_ACTIONS: dict[str, tuple[str, bool, str, str | None]] = {
     "keep": (TASK_STEP_SAVED, False, "kept", TASK_STEP_SUGGESTED),
     "discard": (TASK_STEP_DROPPED, False, "discarded", TASK_STEP_SUGGESTED),
 }
+
+
+RESUME_TEXT = (
+    "Resume: this stopped moving. Pick it up where it stopped, or ask me the one question "
+    + "that blocks it."
+)
+RESUME_EVENT = "handed to the runner to resume, from dashboard"
+
+
+def apply_resume(*, task: Task, seen_updated_at: str) -> Task:
+    """Hand stalled approved work to the runner: release the session's claim, mark it a
+    background run, and leave the owner's message the runner resumes on. Refused when the task
+    changed since the page showed it (a session may have taken it up) or has no card."""
+    if task.updated_at != seen_updated_at:
+        raise CardChangedError(f"{task.task_id} changed since the page loaded; look again")
+    if not can_resume(task=task):
+        raise WrongStepError(f"{task.task_id} needs a card and a board go before the runner can resume it")
+    if owner_session(task=task) in live_sessions(now=datetime.now().astimezone()):
+        raise WrongStepError(f"{task.task_id}: its session is live again; leave it to that session")
+    released = task.with_fields(
+        fields={"owner": "", FIELD_RUN: RUN_BACKGROUND, FIELD_CLAIM_SEEN: task.field(key=FIELD_CLAIM)}
+    )
+    return add_message(task=released, author=AUTHOR_YOU, text=RESUME_TEXT).with_log_entry(
+        event=RESUME_EVENT
+    )
+
+
+def resume_task(*, task_id: str, seen_updated_at: str, store: TaskStore | None = None) -> Task:
+    """Apply `apply_resume` under the store's lock."""
+    return (store or TaskStore()).edit(
+        task_id=task_id,
+        message=RESUME_EVENT,
+        change=lambda task: apply_resume(task=task, seen_updated_at=seen_updated_at),
+    )
 
 
 def add_task(*, title: str, store: TaskStore | None = None) -> Task:

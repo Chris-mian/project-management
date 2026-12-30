@@ -10,6 +10,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..constants import NOTIFY_DIGEST_HOUR_DEFAULT, NOTIFY_HOURS_IN_DAY
 from ..guard.hardstops import (
     TRUST_FULL,
     TRUST_LOCKED,
@@ -98,6 +99,11 @@ class RunnerConfig:
     # The command that syncs the task repo (commit, rebase, push), run at once when a
     # task's push is refused because another machine pushed first.
     push_rejected_command: tuple[str, ...] = ()
+    # The command that sends Chris a message: the text arrives on its standard input, and a
+    # non-zero exit is a failed send. Only the machine in `enabled_on` sends.
+    notify_command: tuple[str, ...] = ()
+    # The local hour from which the morning message goes out, once a day.
+    digest_hour: int = NOTIFY_DIGEST_HOUR_DEFAULT
     # Which work may start with no go. Off unless the settings carry an `autonomy` block.
     autonomy: Autonomy = field(default_factory=Autonomy)
 
@@ -202,6 +208,13 @@ def for_machine(*, raw: dict[str, object], machine: str) -> dict[str, object]:
     return _merged(base=base, override=override)
 
 
+def _hour(*, value: object) -> int:
+    """An hour of the day, 0 to 23; the default when absent or out of range."""
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < NOTIFY_HOURS_IN_DAY:
+        return value
+    return NOTIFY_DIGEST_HOUR_DEFAULT
+
+
 def _trust(*, value: object) -> str:
     if value is None:
         return TRUST_LOCKED
@@ -253,6 +266,8 @@ def parse_config(*, text: str, machine: str | None = None) -> RunnerConfig:
         sandbox_read=_strings(value=raw.get("sandbox_read")),
         kick_elsewhere=_strings(value=raw.get("kick_elsewhere")),
         push_rejected_command=_strings(value=raw.get("push_rejected_command")),
+        notify_command=_strings(value=raw.get("notify_command")),
+        digest_hour=_hour(value=raw.get("digest_hour")),
         trust=_trust(value=raw.get("trust")),
         hard_stops=hard_stops,
         autonomy=parse_autonomy(raw=raw),
