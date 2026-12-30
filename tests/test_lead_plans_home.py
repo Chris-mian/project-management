@@ -84,7 +84,7 @@ def test_one_broken_manifest_does_not_hide_the_other_plans(tasks_dir: Path) -> N
 def test_the_part_comes_after_home_and_joins_its_top_hook() -> None:
     names = [part.name for part in PARTS]
     assert names.index("lead-plans") > names.index("home")
-    assert names.index("lead-plans") > names.index("stalled-work")
+    assert names.index("lead-plans") > names.index("stalled")
     page = render_page()
     assert "await readJson('/api/lead/plans')" in page
     assert "pageHooks.reload.push(loadLeadPlans);" in page
