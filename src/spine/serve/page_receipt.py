@@ -106,8 +106,19 @@ function receiptDelay(){
   return fresh?RECEIPT_FAST_MS:RECEIPT_SLOW_MS;
 }
 
-const receiptReload=()=>keepingScroll(()=>
-  Promise.all([loadTasks(),...pageHooks.reload.map(f=>f())]));
+// Each other view's reader runs on its own, at most one at a time, and is not waited on: one
+// that hangs neither holds the board read nor gets a second copy stacked on it.
+const receiptHooksOpen=new Set();
+function receiptOtherViews(){
+  pageHooks.reload.forEach((reader,index)=>{
+    if(receiptHooksOpen.has(index))return;
+    const pending=reader();
+    if(!pending||!pending.finally)return;
+    receiptHooksOpen.add(index);
+    pending.catch(()=>null).finally(()=>receiptHooksOpen.delete(index));
+  });
+}
+const receiptReload=()=>{receiptOtherViews();return keepingScroll(()=>loadTasks())};
 
 // A cheap local check runs every few seconds and decides from the board on screen whether a
 // read is due, so a fresh go is watched at once. While a receipt is awaited the task repo's

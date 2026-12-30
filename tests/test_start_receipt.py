@@ -192,6 +192,8 @@ def test_the_page_shows_the_receipt_and_reloads_while_one_is_awaited() -> None:
     assert "fetch('/api/task/sync',{method:'POST',signal:stop.signal," in page
     assert "if(receiptBusy||document.hidden)return;" in page
     assert "if(!receiptReloadOpen){" in page
+    # A hung reader for another view never holds the board read.
+    assert "const receiptReload=()=>{receiptOtherViews();return keepingScroll(()=>loadTasks())};" in page
     assert "setInterval(receiptCheck,RECEIPT_CHECK_MS);" in page
     # A request that never answers holds the timer for at most one deadline.
     assert "await receiptWithin(receiptReload().finally(()=>{receiptReloadOpen=false}));" in page
