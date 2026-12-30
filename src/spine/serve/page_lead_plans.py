@@ -22,7 +22,6 @@ async function loadLeadPlans(){
   if(load===leadPlansLoad&&shownView==='home'&&typeof renderHome==='function')renderHome();
 }
 pageHooks.reload.push(loadLeadPlans);
-document.getElementById('taskform').addEventListener('submit',()=>loadLeadPlans());
 loadLeadPlans();
 
 function leadPlanItem(p){

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..constants import LEAD_PLAN_FILE_SUFFIX, LEAD_PLAN_STATUS_DRAFT
+from ..constants import LEAD_PLAN_FILE_SUFFIX, LEAD_PLAN_STATUS_DRAFT, LEAD_PLAN_STATUSES
 from .manifest import ManifestError, read_manifest
 from .plan_file import front_matter, plans_dir
 
@@ -68,8 +68,8 @@ def listing_of(*, path: Path) -> PlanListing:
     fields = front_matter(text=text) or {}
     title = next((line[len(TITLE_PREFIX):] for line in lines if line.startswith(TITLE_PREFIX)), "")
     problem = "" if fields else "its front matter cannot be read"
-    if fields and not fields.get("status"):
-        problem = "it has no status"
+    if fields and fields.get("status", "") not in LEAD_PLAN_STATUSES:
+        problem = f"its status {fields.get('status', '')!r} is not one of {', '.join(LEAD_PLAN_STATUSES)}"
     try:
         task_count = len(read_manifest(text=text).tasks)
     except ManifestError as error:
