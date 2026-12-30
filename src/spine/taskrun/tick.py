@@ -859,21 +859,42 @@ class Runner:
 
     def _recorded_grant(self, *, plan: Plan, report: TickReport) -> bool:
         """Put the rule's start on the task before the run exists, so its card stays sandboxed
-        whatever happens next. False, and nothing starts, when that cannot be written."""
+        whatever happens next. The rule is checked once more inside that same locked edit, with
+        the settings and time as they are then. False, and nothing starts, when it no longer
+        allows the start or the start cannot be written."""
+        allowed: list[bool] = []
+
+        def change(task: Task) -> Task:
+            if not self._still_allowed(task=task, plan=plan):
+                return task
+            allowed.append(True)
+            return task.with_fields(fields=_granted(task=task, started_at=now_stamp()))
+
+        task_id = plan.task.task_id
         try:
-            self.store.edit(
-                task_id=plan.task.task_id,
-                message="started by rule",
-                change=lambda task: task.with_fields(
-                    fields=_granted(task=task, started_at=now_stamp())
-                ),
-            )
+            self.store.edit(task_id=task_id, message="started by rule", change=change)
         except Exception as problem:  # noqa: BLE001
-            report.note(
-                text=f"{plan.task.task_id}: not started, the rule's start not saved: {problem}"
-            )
+            report.note(text=f"{task_id}: not started, the rule's start not saved: {problem}")
             return False
-        return True
+        if not allowed:
+            report.note(text=f"{task_id}: the rule no longer allows it, not started")
+        return bool(allowed)
+
+    def _still_allowed(self, *, task: Task, plan: Plan) -> bool:
+        """Whether the task as it is now, the settings on disk and the time now still start
+        this same run by rule."""
+        config = self._settings_now()
+        if config is None or not config.is_enabled_here:
+            return False
+        has_session = bool(self.sessions.sessions_for(task_id=task.task_id))
+        current = plan_for(task=task, config=config, has_session=has_session, now=self.clock())
+        return (
+            current is not None
+            and current.by_rule
+            and current.phase == plan.phase
+            and current.messages == plan.messages
+            and current.task.card == plan.task.card
+        )
 
     def _failed_start(self, *, plan: Plan, problem: Exception, report: TickReport) -> None:
         """Say on the task that its run could not start. Remember how many replies this try had:

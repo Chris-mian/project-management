@@ -652,3 +652,27 @@ def test_a_failure_that_cannot_be_recorded_does_not_stop_the_pass(
     monkeypatch.setattr(Runner, "_fail", failing_fail)
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert [spec.task_id for spec in launcher.started[started:]] == [other.task_id]
+
+
+@pytest.mark.parametrize("what_happens", ["reply", "expire"])
+def test_a_reply_or_the_end_of_the_rule_while_the_start_is_saved_stops_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what_happens: str
+) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    started = len(launcher.started)
+    real_edit = TaskStore.edit
+
+    def edit(self: TaskStore, *, task_id: str, message: str, change):
+        if message == "started by rule" and what_happens == "reply":
+            _say(task_id=task_id, text="wait, not that box")
+        return real_edit(self, task_id=task_id, message=message, change=change)
+
+    monkeypatch.setattr(TaskStore, "edit", edit)
+    runner = _runner(launcher=launcher, tmp_path=tmp_path)
+    if what_happens == "expire":
+        # In force when the run is made ready, ended by the time its start is saved.
+        moments = iter([NOW])
+        runner.clock = lambda: next(moments, NOW + timedelta(days=8))
+    runner.tick()
+    assert len(launcher.started) == started
+    assert not _stored(task_id=task_id).field(key=FIELD_GRANTED_BY)
