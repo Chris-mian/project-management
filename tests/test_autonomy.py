@@ -899,18 +899,25 @@ def test_a_done_made_after_a_reopen_on_the_other_machine_stands(tmp_path: Path, 
     task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
     base = closed_by_rule(task=_stored(task_id=task_id), days=3)
     replied = add_message(task=base, author=AUTHOR_YOU, text="one more thing")
-    runner_side = reopened(task=replied)
+    # The owner's Done and the runner's reopen, in the same second or in either order.
     owner_side = replied.with_fields(fields={"step": "done", **settled_fields(step="done")})
-    owner_side = owner_side.with_fields(
-        fields={
-            "owner_closed": "done "
-            + (datetime.now().astimezone() + timedelta(seconds=5)).isoformat(timespec="seconds")
-        }
-    )
+    runner_side = reopened(task=replied)
     ours, theirs = (runner_side, owner_side) if order == 0 else (owner_side, runner_side)
     _merge_into_store(task_id=task_id, base=replied, ours=ours, theirs=theirs)
     _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
     assert _stored(task_id=task_id).step == "done"
+
+
+def test_a_move_back_to_saved_is_not_undone(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    reopened_task = reopened(task=closed_by_rule(task=_stored(task_id=task_id), days=3))
+    TaskStore().path_for(task_id=task_id).write_text(
+        render_task(task=reopened_task), encoding="utf-8"
+    )
+    assert main(["task", "done", "--id", task_id]) == 0
+    assert main(["task", "step", "--id", task_id, "--step", "saved"]) == 0
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step != "done"
 
 
 def test_an_old_drop_is_not_brought_back_after_a_reopen(tmp_path: Path) -> None:

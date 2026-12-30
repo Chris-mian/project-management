@@ -28,9 +28,11 @@ from .constants import (
     FIELD_CLOSED_RESULT,
     FIELD_CLOSED_SEEN,
     FIELD_OWNER_CLOSED,
+    FIELD_REOPEN_SAW,
     FIELD_REOPENED_AT,
     FIELD_RULE_RESULT,
     OWNER_DISPOSITION_EVENT,
+    REOPEN_SAW_NONE,
     REOPENED_BY_REPLY_EVENT,
     RULE_RESULT_DIGEST_HEX,
     RULE_RESULT_TEMPLATE,
@@ -156,32 +158,19 @@ def reopened(*, task: Task) -> Task:
         FIELD_REOPENED_AT: now_stamp(),
         FIELD_RULE_RESULT: task.field(key=FIELD_RULE_RESULT) if is_same else "",
     }
-    if task.field(key=FIELD_OWNER_CLOSED):
-        # Cleared only when there is one, so a Done made meanwhile on another machine merges in.
-        fields[FIELD_OWNER_CLOSED] = ""
+    fields[FIELD_REOPEN_SAW] = task.field(key=FIELD_OWNER_CLOSED) or REOPEN_SAW_NONE
     return task.with_fields(fields=fields).with_log_entry(event=REOPENED_BY_REPLY_EVENT)
 
 
-def _stamp(*, text: str) -> datetime | None:
-    try:
-        at = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    return at if at.tzinfo is not None else None
-
-
 def owner_close_after_reopen(*, task: Task) -> str:
-    """The owner's own Done or Drop made after the rule last reopened this open task, which a
-    merge put beside that reopen; empty when there is none."""
-    reopened_at = _stamp(text=task.field(key=FIELD_REOPENED_AT))
-    step, _, stamp = task.field(key=FIELD_OWNER_CLOSED).partition(" ")
-    owner_at = _stamp(text=stamp)
-    if task.step in (TASK_STEP_DONE, TASK_STEP_DROPPED) or step not in (
-        TASK_STEP_DONE,
-        TASK_STEP_DROPPED,
-    ):
+    """The owner's own Done or Drop the rule's last reopen did not see, on a task a merge left
+    open beside that reopen; empty when there is none."""
+    saw = task.field(key=FIELD_REOPEN_SAW)
+    owner_closed = task.field(key=FIELD_OWNER_CLOSED)
+    step = owner_closed.partition(" ")[0]
+    if task.step in (TASK_STEP_DONE, TASK_STEP_DROPPED) or not saw:
         return ""
-    if reopened_at is None or owner_at is None or owner_at <= reopened_at:
+    if step not in (TASK_STEP_DONE, TASK_STEP_DROPPED) or owner_closed == saw:
         return ""
     return step
 

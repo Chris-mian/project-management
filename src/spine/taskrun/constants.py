@@ -148,6 +148,9 @@ FIELD_OWNER_CLOSED = "owner_closed"
 # The result a close by rule closed, and when a reply last reopened one.
 FIELD_CLOSED_RESULT = "closed_result"
 FIELD_REOPENED_AT = "reopened_at"
+# The owner's close a reopen saw; one it did not see came later, and stands.
+FIELD_REOPEN_SAW = "reopen_saw"
+REOPEN_SAW_NONE = "none"
 OWNER_CLOSED_TEMPLATE = "{step} {at}"
 OWNER_DISPOSITION_EVENT = "the owner's own {step} kept over the close by rule"
 CLOSED_BY_RULE_EVENT = "closed by rule after {days} quiet days"

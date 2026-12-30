@@ -389,6 +389,8 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
         not was_done or task.field(key="closed_by")
     ):
         task = task.with_fields(fields=settled_fields(step=args.step))
+    if args.step == TASK_STEP_SAVED:
+        task = task.with_fields(fields=back_to_saved(step=args.step))
     if args.step == TASK_STEP_NEEDS_YOU and task.open_question_count == 0:
         raise InvalidTaskValueError(NEEDS_YOU_WITHOUT_QUESTION.format(task_id=task.task_id))
     if was_done and task.step == TASK_STEP_DONE:
