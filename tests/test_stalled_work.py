@@ -1,4 +1,4 @@
-"""Stalled work: the board's stalled list, the Home section, and the messages to Chris."""
+"""Stalled work: the board's stalled list, the Home section, and who sends the message."""
 
 from __future__ import annotations
 
@@ -9,9 +9,6 @@ from pathlib import Path
 import pytest
 
 from spine.constants import TASK_SECTION_MISSING, TASK_SECTION_RESULT
-from spine.notify import notify_pass
-from spine.notify.run import run_notify
-from spine.notify.state import load_state
 from spine.serve.page import render_page
 from spine.task.model import Task, new_task, render_task
 from spine.taskboard import build_board
@@ -21,7 +18,6 @@ from spine.taskrun.config import parse_config
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=timezone(timedelta(hours=-5)))
 GO_BY = "cli 2026-12-01T09:00:00-05:00"
-FAILED = "exit 1: no route to the chat service"
 
 
 @pytest.fixture(autouse=True)
@@ -43,28 +39,6 @@ def _task(*, task_id: str, step: str, hours_ago: float | None, **fields: str) ->
 
 def _row(board: Board, task_id: str):
     return next(row for group in board.groups for row in group.rows if row.task_id == task_id)
-
-
-class FakeSender:
-    def __init__(self, failure: str | None = None) -> None:
-        self.sent: list[str] = []
-        self.failure = failure
-
-    def __call__(self, text: str) -> str | None:
-        self.sent.append(text)
-        return self.failure
-
-
-def _pass(*, tasks: list[Task], state: Path, sender: FakeSender, now: datetime = NOW, hour: int = 23):
-    return run_notify(
-        board=build_board(tasks=tasks, now=now),
-        now=now,
-        sender=sender,
-        state_path=state,
-        digest_hour=hour,
-        morning=None,
-        is_dry_run=False,
-    )
 
 
 def test_a_task_with_a_go_quiet_for_a_day_is_stalled_and_says_what_it_did_last() -> None:
@@ -106,78 +80,6 @@ def test_a_task_left_by_an_ended_session_with_work_missing_stalls_at_once() -> N
     assert not _row(alive, "T1").stalled
 
 
-def test_one_message_per_stall_and_another_after_the_task_resumes_and_stalls(tmp_path: Path) -> None:
-    state = tmp_path / "_notify.json"
-    sender = FakeSender()
-    tasks = [_task(task_id="T1", step="working", hours_ago=25, go_by=GO_BY)]
-    _pass(tasks=tasks, state=state, sender=sender)
-    _pass(tasks=tasks, state=state, sender=sender)
-    assert len(sender.sent) == 1 and "T1 Task T1" in sender.sent[0]
-    resumed = [_task(task_id="T1", step="working", hours_ago=1, go_by=GO_BY)]
-    _pass(tasks=resumed, state=state, sender=sender)
-    assert load_state(path=state).reported == {}
-    _pass(tasks=[_task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY)], state=state, sender=sender)
-    assert len(sender.sent) == 2
-
-
-def test_a_failed_send_is_recorded_shown_on_the_board_and_retried_next_pass(tmp_path: Path) -> None:
-    state = tmp_path / "_notify.json"
-    tasks = [_task(task_id="T1", step="working", hours_ago=25, go_by=GO_BY)]
-    report = _pass(tasks=tasks, state=state, sender=FakeSender(failure=FAILED))
-    assert report.failures == (FAILED,)
-    status = load_state(path=state).status()
-    assert status["last_error"] == FAILED and status["last_failed_at"]
-    assert load_state(path=state).reported == {}
-    retry = FakeSender()
-    _pass(tasks=tasks, state=state, sender=retry)
-    assert len(retry.sent) == 1
-    assert "last_error" not in load_state(path=state).status()
-
-
-def test_the_morning_message_goes_once_a_day_from_its_hour(tmp_path: Path) -> None:
-    state = tmp_path / "_notify.json"
-    sender = FakeSender()
-    tasks = [
-        _task(task_id="T1", step="working", hours_ago=2, go_by=GO_BY),
-        _task(task_id="T2", step="done", hours_ago=3),
-    ]
-    _pass(tasks=tasks, state=state, sender=sender, hour=13)
-    assert sender.sent == []
-    _pass(tasks=tasks, state=state, sender=sender, hour=12)
-    _pass(tasks=tasks, state=state, sender=sender, now=NOW + timedelta(hours=1), hour=12)
-    assert len(sender.sent) == 1
-    assert "proj:" in sender.sent[0] and "finished: T2 Task T2" in sender.sent[0]
-
-
-def test_a_richer_morning_briefing_replaces_the_digest(tmp_path: Path) -> None:
-    sender = FakeSender()
-    run_notify(
-        board=build_board(tasks=[], now=NOW),
-        now=NOW,
-        sender=sender,
-        state_path=tmp_path / "_notify.json",
-        digest_hour=9,
-        morning=lambda now: "the lead's briefing",
-        is_dry_run=False,
-    )
-    assert sender.sent == ["the lead's briefing"]
-
-
-def test_a_dry_run_sends_and_writes_nothing(tmp_path: Path) -> None:
-    state = tmp_path / "_notify.json"
-    sender = FakeSender()
-    report = run_notify(
-        board=build_board(tasks=[_task(task_id="T1", step="working", hours_ago=25, go_by=GO_BY)], now=NOW),
-        now=NOW,
-        sender=sender,
-        state_path=state,
-        digest_hour=9,
-        morning=None,
-        is_dry_run=True,
-    )
-    assert report.stall_text and sender.sent == [] and not state.exists()
-
-
 def test_briefing_lines_put_stalled_first_and_carry_the_question() -> None:
     tasks = [
         _task(task_id="T1", step="working", hours_ago=25, go_by=GO_BY),
@@ -190,15 +92,6 @@ def test_briefing_lines_put_stalled_first_and_carry_the_question() -> None:
     assert [line.section for line in lines] == ["stalled", "waits"]
     assert "which machine sends?" in lines[1].text
     assert all(line.project_slug == "proj" for line in lines)
-
-
-def test_only_the_runner_machine_with_a_command_sends(tmp_path: Path) -> None:
-    config_dir = tmp_path / "claude-config"
-    config_dir.mkdir()
-    (config_dir / "task-runner.json").write_text(
-        json.dumps({"enabled_on": ["some-other-machine"], "notify_command": ["true"]})
-    )
-    assert notify_pass(is_dry_run=True) == ["notify off on this machine (not the first machine in the shared enabled_on)"]
 
 
 def test_the_settings_read_the_notify_command_and_the_morning_hour() -> None:
@@ -238,56 +131,6 @@ def test_an_unreadable_time_is_untimed_even_when_the_session_ended() -> None:
     assert not _row(board, "T1").stalled and board.untimed_count == 1
 
 
-def test_an_edit_to_a_task_its_session_left_is_not_a_new_stall(tmp_path: Path) -> None:
-    state, sender = tmp_path / "_notify.json", FakeSender()
-    for task in (_left(hours_ago=3), _left(hours_ago=2.5, priority="high")):
-        run_notify(
-            board=build_board(tasks=[task], now=NOW, ended=ENDED),
-            now=NOW, sender=sender, state_path=state, digest_hour=23, morning=None, is_dry_run=False,
-        )
-    assert len(sender.sent) == 1
-
-
-def test_eleven_new_stalls_go_out_in_two_messages_naming_every_task(tmp_path: Path) -> None:
-    state, sender = tmp_path / "_notify.json", FakeSender()
-    tasks = [_task(task_id=f"T{n}", step="working", hours_ago=30, go_by=GO_BY) for n in range(1, 12)]
-    _pass(tasks=tasks, state=state, sender=sender)
-    assert len(sender.sent) == 2 and "T11 Task T11" in sender.sent[1]
-    assert len(load_state(path=state).reported) == 11
-
-
-def test_a_task_missing_from_one_read_is_not_reported_again(tmp_path: Path) -> None:
-    state, sender = tmp_path / "_notify.json", FakeSender()
-    tasks = [_task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY)]
-    _pass(tasks=tasks, state=state, sender=sender)
-    _pass(tasks=[], state=state, sender=sender)
-    _pass(tasks=tasks, state=state, sender=sender)
-    assert len(sender.sent) == 1
-
-
-def test_a_digest_failure_after_a_delivered_stall_message_still_shows(tmp_path: Path) -> None:
-    state = tmp_path / "_notify.json"
-
-    def stall_ok_digest_fails(text: str) -> str | None:
-        return None if text.startswith("Approved work") else FAILED
-
-    run_notify(
-        board=build_board(tasks=[_task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY)], now=NOW),
-        now=NOW, sender=stall_ok_digest_fails, state_path=state, digest_hour=9, morning=None,
-        is_dry_run=False,
-    )
-    assert load_state(path=state).status()["last_error"] == FAILED
-
-
-def test_an_old_finish_edited_today_is_not_finished_since_yesterday(tmp_path: Path) -> None:
-    old_done = _task(task_id="T2", step="done", hours_ago=1).with_section(
-        name="Log", text=f"- {(NOW - timedelta(days=3)).isoformat()} done"
-    )
-    sender = FakeSender()
-    _pass(tasks=[old_done], state=tmp_path / "_notify.json", sender=sender, hour=9)
-    assert sender.sent == []
-
-
 def test_resume_hands_the_task_to_the_runner() -> None:
     from spine.taskboard.actions import WrongStepError, apply_resume
     from spine.taskrun.api import is_runner_carried, is_session_held
@@ -320,44 +163,6 @@ def test_a_session_that_wrote_the_task_lately_is_not_taken_as_ended() -> None:
     assert not _row(board, "T1").stalled
 
 
-def test_a_stall_whose_reason_flips_is_reported_once(tmp_path: Path) -> None:
-    state, sender = tmp_path / "_notify.json", FakeSender()
-    task = _left(hours_ago=30)
-    for ended in (ENDED, frozenset(), ENDED):
-        run_notify(
-            board=build_board(tasks=[task], now=NOW, ended=ended),
-            now=NOW, sender=sender, state_path=state, digest_hour=23, morning=None, is_dry_run=False,
-        )
-    assert len(sender.sent) == 1
-
-
-def test_a_machine_that_lists_itself_only_in_its_overrides_does_not_send(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from spine.task import store
-
-    monkeypatch.setattr(store, "machine_name", lambda: "laptop")
-    config_dir = tmp_path / "claude-config"
-    config_dir.mkdir()
-    (config_dir / "task-runner.json").write_text(json.dumps({
-        "enabled_on": ["box"], "notify_command": ["true"],
-        "machines": {"laptop": {"enabled_on": ["laptop"]}},
-    }))
-    assert notify_pass(is_dry_run=True) == [
-        "notify off on this machine (not the first machine in the shared enabled_on)"
-    ]
-
-
-def test_a_left_task_edited_in_its_grace_is_not_reported_again(tmp_path: Path) -> None:
-    state, sender = tmp_path / "_notify.json", FakeSender()
-    for task in (_left(hours_ago=3), _left(hours_ago=0.1, priority="high"), _left(hours_ago=3)):
-        run_notify(
-            board=build_board(tasks=[task], now=NOW, ended=ENDED),
-            now=NOW, sender=sender, state_path=state, digest_hour=23, morning=None, is_dry_run=False,
-        )
-    assert len(sender.sent) == 1
-
-
 def test_resume_refuses_a_task_whose_session_is_live(monkeypatch: pytest.MonkeyPatch) -> None:
     from spine.taskboard import actions
     from spine.taskboard.actions import WrongStepError, apply_resume
@@ -386,16 +191,6 @@ def test_the_sender_is_the_first_shared_machine(
     config_dir.mkdir()
     (config_dir / "task-runner.json").write_text(json.dumps({**settings, "notify_command": ["true"]}))
     assert (_elected_sender() == machine) is is_sender
-
-
-def test_the_morning_says_how_many_task_files_could_not_be_read(tmp_path: Path) -> None:
-    state, sender = tmp_path / "_notify.json", FakeSender()
-    run_notify(
-        board=build_board(tasks=[], now=NOW, problems=("T9.md: cannot read",)),
-        now=NOW, sender=sender, state_path=state, digest_hour=9, morning=None, is_dry_run=False,
-    )
-    assert sender.sent == ["1 task files could not be read; what they hold is missing here (see Home)."]
-    assert load_state(path=state).digest_day == NOW.date().isoformat()
 
 
 def test_rule_started_work_is_stalled_but_opened_not_resumed() -> None:

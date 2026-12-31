@@ -1,18 +1,16 @@
-"""What was already sent to Chris, kept in `<tasks dir>/_notify.json` so every machine's board
-can show it: the stall each task was last reported for, the day of the last morning message,
-and the last send and the last failure."""
+"""How the daily message went, kept in `<tasks dir>/_notify.json` so every machine's board can
+show it: the day it was last sent for, the last send and the last failure."""
 
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..constants import NOTIFY_STATE_FILE_NAME
 from ..paths import tasks_dir
 
-KEY_REPORTED = "reported"
 KEY_DIGEST_DAY = "digest_day"
 KEY_LAST_SENT_AT = "last_sent_at"
 KEY_LAST_FAILED_AT = "last_failed_at"
@@ -23,9 +21,8 @@ TEMP_SUFFIX = ".tmp"
 
 @dataclass(frozen=True, slots=True)
 class NotifyState:
-    """`reported` maps a task id to the stall it was reported for (its `updated_at` then)."""
+    """The day the message was last settled for, and the last send and failure."""
 
-    reported: dict[str, str] = field(default_factory=dict)
     digest_day: str = ""
     last_sent_at: str = ""
     last_failed_at: str = ""
@@ -41,7 +38,6 @@ class NotifyState:
 
     def as_dict(self) -> dict[str, object]:
         return {
-            KEY_REPORTED: dict(sorted(self.reported.items())),
             KEY_DIGEST_DAY: self.digest_day,
             KEY_LAST_SENT_AT: self.last_sent_at,
             KEY_LAST_FAILED_AT: self.last_failed_at,
@@ -76,13 +72,7 @@ def load_state(*, path: Path) -> NotifyState:
         return NotifyState()
     if not isinstance(raw, dict):
         return NotifyState()
-    reported = raw.get(KEY_REPORTED)
     return NotifyState(
-        reported={
-            str(key): value for key, value in (reported or {}).items() if isinstance(value, str)
-        }
-        if isinstance(reported, dict)
-        else {},
         digest_day=_text(raw=raw, key=KEY_DIGEST_DAY),
         last_sent_at=_text(raw=raw, key=KEY_LAST_SENT_AT),
         last_failed_at=_text(raw=raw, key=KEY_LAST_FAILED_AT),

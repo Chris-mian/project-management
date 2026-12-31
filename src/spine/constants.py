@@ -673,8 +673,46 @@ NOTIFY_HOURS_IN_DAY = 24
 # A session silent this long is taken as ended: there is no session-end signal to read.
 TASK_STALL_SESSION_GONE_HOURS = 2
 NOTIFY_LOCK_FILE_NAME = "notify.lock"
-NOTIFY_STALL_LINES_MAX = 10
-NOTIFY_DIGEST_LINES_PER_PROJECT = 7
+# The daily message: how many tasks each part shows, and the milestone's progress bar.
+NOTIFY_NEEDS_MAX = 5
+NOTIFY_MOVING_MAX = 5
+NOTIFY_CLOSED_MAX = 10
+NOTIFY_WINDOW_HOURS = 24
+# What the log says when the daily pass closes a task; the last one's first word marks the finish.
+NOTIFY_CLOSED_WHY_EVENT = "closed by spine: its session reported it finished"
+NOTIFY_CLOSED_EVENT = "done"
+NOTIFY_CLOSED_COMMIT = "closed by spine, its session finished it"
+NOTIFY_NEEDS_TITLE = "NEEDS YOUR DECISION"
+NOTIFY_MOVING_TITLE = "MOVING, NOTHING TO DO"
+NOTIFY_CLOSED_TITLE = "CLOSED"
+NOTIFY_REOPEN_HINT = "Closed by mistake? Reopen it on the board."
+NOTIFY_BULLET = "• "
+NOTIFY_MORE_NOTE = "{count} more on the board."
+NOTIFY_UNREAD_NOTE = (
+    "{count} task files could not be read; what they hold is missing here (see Home)."
+)
+NOTIFY_NO_RECORD = "No progress is on record."
+# What a task asks when neither its file nor its note does, each with the suggested answer.
+NOTIFY_STOPPED_QUESTION = ("This stopped and nobody is on it. Pick it up again?", "yes")
+NOTIFY_FINISHED_QUESTION = ("This looks finished. Close it?", "yes")
+NOTIFY_CARD_QUESTION = ("The plan is ready. Start it?", "yes, if the plan on the board looks right")
+NOTIFY_REVIEW_QUESTION = ("The result is ready. Close it?", "yes, once you have looked at it")
+NOTIFY_DEFAULT_QUESTION = ("It waits for you. Keep it?", "yes, and say what comes next")
+NOTIFY_BAR_CELLS = 10
+NOTIFY_BAR_DONE = "▓"
+NOTIFY_BAR_LEFT = "░"
+# What each task's line says, one file per machine in the tasks dir: a session's transcript is
+# only on the machine it ran on.
+NOTES_FILE_PREFIX = "_notes-"
+NOTES_FILE_SUFFIX = ".json"
+NOTES_PER_PASS_MAX = 24
+# Stopped tasks are read every pass; the rest only from this long before the message is due.
+NOTES_LEAD_HOURS = 2
+NOTES_PARALLEL_CALLS = 4
+NOTES_LINE_MAX_CHARS = 160
+NOTES_TASK_TEXT_MAX_CHARS = 6000
+SESSION_TAIL_MESSAGES = 2
+SESSION_TAIL_MESSAGE_MAX_CHARS = 4000
 NOTIFY_ERROR_MAX_CHARS = 300
 NOTIFY_NO_PROJECT = "no project"
 TASK_UNMOVED_AFTER_DAYS = 7

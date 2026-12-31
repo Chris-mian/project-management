@@ -1,6 +1,7 @@
-"""Tell Chris about work without being asked: one message when approved work stalls, and one
-morning message a day. Only the machine the runner runs on sends (`enabled_on`), with the
-command the runner settings name in `notify_command`."""
+"""One message a day about the work: what needs an answer, what is moving, what closed.
+
+Every machine writes notes on its own sessions' tasks each pass. Only the machine the runner runs
+on sends (`enabled_on`), with the command the runner settings name in `notify_command`."""
 
 from __future__ import annotations
 
@@ -14,9 +15,11 @@ from typing import TYPE_CHECKING
 
 from ..cli import EXIT_OK
 from ..constants import NOTIFY_LOCK_FILE_NAME
-from .run import Morning, NotifyReport, run_notify
+from .daily import compose_message, refresh_notes
+from .fill import FillReport
+from .run import NotifyReport, is_digest_near, run_notify
 from .sender import command_sender
-from .state import notify_state_path
+from .state import load_state, notify_state_path
 
 if TYPE_CHECKING:
     from ..taskrun.config import RunnerConfig
@@ -25,31 +28,21 @@ __all__ = ["NotifyReport", "notify_pass", "register_subcommand", "run_notify"]
 
 OFF_NO_SETTINGS = "notify off: no runner settings"
 OFF_OTHER_MACHINE = "notify off on this machine (not the first machine in the shared enabled_on)"
+NOTHING = "nothing to send"
 BUSY = "notify: another pass is running on this machine"
 OFF_NO_COMMAND = "notify off: the runner settings name no notify_command"
-MORNING_MODULE = "spine.lead.briefing"
-MORNING_FUNCTION = "morning_briefing"
 
 
-def _morning() -> Morning | None:
-    """The lead's morning briefing when it is installed; None means the stalled-work digest."""
-    try:
-        module = __import__(MORNING_MODULE, fromlist=[MORNING_FUNCTION])
-    except ImportError:
-        return None
-    briefing = getattr(module, MORNING_FUNCTION, None)
-    if briefing is None:
-        return None
-    return lambda now: briefing(now=now)
-
-
-def _summary(*, report: NotifyReport, is_dry_run: bool) -> list[str]:
-    lines = []
-    for label, text in (("stall message", report.stall_text), ("morning", report.digest_text)):
-        if text:
-            lines.append(f"{label}{' (dry run)' if is_dry_run else ''}:\n{text}")
-    lines += [f"send failed: {failure}" for failure in report.failures]
-    return lines or ["nothing to send"]
+def _summary(*, report: NotifyReport, filled: FillReport, why_not: str) -> list[str]:
+    lines = [f"closed: {', '.join(filled.closed)}"] if filled.closed else []
+    lines += filled.problems
+    if report.text:
+        lines.append(f"message:\n{report.text}")
+    if report.failure:
+        lines.append(f"send failed: {report.failure}")
+    if why_not:
+        lines.append(why_not)
+    return lines or [NOTHING]
 
 
 @contextmanager
@@ -84,48 +77,72 @@ def _elected_sender() -> str:
     return names[0] if names else ""
 
 
-def _sender_config() -> tuple[RunnerConfig | None, str]:
-    """The runner settings when this machine is the one sender, else None and why not. The
-    sender is the first machine in `enabled_on`, so two listed machines never both send."""
-    from ..task.store import machine_name
+def _settings() -> tuple[RunnerConfig | None, str]:
+    """The runner settings, else None and why there are none."""
     from ..taskrun.config import RunnerConfigError, load_config
 
     try:
         config = load_config()
     except RunnerConfigError as problem:
         return None, f"notify off: {problem}"
-    if config is None:
-        return None, OFF_NO_SETTINGS
+    return config, "" if config is not None else OFF_NO_SETTINGS
+
+
+def _why_not_sender(*, config: RunnerConfig) -> str:
+    """Why this machine does not send; "" when it does. The sender is the first machine in
+    `enabled_on`, so two listed machines never both send."""
+    from ..task.store import machine_name
+
     if _elected_sender() != machine_name():
-        return None, OFF_OTHER_MACHINE
-    if not config.notify_command:
-        return None, OFF_NO_COMMAND
-    return config, ""
+        return OFF_OTHER_MACHINE
+    return "" if config.notify_command else OFF_NO_COMMAND
+
+
+def _filled(*, now: datetime, is_sender: bool, is_message_near: bool) -> FillReport:
+    """The notes pass; when it fails the message still goes out, from the notes on file."""
+    try:
+        return refresh_notes(now=now, is_sender=is_sender, is_message_near=is_message_near)
+    except Exception as failure:  # noqa: BLE001 - notes are extra; the message must be sent.
+        return FillReport(problems=(f"notes failed: {failure}",))
+
+
+def _send(*, config: RunnerConfig, now: datetime) -> NotifyReport:
+    """Send the day's message when it is due, and share the state it leaves."""
+    from ..task.sync import sync
+
+    report = run_notify(
+        compose=lambda: compose_message(now=now),
+        now=now,
+        sender=command_sender(command=config.notify_command),
+        state_path=notify_state_path(),
+        digest_hour=config.digest_hour,
+    )
+    if report.is_state_written:
+        sync(paths=(notify_state_path(),), message="notify: state", wait_seconds=0)
+    return report
 
 
 def notify_pass(*, is_dry_run: bool) -> list[str]:
-    """One pass where this machine is the sender; otherwise one line saying why not."""
-    from ..task.sync import sync
-    from ..taskboard.board import load_board
-
-    config, why_not = _sender_config()
+    """One pass: write this machine's notes, then send where this machine is the sender. A dry
+    run shows the message from the notes on file, on any machine."""
+    now = datetime.now().astimezone()
+    if is_dry_run:
+        return [compose_message(now=now) or NOTHING]
+    config, problem = _settings()
     if config is None:
-        return [why_not]
+        return [problem]
+    why_not = _why_not_sender(config=config)
+    state = load_state(path=notify_state_path())
     with _pass_lock() as is_held:
         if not is_held:
             return [BUSY]
-        report = run_notify(
-            board=load_board(),
-            now=datetime.now().astimezone(),
-            sender=command_sender(command=config.notify_command),
-            state_path=notify_state_path(),
-            digest_hour=config.digest_hour,
-            morning=_morning(),
-            is_dry_run=is_dry_run,
+        filled = _filled(
+            now=now,
+            is_sender=not why_not,
+            is_message_near=is_digest_near(now=now, hour=config.digest_hour, state=state),
         )
-    if report.is_state_written:
-        sync(paths=(notify_state_path(),), message="notify: state", wait_seconds=0)
-    return _summary(report=report, is_dry_run=is_dry_run)
+        report = NotifyReport() if why_not else _send(config=config, now=now)
+    return _summary(report=report, filled=filled, why_not=why_not)
 
 
 def _handle_run(args: argparse.Namespace) -> int:
@@ -137,11 +154,13 @@ def _handle_run(args: argparse.Namespace) -> int:
 def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     """Attach `spine notify` to the CLI."""
     parser = subparsers.add_parser(
-        "notify", help="Message Chris about stalled work and send the morning message."
+        "notify", help="Write notes on each task and send the daily message."
     )
     verbs = parser.add_subparsers(dest="notify_command", metavar="VERB")
     run_parser = verbs.add_parser("run", help="One pass: send what is due.")
     run_parser.add_argument(
-        "--dry-run", action="store_true", help="Print what would be sent; send and write nothing."
+        "--dry-run",
+        action="store_true",
+        help="Print the message as it stands; send and write nothing.",
     )
     run_parser.set_defaults(handler=_handle_run)

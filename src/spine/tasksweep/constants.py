@@ -41,6 +41,16 @@ PRIVILEGE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Line breaks and tabs as JSON writes them, once or more deeply quoted.
+ESCAPED_WHITESPACE_PATTERN = re.compile(r"\\+[nrt]")
+# Files a session keeps beside its transcript: pictures hold no text to check, and the text of
+# a document cannot be checked here. Everything else is read as text.
+PICTURE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+DOCUMENT_SUFFIXES = frozenset({".pdf", ".doc", ".docx"})
+# A record that may hold a document handed to the model. Data only labelled one matches too: a
+# session is better left unread than read by mistake.
+DOCUMENT_TYPE_PATTERN = re.compile(r'"type"\s*:\s*"document"')
+
 # Entrypoints of sessions without a person at the keyboard (`claude -p`, SDK scripts).
 HEADLESS_ENTRYPOINT_PREFIX = "sdk"
 # Entrypoints where a line with no `origin` (older transcripts) may still be typed by Chris.
