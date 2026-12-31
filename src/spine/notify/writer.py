@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -26,13 +27,19 @@ from ..constants import (
     CLASSIFIER_MODEL_ID,
     NOTES_LINE_MAX_CHARS,
     NOTES_TASK_TEXT_MAX_CHARS,
+    SESSION_TAIL_MESSAGE_MAX_CHARS,
 )
 from ..task.model import Task, render_task
-from ..tasksweep.finder import matching_span
 from ..tasksweep.transcripts import SessionTail
 from .notes import STATE_FINISHED, STATE_NEEDS_ANSWER, STATE_UNFINISHED, STATES, Note
 
-ANSWER_FIELDS = ("where", "state", "evidence", "question", "suggestion", "project", "milestone")
+ANSWER_FIELDS = (
+    "where", "state", "left", "evidence", "question", "suggestion", "project", "milestone"
+)
+# Where one sentence or line ends and the next begins.
+SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n+")
+SENTENCE_EDGES = " .!?。！？:-•#>"
+MARKUP = re.compile(r"[*_`]+")
 SYSTEM_PROMPT = (
     "You write one task's entry in a short daily message to a person who runs many tasks at once "
     + "and does not remember the details of this one. You get the task file, the last messages "
@@ -48,11 +55,14 @@ SYSTEM_PROMPT = (
     + "is delivered and nothing is left: no open pull request, no check still running, no "
     + "review or question still open. 'needs_answer' when the next move is a decision, answer "
     + "or review only that person can give. Otherwise 'unfinished'.\n"
-    + "evidence: for 'finished', the sentence from the session that says so, copied exactly; "
-    + "else empty.\n"
+    + "left: everything the session or the task file says is still missing, unchecked, "
+    + "blocked or waiting, 15 words at most. Empty only when nothing is.\n"
+    + "evidence: for 'finished', the whole sentence from the session's last message that says "
+    + "this task is delivered, copied exactly; else empty.\n"
     + "question: for 'needs_answer', the one thing to decide, as a question someone with no "
-    + "context can answer, 25 words at most. Keep the meaning of a question already in the "
-    + "task file. Else empty.\n"
+    + "context can answer, 25 words at most. Keep the meaning of a question still open "
+    + "('- [ ]') in the task file. One marked '- [x]' is settled: never ask it again. Else "
+    + "empty.\n"
     + "suggestion: the answer you recommend, 10 words at most; keep the task file's own "
     + "recommendation when it has one. Empty when question is empty.\n"
     + "project and milestone: the keys from the list whose work this is. Sharing a word is not "
@@ -111,19 +121,35 @@ def _line(*, answer: Mapping[str, object], name: str) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _is_in_session(*, sentence: str, tail: SessionTail | None) -> bool:
-    """The session said the sentence word for word, and its user has not written since."""
-    if tail is None or tail.is_user_last:
+def _sentences(*, text: str) -> list[str]:
+    """The text's sentences and lines, without markup, end punctuation or case."""
+    parts = (part.strip(SENTENCE_EDGES) for part in SENTENCE_BREAK.split(MARKUP.sub("", text)))
+    return [" ".join(part.split()).casefold() for part in parts if part]
+
+
+def _is_last_word(*, evidence: str, tail: SessionTail | None) -> bool:
+    """The evidence is one or more whole sentences of the session's last message, and nothing
+    happened in the session after it."""
+    if tail is None or not tail.is_last_word:
         return False
-    return any(matching_span(sentence=sentence, text=message) for message in tail.messages)
+    last = tail.messages[-1]
+    said = _sentences(text=last)
+    if len(last) >= SESSION_TAIL_MESSAGE_MAX_CHARS:
+        # The message was cut at its start, so its first sentence may be half of one.
+        said = said[1:]
+    quoted = _sentences(text=evidence)
+    return bool(quoted) and all(sentence in said for sentence in quoted)
 
 
 def _state(*, answer: Mapping[str, object], tail: SessionTail | None) -> str:
-    """The stated state, held to its proof: a quote for finished, a question for needs_answer."""
+    """The stated state, held to its proof: nothing left and a quote for finished, a question
+    for needs_answer."""
     state = answer.get("state")
     if state == STATE_FINISHED:
         evidence = str(answer.get("evidence") or "")
-        return STATE_FINISHED if _is_in_session(sentence=evidence, tail=tail) else STATE_UNFINISHED
+        is_proved = _is_last_word(evidence=evidence, tail=tail)
+        is_all_done = not _line(answer=answer, name="left")
+        return STATE_FINISHED if is_proved and is_all_done else STATE_UNFINISHED
     if state == STATE_NEEDS_ANSWER and _line(answer=answer, name="question"):
         return STATE_NEEDS_ANSWER
     return STATE_UNFINISHED

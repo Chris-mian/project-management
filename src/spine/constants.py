@@ -673,6 +673,10 @@ NOTIFY_NEEDS_MAX = 5
 NOTIFY_MOVING_MAX = 5
 NOTIFY_CLOSED_MAX = 10
 NOTIFY_WINDOW_HOURS = 24
+# What the log says when the daily pass closes a task; the last one's first word marks the finish.
+NOTIFY_CLOSED_WHY_EVENT = "closed by spine: its session reported it finished"
+NOTIFY_CLOSED_EVENT = "done"
+NOTIFY_CLOSED_COMMIT = "closed by spine, its session finished it"
 NOTIFY_BAR_CELLS = 10
 NOTIFY_BAR_DONE = "▓"
 NOTIFY_BAR_LEFT = "░"

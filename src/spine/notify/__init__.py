@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from ..cli import EXIT_OK
 from ..constants import NOTIFY_LOCK_FILE_NAME
 from .daily import compose_message, refresh_notes
+from .fill import FillReport
 from .run import NotifyReport, is_digest_near, run_notify
 from .sender import command_sender
 from .state import load_state, notify_state_path
@@ -32,8 +33,9 @@ BUSY = "notify: another pass is running on this machine"
 OFF_NO_COMMAND = "notify off: the runner settings name no notify_command"
 
 
-def _summary(*, report: NotifyReport, closed: Sequence[str], why_not: str) -> list[str]:
-    lines = [f"closed: {', '.join(closed)}"] if closed else []
+def _summary(*, report: NotifyReport, filled: FillReport, why_not: str) -> list[str]:
+    lines = [f"closed: {', '.join(filled.closed)}"] if filled.closed else []
+    lines += filled.problems
     if report.text:
         lines.append(f"message:\n{report.text}")
     if report.failure:
@@ -96,6 +98,14 @@ def _why_not_sender(*, config: RunnerConfig) -> str:
     return "" if config.notify_command else OFF_NO_COMMAND
 
 
+def _filled(*, now: datetime, is_sender: bool, is_message_near: bool) -> FillReport:
+    """The notes pass; when it fails the message still goes out, from the notes on file."""
+    try:
+        return refresh_notes(now=now, is_sender=is_sender, is_message_near=is_message_near)
+    except Exception as failure:  # noqa: BLE001 - notes are extra; the message must be sent.
+        return FillReport(problems=(f"notes failed: {failure}",))
+
+
 def _send(*, config: RunnerConfig, now: datetime) -> NotifyReport:
     """Send the day's message when it is due, and share the state it leaves."""
     from ..task.sync import sync
@@ -126,13 +136,13 @@ def notify_pass(*, is_dry_run: bool) -> list[str]:
     with _pass_lock() as is_held:
         if not is_held:
             return [BUSY]
-        closed = refresh_notes(
+        filled = _filled(
             now=now,
             is_sender=not why_not,
             is_message_near=is_digest_near(now=now, hour=config.digest_hour, state=state),
         )
         report = NotifyReport() if why_not else _send(config=config, now=now)
-    return _summary(report=report, closed=closed, why_not=why_not)
+    return _summary(report=report, filled=filled, why_not=why_not)
 
 
 def _handle_run(args: argparse.Namespace) -> int:

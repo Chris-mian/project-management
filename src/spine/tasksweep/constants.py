@@ -41,6 +41,11 @@ PRIVILEGE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Line breaks and tabs as JSON writes them, once or more deeply quoted.
+ESCAPED_WHITESPACE_PATTERN = re.compile(r"\\+[nrt]")
+# Files a session keeps beside its transcript that can hold text it read.
+SESSION_RECORD_SUFFIXES = frozenset({".jsonl", ".json", ".txt", ".md"})
+
 # Entrypoints of sessions without a person at the keyboard (`claude -p`, SDK scripts).
 HEADLESS_ENTRYPOINT_PREFIX = "sdk"
 # Entrypoints where a line with no `origin` (older transcripts) may still be typed by Chris.

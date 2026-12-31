@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from ..constants import NOTES_FILE_PREFIX, NOTES_FILE_SUFFIX
 from ..paths import tasks_dir
+from ..task.decision_briefs import briefs_of
+from ..task.model import Task
 
 STATE_FINISHED = "finished"
 STATE_NEEDS_ANSWER = "needs_answer"
@@ -37,6 +40,18 @@ class Note:
     task_updated_at: str = ""
     session_said_at: str = ""
     written_at: str = ""
+
+
+def _words(*, text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.casefold()))
+
+
+def is_asking(*, note: Note | None, task: Task) -> bool:
+    """The note asks something the task file does not already hold an answer to."""
+    if note is None or note.state != STATE_NEEDS_ANSWER:
+        return False
+    answered = {_words(text=brief.question) for brief in briefs_of(task=task) if brief.answered}
+    return _words(text=note.question) not in answered
 
 
 def notes_path(*, machine: str) -> Path:

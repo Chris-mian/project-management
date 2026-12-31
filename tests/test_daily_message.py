@@ -14,12 +14,12 @@ from spine.classify.client import ModelUnavailableError
 from spine.constants import TASK_SECTION_NEEDS_YOU, TASK_SECTION_RESULT
 from spine.model import Doc, DocKind, Project, ReadWhen
 from spine.notify import notify_pass
-from spine.notify.fill import fill_notes
+from spine.notify.fill import FillReport, fill_notes
 from spine.notify.message import NO_RECORD, STOPPED_QUESTION, daily_message
 from spine.notify.notes import Note, all_notes, load_notes, notes_path, save_notes
 from spine.notify.places import Atlas, progress_bar
 from spine.notify.run import is_digest_near, run_notify
-from spine.notify.select import select
+from spine.notify.select import Selection, select
 from spine.notify.state import NotifyState, load_state
 from spine.notify.writer import ModelNoteWriter, PlanChoice, parse_note
 from spine.plan import plan_in
@@ -125,7 +125,8 @@ def test_a_line_shows_its_project_milestone_bar_and_plain_words() -> None:
         "",
         "CLOSED (1)",
         "",
-        "• Relay: People can switch. (T3)",
+        "Relay · no milestone",
+        "• People can switch. (T3)",
         "",
         "Closed by mistake? Reopen it on the board.",
     ]
@@ -156,6 +157,29 @@ def test_a_question_on_the_task_is_asked_with_its_recommendation() -> None:
     line = "- [ ] Which store? ¦ id: b1a2b3c4d ¦ rec: SQLite ¦ options: SQLite | files"
     task = _task(task_id="T1", step="needs_you").with_section(name=TASK_SECTION_NEEDS_YOU, text=line)
     assert "→ Which store? Suggested: SQLite" in _message(tasks=[task])
+
+
+def test_work_whose_note_asks_a_question_is_a_decision_not_moving(tmp_path: Path) -> None:
+    task = _task(task_id="T1", step="working")
+    stamp = datetime.now().astimezone().isoformat()
+    store = _store(tasks=[task.with_fields(fields={"updated_at": stamp})])
+    asks = Note(
+        where="Half built.", state="needs_answer", question="Use the new store?", task_updated_at=stamp
+    )
+    save_notes(path=notes_path(machine="box"), notes={"T1": asks})
+    (text,) = notify_pass(is_dry_run=True)
+    assert text.startswith("NEEDS YOUR DECISION (1)") and "→ Use the new store?" in text
+    assert "MOVING" not in text and store.get(task_id="T1") is not None
+
+
+def test_a_question_already_answered_on_the_task_is_not_asked_again() -> None:
+    line = "- [x] Ship today? ¦ id: b1a2b3c4d — answer: yes"
+    task = _task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY).with_section(
+        name=TASK_SECTION_NEEDS_YOU, text=line
+    )
+    note = Note(where="Built.", state="needs_answer", question="Ship today?")
+    text = _message(tasks=[task], notes={"T1": note})
+    assert "Ship today" not in text and STOPPED_QUESTION in text
 
 
 def test_a_guessed_place_says_so_and_an_unknown_one_is_no_project() -> None:
@@ -203,11 +227,12 @@ def test_a_finished_milestone_is_not_offered_as_a_guess() -> None:
 # ---- the note writer --------------------------------------------------------------------------
 
 CHOICES = (PlanChoice(slug=SLUG, name="Relay", milestones=(("milestone-1", "One switch"),)),)
-TAIL = SessionTail(messages=(f"Done. {FINISHED_SENTENCE}",), said_at=NOW, is_user_last=False)
+TAIL = SessionTail(messages=(f"Done. {FINISHED_SENTENCE}",), said_at=NOW, is_last_word=True)
 
 
 def _payload(**fields: str) -> str:
-    answer = dict.fromkeys(("evidence", "question", "suggestion", "project", "milestone"), "")
+    names = ("left", "evidence", "question", "suggestion", "project", "milestone")
+    answer = dict.fromkeys(names, "")
     return json.dumps({**answer, "where": "Pages are live.", "state": "unfinished", **fields})
 
 
@@ -218,9 +243,29 @@ def test_finished_needs_the_sessions_own_words_said_last() -> None:
     assert parse_note(payload=invented, tail=TAIL, choices=CHOICES).state == "unfinished"
     empty = _payload(state="finished")
     assert parse_note(payload=empty, tail=TAIL, choices=CHOICES).state == "unfinished"
-    answered = replace(TAIL, is_user_last=True)
-    assert parse_note(payload=payload, tail=answered, choices=CHOICES).state == "unfinished"
+    resumed = replace(TAIL, is_last_word=False)
+    assert parse_note(payload=payload, tail=resumed, choices=CHOICES).state == "unfinished"
     assert parse_note(payload=payload, tail=None, choices=CHOICES).state == "unfinished"
+    leftover = _payload(state="finished", evidence=FINISHED_SENTENCE, left="the audit log")
+    assert parse_note(payload=leftover, tail=TAIL, choices=CHOICES).state == "unfinished"
+
+
+@pytest.mark.parametrize(
+    ("messages", "evidence", "state"),
+    [
+        (("The exporter is live, but audit logging is missing.",), "The exporter is live", "unfinished"),
+        (("The exporter is live.", "It broke again."), "The exporter is live.", "unfinished"),
+        (("Summary:\n- **The exporter is live**\n",), "The exporter is live.", "finished"),
+        (("x" * 4000 + " is live. Bye.",), "x" * 4000 + " is live.", "unfinished"),
+    ],
+    ids=["half a sentence", "an earlier message", "a whole line", "a cut sentence"],
+)
+def test_the_proof_is_a_whole_sentence_of_the_last_message(
+    messages: tuple[str, ...], evidence: str, state: str
+) -> None:
+    tail = replace(TAIL, messages=messages)
+    payload = _payload(state="finished", evidence=evidence)
+    assert parse_note(payload=payload, tail=tail, choices=CHOICES).state == state
 
 
 def test_a_place_that_was_not_offered_is_dropped() -> None:
@@ -255,7 +300,14 @@ def test_the_writer_sends_the_task_and_the_session_words() -> None:
 # ---- the session's last words -----------------------------------------------------------------
 
 
-def _transcript(*, tmp_path: Path, lines: list[tuple[str, str]], folder: str = "-Users-x-dev") -> None:
+def _transcript(
+    *,
+    tmp_path: Path,
+    lines: list[tuple[str, str]],
+    folder: str = "-Users-x-dev",
+    block: str = "text",
+) -> None:
+    """A session's file; `block` is the kind of its last entry's content."""
     home = tmp_path / "transcripts" / folder
     home.mkdir(parents=True, exist_ok=True)
     entries = [
@@ -267,16 +319,48 @@ def _transcript(*, tmp_path: Path, lines: list[tuple[str, str]], folder: str = "
         }
         for n, (who, text) in enumerate(lines)
     ]
+    entries[-1]["message"]["content"][0]["type"] = block
     (home / f"{SESSION}.jsonl").write_text("\n".join(json.dumps(entry) for entry in entries))
 
 
 def test_the_tail_is_the_agents_last_messages_and_who_spoke_last(tmp_path: Path) -> None:
     _transcript(tmp_path=tmp_path, lines=[("assistant", "a"), ("assistant", "b"), ("assistant", "c")])
     tail = session_tail(session_id=SESSION)
-    assert tail is not None and tail.messages == ("b", "c") and not tail.is_user_last
+    assert tail is not None and tail.messages == ("b", "c") and tail.is_last_word
     _transcript(tmp_path=tmp_path, lines=[("assistant", "a"), ("user", "one more thing")])
     tail = session_tail(session_id=SESSION)
-    assert tail is not None and tail.is_user_last
+    assert tail is not None and not tail.is_last_word
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "a"), ("assistant", "ls")], block="tool_use")
+    tail = session_tail(session_id=SESSION)
+    assert tail is not None and tail.messages == ("a",) and not tail.is_last_word
+
+
+@pytest.mark.parametrize("record", ["subagents/agent-1.jsonl", "tool-results/memo.txt"])
+def test_a_stamp_in_what_the_session_read_keeps_it_unread(tmp_path: Path, record: str) -> None:
+    lines = [("user", "Title\nATTORNEY-CLIENT\nPRIVILEGED\nmemo"), ("assistant", "ok")]
+    _transcript(tmp_path=tmp_path, lines=lines[::-1], block="tool_result")
+    assert session_tail(session_id=SESSION) is None
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "ok")])
+    assert session_tail(session_id=SESSION) is not None
+    beside = tmp_path / "transcripts" / "-Users-x-dev" / SESSION / record
+    beside.parent.mkdir(parents=True)
+    beside.write_text("PRIVILEGED & CONFIDENTIAL")
+    assert session_tail(session_id=SESSION) is None
+
+
+def test_a_session_that_cannot_be_read_to_its_end_has_no_tail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from spine.tasksweep import transcripts
+
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "a"), ("assistant", "b")])
+
+    def broken(*, path: Path):
+        yield path.read_text().splitlines()[0]
+        raise OSError("disk went away")
+
+    monkeypatch.setattr(transcripts, "_unstamped_lines", broken)
+    assert session_tail(session_id=SESSION) is None
 
 
 def test_a_stamped_or_excluded_session_is_never_read(tmp_path: Path) -> None:
@@ -315,10 +399,17 @@ def _store(*, tasks: list[Task]) -> TaskStore:
     return TaskStore()
 
 
-def _fill(*, store: TaskStore, writer: FakeWriter, is_sender: bool = True, is_near: bool = True):
+def _fill(
+    *,
+    store: TaskStore,
+    writer: FakeWriter,
+    is_sender: bool = True,
+    is_near: bool = True,
+    selection: Selection | None = None,
+) -> FillReport:
     return fill_notes(
         store=store,
-        selection=_selection(tasks=list(store.all())),
+        selection=selection or _selection(tasks=list(store.all())),
         machine="box",
         is_sender=is_sender,
         is_message_near=is_near,
@@ -340,7 +431,7 @@ FINISHED = Note(where="Pages are live.", state="finished")
 def test_a_stopped_task_its_session_finished_is_closed_with_what_it_delivered(tmp_path: Path) -> None:
     _transcript(tmp_path=tmp_path, lines=[("assistant", FINISHED_SENTENCE)])
     store = _store(tasks=[_stopped()])
-    _, closed = _fill(store=store, writer=FakeWriter(note=FINISHED))
+    closed = _fill(store=store, writer=FakeWriter(note=FINISHED)).closed
     task = store.get(task_id="T1")
     assert closed == ("T1",) and task is not None and task.step == "done"
     assert task.section(name=TASK_SECTION_RESULT).strip() == "Pages are live."
@@ -362,7 +453,7 @@ def test_a_stopped_task_its_session_finished_is_closed_with_what_it_delivered(tm
 def test_a_task_with_something_open_is_not_closed(tmp_path: Path, task: Task) -> None:
     _transcript(tmp_path=tmp_path, lines=[("assistant", FINISHED_SENTENCE)])
     store = _store(tasks=[task])
-    _, closed = _fill(store=store, writer=FakeWriter(note=FINISHED))
+    closed = _fill(store=store, writer=FakeWriter(note=FINISHED)).closed
     kept = store.get(task_id="T1")
     assert closed == () and kept is not None and kept.step == "working"
 
@@ -376,9 +467,74 @@ def test_a_task_that_changed_while_its_note_was_written_is_not_closed(tmp_path: 
             store.update(task_id="T1", priority="high")
             return super().write(task=task, tail=tail, choices=choices)
 
-    _, closed = _fill(store=store, writer=EditingWriter(note=FINISHED))
+    closed = _fill(store=store, writer=EditingWriter(note=FINISHED)).closed
     kept = store.get(task_id="T1")
     assert closed == () and kept is not None and kept.step == "working"
+
+
+def test_a_pull_request_recorded_after_the_board_was_read_keeps_the_task_open(tmp_path: Path) -> None:
+    _transcript(tmp_path=tmp_path, lines=[("assistant", FINISHED_SENTENCE)])
+    store = _store(tasks=[_stopped()])
+    selection = _selection(tasks=list(store.all()))
+    store.update(task_id="T1", pr="123")
+    closed = _fill(store=store, writer=FakeWriter(note=FINISHED), selection=selection).closed
+    kept = store.get(task_id="T1")
+    assert closed == () and kept is not None and kept.step == "working"
+
+
+@pytest.mark.parametrize("after", [[("user", "one more thing")], None], ids=["resumed", "unreadable"])
+def test_a_finish_on_file_does_not_close_once_its_session_moved_or_is_gone(
+    tmp_path: Path, after: list[tuple[str, str]] | None
+) -> None:
+    said = [("assistant", FINISHED_SENTENCE)]
+    _transcript(tmp_path=tmp_path, lines=said)
+    task = _stopped()
+    tail = session_tail(session_id=SESSION)
+    assert tail is not None
+    on_file = replace(
+        FINISHED, task_updated_at=task.updated_at, session_said_at=tail.said_at.isoformat()
+    )
+    save_notes(path=notes_path(machine="box"), notes={"T1": on_file})
+    if after is None:
+        (tmp_path / "transcripts" / "-Users-x-dev" / f"{SESSION}.jsonl").unlink()
+    else:
+        _transcript(tmp_path=tmp_path, lines=[*said, *after])
+    store = _store(tasks=[task])
+    assert _fill(store=store, writer=FakeWriter()).closed == ()
+    assert "T1" not in load_notes(path=notes_path(machine="box")) or after is not None
+
+
+def test_a_session_someone_is_in_or_that_owns_two_tasks_closes_neither(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from spine.notify import close
+
+    _transcript(tmp_path=tmp_path, lines=[("assistant", FINISHED_SENTENCE)])
+    other = _task(task_id="T2", step="working", hours_ago=30, go_by=GO_BY, owner=f"box:{SESSION}")
+    store = _store(tasks=[_stopped(), other])
+    assert _fill(store=store, writer=FakeWriter(note=FINISHED)).closed == ()
+    store.update(task_id="T2", owner="")
+    monkeypatch.setattr(close, "live_sessions", lambda *, now: frozenset({SESSION}))
+    assert _fill(store=store, writer=FakeWriter(note=FINISHED)).closed == ()
+    monkeypatch.setattr(close, "live_sessions", lambda *, now: frozenset())
+    assert _fill(store=store, writer=FakeWriter(note=FINISHED)).closed == ("T1",)
+
+
+def test_a_task_that_cannot_be_edited_is_reported_and_the_rest_go_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from spine.task.model import TaskParseError
+
+    _transcript(tmp_path=tmp_path, lines=[("assistant", FINISHED_SENTENCE)])
+    store = _store(tasks=[_stopped()])
+
+    def broken(**_: object) -> Task:
+        raise TaskParseError(source="T1.md", line_number=None, problem="no front matter")
+
+    monkeypatch.setattr(store, "edit", broken)
+    report = _fill(store=store, writer=FakeWriter(note=FINISHED))
+    assert report.closed == () and report.problems[0].startswith("T1 not closed: ")
+    assert report.is_written
 
 
 def test_a_note_is_written_once_until_the_task_or_its_session_moves(tmp_path: Path) -> None:
@@ -416,7 +572,7 @@ def test_until_the_message_is_near_only_stopped_tasks_are_read() -> None:
 
 def test_a_model_failure_leaves_no_note_and_changes_nothing() -> None:
     store = _store(tasks=[_stopped()])
-    assert _fill(store=store, writer=FakeWriter()) == (False, ())
+    assert _fill(store=store, writer=FakeWriter()) == FillReport()
     assert load_notes(path=notes_path(machine="box")) == {}
 
 
@@ -507,6 +663,27 @@ def test_a_machine_that_is_not_the_sender_does_not_send(
     assert notify_pass(is_dry_run=False) == [
         "notify off on this machine (not the first machine in the shared enabled_on)"
     ]
+
+
+def test_a_broken_notes_pass_still_sends_the_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from spine import notify
+    from spine.task import store
+
+    monkeypatch.setattr(store, "machine_name", lambda: "box")
+    config_dir = tmp_path / "claude-config"
+    config_dir.mkdir()
+    settings = {"enabled_on": ["box"], "notify_command": ["true"], "digest_hour": 0}
+    (config_dir / "task-runner.json").write_text(json.dumps(settings))
+    _store(tasks=[_task(task_id="T1", step="needs_you")])
+
+    def broken(**_: object) -> FillReport:
+        raise RuntimeError("no disk")
+
+    monkeypatch.setattr(notify, "refresh_notes", broken)
+    problem, message = notify_pass(is_dry_run=False)
+    assert problem == "notes failed: no disk" and "(T1)" in message
 
 
 def test_a_dry_run_prints_the_message_and_writes_nothing(tmp_path: Path) -> None:

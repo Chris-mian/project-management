@@ -221,8 +221,13 @@ one level deep), and its `"repos"` merges per repository, so a machine can chang
 `spine notify run` runs every hour on each machine. It reads the last messages of the sessions
 that own stopped tasks and writes one plain line per task, with the project and milestone it
 belongs to, into `_notes-<machine>.json` in the tasks folder. Two hours before the message is due
-it does the same for the tasks being worked on. A stopped task is closed when its own session said,
-as its last word, that everything is delivered, and no pull request or required question is open.
+it does the same for the tasks being worked on. A session is left unread when a privilege stamp
+stands anywhere in its records, tool output and subagent transcripts included.
+
+A stopped task is closed when a whole sentence of its session's last message says it is delivered,
+the note lists nothing left, nothing happened in that session since, and nobody is in it. It stays
+open when the session owns another open task, or a pull request or a required question is on file;
+`spine taskfresh run` closes a task whose pull request merged.
 
 Once a day, from `digest_hour`, the first machine in `enabled_on` sends one message through
 `notify_command`: what needs a decision (each with a question), what is moving, and what closed.

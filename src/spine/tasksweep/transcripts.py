@@ -24,6 +24,7 @@ from .constants import (
     DEFAULT_CLAUDE_PROJECTS_DIR,
     DURATION_PATTERN,
     DURATION_UNIT_SECONDS,
+    ESCAPED_WHITESPACE_PATTERN,
     HEADLESS_ENTRYPOINT_PREFIX,
     HUMAN_ORIGIN_KIND,
     INTERACTIVE_ENTRYPOINTS,
@@ -33,6 +34,7 @@ from .constants import (
     PERSONAL_FOLDER_PREFIX,
     PRIVILEGE_PATTERN,
     SCRATCH_FOLDER_MARKER,
+    SESSION_RECORD_SUFFIXES,
     SPINE_CLAUDE_PROJECTS_DIR_ENV_VAR,
     SPLICED_BLOCK_PATTERN,
     SUBAGENTS_DIR_NAME,
@@ -48,6 +50,10 @@ ALREADY_CAPTURED_PREFIXES: tuple[str, ...] = (
     *TASK_PROMPT_CAPTURE_PREFIXES,
     TASK_PROMPT_FEEDBACK_PREFIX,
 )
+
+
+class StampedSessionError(Exception):
+    """A privilege stamp stands somewhere in what the session read or wrote."""
 
 
 class InvalidDurationError(ValueError):
@@ -76,11 +82,12 @@ class SessionMessages:
 
 @dataclass(frozen=True, slots=True)
 class SessionTail:
-    """The last things a session's agent said, and whether its user has written since."""
+    """The last things a session's agent said, and whether anything happened after them: a
+    message to it, or a tool it ran."""
 
     messages: tuple[str, ...]
     said_at: datetime
-    is_user_last: bool
+    is_last_word: bool
 
 
 def parse_duration(*, text: str) -> timedelta:
@@ -128,18 +135,33 @@ def transcript_files(*, root: Path, since: datetime) -> tuple[Path, ...]:
     return tuple(path for _, path in sorted(found))
 
 
+def _entry(*, line: str) -> dict[str, object] | None:
+    try:
+        entry = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
 def _entries(*, path: Path) -> Iterator[dict[str, object]]:
     try:
         with path.open(encoding="utf-8", errors="replace") as handle:
             for line in handle:
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(entry, dict):
+                entry = _entry(line=line)
+                if entry is not None:
                     yield entry
     except OSError:
         return
+
+
+def _unstamped_lines(*, path: Path) -> Iterator[str]:
+    """The file's lines; raises StampedSessionError at a stamp, and OSError when the file
+    cannot be read to its end."""
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            if has_privilege_stamp(text=ESCAPED_WHITESPACE_PATTERN.sub(" ", line)):
+                raise StampedSessionError(path.stem)
+            yield line
 
 
 def _raw_text(*, content: object) -> str | None:
@@ -262,29 +284,47 @@ def _spoken(*, entry: dict[str, object]) -> str:
     return (text or "").strip()
 
 
+def _side_records(*, path: Path) -> Iterator[Path]:
+    """What the session keeps beside its transcript: subagent transcripts and long tool output."""
+    for record in sorted(path.with_suffix("").rglob("*")):
+        if record.suffix in SESSION_RECORD_SUFFIXES and record.is_file():
+            yield record
+
+
+def _is_turn(*, entry: dict[str, object]) -> bool:
+    """A message or a tool step of the session itself, not of the harness or a subagent."""
+    is_aside = entry.get("isSidechain") or entry.get("isMeta")
+    return not is_aside and entry.get("type") in (USER_ENTRY_TYPE, ASSISTANT_ENTRY_TYPE)
+
+
+def _read_tail(*, path: Path) -> SessionTail | None:
+    kept: deque[str] = deque(maxlen=SESSION_TAIL_MESSAGES)
+    said_at: datetime | None = None
+    is_last_word = False
+    for line in _unstamped_lines(path=path):
+        entry = _entry(line=line)
+        if entry is None or not _is_turn(entry=entry):
+            continue
+        text = _spoken(entry=entry) if entry.get("type") == ASSISTANT_ENTRY_TYPE else ""
+        is_last_word = bool(text)
+        if text:
+            kept.append(text[-SESSION_TAIL_MESSAGE_MAX_CHARS:])
+            said_at = _said_at(entry=entry)
+    if not kept or said_at is None:
+        return None
+    return SessionTail(messages=tuple(kept), said_at=said_at, is_last_word=is_last_word)
+
+
 def session_tail(*, session_id: str) -> SessionTail | None:
-    """The agent's last messages in the session; None when the transcript is not here, holds
-    none, or carries a privilege stamp anywhere in what either side said."""
+    """The agent's last messages in the session; None when the transcript is not here, cannot be
+    read whole, holds none, or a privilege stamp stands anywhere in the session's records: in a
+    message, a tool's output or a subagent's transcript."""
     path = _session_file(session_id=session_id)
     if path is None:
         return None
-    kept: deque[str] = deque(maxlen=SESSION_TAIL_MESSAGES)
-    said_at: datetime | None = None
-    is_user_last = False
-    entrypoint = ""
-    for entry in _entries(path=path):
-        entrypoint = entrypoint or str(entry.get("entrypoint") or "")
-        text = _spoken(entry=entry)
-        if not text:
-            continue
-        if has_privilege_stamp(text=text):
-            return None
-        if entry.get("type") == ASSISTANT_ENTRY_TYPE:
-            kept.append(text[-SESSION_TAIL_MESSAGE_MAX_CHARS:])
-            said_at = _said_at(entry=entry) or said_at
-            is_user_last = False
-        elif _is_typed_by_chris(entry=entry, entrypoint=entrypoint):
-            is_user_last = True
-    if not kept or said_at is None:
+    try:
+        for record in _side_records(path=path):
+            deque(_unstamped_lines(path=record), maxlen=0)
+        return _read_tail(path=path)
+    except (OSError, StampedSessionError):
         return None
-    return SessionTail(messages=tuple(kept), said_at=said_at, is_user_last=is_user_last)

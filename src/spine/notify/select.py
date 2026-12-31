@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -41,15 +41,22 @@ def _pressing(row: BoardRow) -> tuple[str, int, bool]:
     return (row.due or NO_DUE_DATE, rank, not row.stalled)
 
 
-def select(*, rows: Sequence[BoardRow], now: datetime) -> Selection:
-    """Waiting on Chris or stopped; being worked on; finished in the last day."""
+def select(
+    *, rows: Sequence[BoardRow], now: datetime, asking: Collection[str] = ()
+) -> Selection:
+    """Waiting on the reader or stopped; being worked on; finished in the last day. `asking`
+    holds the tasks whose note asks a question, whatever step they are at."""
+
+    def is_waiting(row: BoardRow) -> bool:
+        return row.waiting_on_you or row.stalled or row.task_id in asking
+
     newest = sorted(rows, key=lambda row: row.updated_at, reverse=True)
     still_open = [row for row in newest if row.step not in TASK_CLOSED_STEPS]
-    needs = [row for row in still_open if row.waiting_on_you or row.stalled]
+    needs = [row for row in still_open if is_waiting(row)]
     moving = [
         row
         for row in still_open
-        if not (row.waiting_on_you or row.stalled)
+        if not is_waiting(row)
         and row.step in MOVING_STEPS
         and _is_recent(stamp=row.updated_at, now=now)
     ]
