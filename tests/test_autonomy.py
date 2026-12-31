@@ -1020,3 +1020,18 @@ def test_a_done_after_the_owners_own_start_stands_against_a_reopen(
     _merge_into_store(task_id=task_id, base=base, ours=ours, theirs=theirs)
     _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
     assert _stored(task_id=task_id).step == "done"
+
+
+def test_a_session_bound_while_the_run_worked_keeps_the_result_open(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert main(["task", "start", "--id", task_id, "--session", "attached-session"]) == 0
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "Found it.", "questions": []},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step != "done"

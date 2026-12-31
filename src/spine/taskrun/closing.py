@@ -89,7 +89,7 @@ def close_refusal(*, task: Task, autonomy: Autonomy, now: datetime) -> str:
     """Empty when the rule closes this task's result now; otherwise why it stays open."""
     if task.step != TASK_STEP_IN_REVIEW or task.pr or open_briefs(task=task) or unread(task=task):
         return "it is not a quiet result with nothing open"
-    if has_new_claim(task=task):
+    if has_new_claim(task=task) or task.owner:
         return "a session has taken the task"
     refusal = rule_resume_refusal(task=task, autonomy=autonomy, now=now)
     if refusal or autonomy.rule is None:
