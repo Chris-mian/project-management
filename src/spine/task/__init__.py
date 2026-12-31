@@ -315,6 +315,15 @@ def _handle_card(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _without_rule_close(*, task: Task) -> dict[str, object]:
+    """Fields that drop a close by rule and its record, for a step set by hand: the rule never
+    closes what a person moved."""
+    from ..taskrun.constants import FIELD_CLOSED_BY, FIELD_CLOSED_RESULT, FIELD_RULE_RESULT
+
+    keys = (FIELD_RULE_RESULT, FIELD_CLOSED_BY, FIELD_CLOSED_RESULT)
+    return {key: "" for key in keys if task.field(key=key)}
+
+
 def settled_fields(*, step: str) -> dict[str, object]:
     """Fields the owner's own move to `step` writes: a Done or Drop is recorded as his, so a
     close by rule never overrides it, and a move back to saved clears the old go."""
@@ -401,6 +410,8 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
         task = task.with_fields(fields=settled_fields(step=args.step))
     if args.step == TASK_STEP_SAVED:
         task = task.with_fields(fields=back_to_saved(step=args.step))
+    if args.step is not None and args.step not in (TASK_STEP_DONE, TASK_STEP_DROPPED):
+        task = task.with_fields(fields=_without_rule_close(task=task))
     if args.step == TASK_STEP_NEEDS_YOU and task.open_question_count == 0:
         raise InvalidTaskValueError(NEEDS_YOU_WITHOUT_QUESTION.format(task_id=task.task_id))
     if was_done and task.step == TASK_STEP_DONE:

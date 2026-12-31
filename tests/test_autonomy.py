@@ -1117,3 +1117,18 @@ def test_a_reply_reopens_a_rule_closed_task_even_with_the_runner_off(tmp_path: P
     assert _stored(task_id=task_id).step == "done"
     assert main(["task", "say", "--id", task_id, "--text", "The totals are wrong."]) == 0
     assert _stored(task_id=task_id).step == "in_review"
+
+
+def test_a_task_moved_back_to_review_by_hand_is_not_closed_again(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "done"
+    assert (
+        main(
+            ["task", "step", "--id", task_id, "--step", "in_review", "--missing", "Verify totals."]
+        )
+        == 0
+    )
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "in_review"
