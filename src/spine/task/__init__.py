@@ -249,12 +249,11 @@ def _claimed(*, task: Task) -> Task:
 def _apply_start(*, task: Task, updates: dict[str, str], session_id: str) -> Task:
     """Owner and flags; step becomes working unless the task is big with no go yet. A session
     starting a task drops any earlier owner close, so it is not restored over the session."""
-    from ..taskrun.constants import FIELD_OWNER_CLOSED, FIELD_REOPEN_SAW
+    from ..taskrun.constants import FIELD_OWNER_CLOSED
 
     task = _claimed(task=task).with_fields(fields=updates)
-    stale = {key: "" for key in (FIELD_OWNER_CLOSED, FIELD_REOPEN_SAW) if task.field(key=key)}
-    if stale:
-        task = task.with_fields(fields=stale)
+    if task.field(key=FIELD_OWNER_CLOSED):
+        task = task.with_fields(fields={FIELD_OWNER_CLOSED: ""})
     if not (task.size == TASK_SIZE_BIG and not task.go_by):
         task = task.with_fields(fields={"step": TASK_STEP_WORKING})
     return task.with_log_entry(event=f"started by session {session_id}")
@@ -316,22 +315,14 @@ def _handle_card(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def settled_fields(*, step: str, claim: str = "") -> dict[str, object]:
+def settled_fields(*, step: str) -> dict[str, object]:
     """Fields the owner's own move to `step` writes: a Done or Drop is recorded as his, so a
     close by rule never overrides it, and a move back to saved clears the old go."""
-    from ..taskrun.constants import (
-        FIELD_CLOSED_BY,
-        FIELD_OWNER_CLOSED,
-        NO_CLAIM,
-        OWNER_CLOSED_TEMPLATE,
-    )
+    from ..taskrun.constants import FIELD_CLOSED_BY, FIELD_OWNER_CLOSED, OWNER_CLOSED_TEMPLATE
 
     if step in (TASK_STEP_DONE, TASK_STEP_DROPPED):
-        claim_id = claim.rpartition(" ")[2] or NO_CLAIM
         return {
-            FIELD_OWNER_CLOSED: OWNER_CLOSED_TEMPLATE.format(
-                step=step, at=now_stamp(), claim=claim_id
-            ),
+            FIELD_OWNER_CLOSED: OWNER_CLOSED_TEMPLATE.format(step=step, at=now_stamp()),
             FIELD_CLOSED_BY: "",
         }
     return back_to_saved(step=step)
@@ -402,9 +393,7 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
     if args.step == TASK_STEP_DROPPED or (
         args.step == TASK_STEP_DONE and (not was_done or task.field(key="closed_by"))
     ):
-        task = task.with_fields(
-            fields=settled_fields(step=args.step, claim=task.field(key=FIELD_CLAIM))
-        )
+        task = task.with_fields(fields=settled_fields(step=args.step))
     if args.step == TASK_STEP_SAVED:
         task = task.with_fields(fields=back_to_saved(step=args.step))
     if args.step == TASK_STEP_NEEDS_YOU and task.open_question_count == 0:
@@ -586,7 +575,7 @@ def _settle(
         if step == TASK_STEP_DONE:
             check_no_required_open(task=task, action="done")
         fields = {"step": step, "owner": ""} if clear_owner else {"step": step}
-        settled = settled_fields(step=step, claim=task.field(key=FIELD_CLAIM))
+        settled = settled_fields(step=step)
         return task.with_fields(fields={**fields, **settled}).with_log_entry(
             event=event
         )

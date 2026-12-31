@@ -16,7 +16,7 @@ from spine.serve.page import render_page
 from spine.serve.page_home import HOME_VIEW
 from spine.task import _apply_ask, _apply_owner_answer, _apply_start, back_to_saved, settled_fields
 from spine.task.merge import merge_task_texts
-from spine.task.messages import AUTHOR_YOU, add_message, unread
+from spine.task.messages import AUTHOR_YOU, add_message, mark_read, unread
 from spine.task.model import InvalidTaskValueError, Task, parse_task, render_task
 from spine.task.store import SessionTasks, TaskStore, machine_name
 from spine.taskboard.actions import go_task
@@ -896,20 +896,6 @@ def test_a_close_of_an_old_result_does_not_close_a_newer_one_merged_in(
     assert _stored(task_id=task_id).step != "done"
 
 
-@pytest.mark.parametrize("order", [0, 1])
-def test_a_done_made_after_a_reopen_on_the_other_machine_stands(tmp_path: Path, order: int) -> None:
-    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
-    base = closed_by_rule(task=_stored(task_id=task_id), days=3)
-    replied = add_message(task=base, author=AUTHOR_YOU, text="one more thing")
-    # The owner's Done and the runner's reopen, in the same second or in either order.
-    owner_side = replied.with_fields(fields={"step": "done", **settled_fields(step="done")})
-    runner_side = reopened(task=replied)
-    ours, theirs = (runner_side, owner_side) if order == 0 else (owner_side, runner_side)
-    _merge_into_store(task_id=task_id, base=replied, ours=ours, theirs=theirs)
-    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
-    assert _stored(task_id=task_id).step == "done"
-
-
 def test_a_move_back_to_saved_is_not_undone(tmp_path: Path) -> None:
     task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
     reopened_task = reopened(task=closed_by_rule(task=_stored(task_id=task_id), days=3))
@@ -1000,28 +986,6 @@ def test_a_session_result_merged_against_a_close_goes_to_review(tmp_path: Path, 
     assert _stored(task_id=task_id).step == "in_review"
 
 
-@pytest.mark.parametrize("order", [0, 1])
-def test_a_done_after_the_owners_own_start_stands_against_a_reopen(
-    tmp_path: Path, order: int
-) -> None:
-    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
-    base = add_message(
-        task=closed_by_rule(task=_stored(task_id=task_id), days=3), author=AUTHOR_YOU, text="hm"
-    )
-    started = _apply_start(task=base, updates={}, session_id="laptop")
-    owner_side = started.with_fields(
-        fields={
-            "step": "done",
-            **settled_fields(step="done", claim=started.field(key="session_claim")),
-        }
-    )
-    runner_side = reopened(task=base)
-    ours, theirs = (runner_side, owner_side) if order == 0 else (owner_side, runner_side)
-    _merge_into_store(task_id=task_id, base=base, ours=ours, theirs=theirs)
-    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
-    assert _stored(task_id=task_id).step == "done"
-
-
 def test_a_session_bound_while_the_run_worked_keeps_the_result_open(tmp_path: Path) -> None:
     task_id, launcher = _carded(tmp_path=tmp_path)
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
@@ -1056,3 +1020,23 @@ def test_an_oversized_quiet_period_turns_autonomy_off_and_never_breaks_a_pass(
     _age_evidence(task_id=task_id, days=0)
     huge = AutonomyRule(projects=(PROJECT,), close_after_days=2147483647)
     assert close_refusal(task=_stored(task_id=task_id), autonomy=Autonomy(rule=huge), now=QUIET)
+
+
+def test_a_reply_sent_while_the_run_worked_keeps_its_result_open(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    _say(task_id=task_id, text="Stop, this is the wrong task")
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "Found it.", "questions": []},
+    )
+    # The follow-up run waits (no sandbox proof this pass), and the reply is taken from the inbox.
+    _runner(launcher=launcher, tmp_path=tmp_path, proof="not proven").tick()
+    assert _stored(task_id=task_id).step == "in_review"
+    TaskStore().edit(
+        task_id=task_id, message="inbox taken", change=lambda task: mark_read(task=task)
+    )
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step != "done"

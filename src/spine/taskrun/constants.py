@@ -147,16 +147,12 @@ CLOSED_BY_RULE = "rule"
 FIELD_CLOSED_SEEN = "closed_seen"
 # The owner's own Done or Drop, with when: it always wins over a close by rule.
 FIELD_OWNER_CLOSED = "owner_closed"
-# The result a close by rule closed, and when a reply last reopened one.
+# The result a close by rule closed.
 FIELD_CLOSED_RESULT = "closed_result"
-FIELD_REOPENED_AT = "reopened_at"
-# The owner's close a reopen saw; one it did not see came later, and stands.
-FIELD_REOPEN_SAW = "reopen_saw"
-REOPEN_SAW_NONE = "none"
-# With the session claim current when the owner closed it.
-OWNER_CLOSED_TEMPLATE = "{step} {at} claim={claim}"
-NO_CLAIM = "-"
+OWNER_CLOSED_TEMPLATE = "{step} {at}"
 OWNER_DISPOSITION_EVENT = "the owner's own {step} kept over the close by rule"
 # Read by the board as a finish, like any other done.
 CLOSED_BY_RULE_EVENT = "done, closed by rule after {days} quiet days"
 REOPENED_BY_REPLY_EVENT = "reopened: a reply came after the close by rule"
+# How many owner messages a work run was given when it started: a close by rule covers only those.
+FIELD_RUN_GIVEN = "runner_given"

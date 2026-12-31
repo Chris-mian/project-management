@@ -26,16 +26,13 @@ from .autonomy import Autonomy, is_rule_started, rule_resume_refusal
 from .constants import (
     CLOSED_BY_RULE,
     CLOSED_BY_RULE_EVENT,
-    FIELD_CLAIM,
     FIELD_CLOSED_BY,
     FIELD_CLOSED_RESULT,
     FIELD_CLOSED_SEEN,
     FIELD_OWNER_CLOSED,
-    FIELD_REOPEN_SAW,
-    FIELD_REOPENED_AT,
     FIELD_RULE_RESULT,
+    FIELD_RUN_GIVEN,
     OWNER_DISPOSITION_EVENT,
-    REOPEN_SAW_NONE,
     REOPENED_BY_REPLY_EVENT,
     RULE_RESULT_DIGEST_HEX,
     RULE_RESULT_TEMPLATE,
@@ -62,11 +59,10 @@ def with_rule_result(*, task: Task, has_result: bool) -> Task:
         and not task.pr
         and not open_briefs(task=task)
     )
+    given = task.field(key=FIELD_RUN_GIVEN)
     evidence = (
-        RULE_RESULT_TEMPLATE.format(
-            at=now_stamp(), digest=result_digest(task=task), count=owner_message_count(task=task)
-        )
-        if is_closable
+        RULE_RESULT_TEMPLATE.format(at=now_stamp(), digest=result_digest(task=task), count=given)
+        if is_closable and given.isdigit()
         else ""
     )
     return task.with_fields(fields={FIELD_RULE_RESULT: evidence})
@@ -167,37 +163,6 @@ def reopened(*, task: Task) -> Task:
         "step": _step_after_reopen(task=task, is_same=is_same),
         FIELD_CLOSED_BY: "",
         FIELD_CLOSED_RESULT: "",
-        FIELD_REOPENED_AT: now_stamp(),
         FIELD_RULE_RESULT: task.field(key=FIELD_RULE_RESULT) if is_same else "",
     }
-    fields[FIELD_REOPEN_SAW] = task.field(key=FIELD_OWNER_CLOSED) or REOPEN_SAW_NONE
     return task.with_fields(fields=fields).with_log_entry(event=REOPENED_BY_REPLY_EVENT)
-
-
-def owner_close_after_reopen(*, task: Task) -> str:
-    """The owner's own Done or Drop the rule's last reopen did not see, on a task a merge left
-    open beside that reopen; empty when there is none."""
-    saw = task.field(key=FIELD_REOPEN_SAW)
-    owner_closed = task.field(key=FIELD_OWNER_CLOSED)
-    step = owner_closed.partition(" ")[0]
-    if task.step in (TASK_STEP_DONE, TASK_STEP_DROPPED) or not saw:
-        return ""
-    if has_new_claim(task=task) and not _claimed_before_close(task=task, owner_closed=owner_closed):
-        # A session started after the owner's close has the task now.
-        return ""
-    if step not in (TASK_STEP_DONE, TASK_STEP_DROPPED) or owner_closed == saw:
-        return ""
-    return step
-
-
-def _claimed_before_close(*, task: Task, owner_closed: str) -> bool:
-    """Whether the session claim on the task is the one current when the owner closed it."""
-    recorded = owner_closed.partition(" claim=")[2]
-    return bool(recorded) and recorded == task.field(key=FIELD_CLAIM).rpartition(" ")[2]
-
-
-def with_owner_close(*, task: Task) -> Task:
-    step = owner_close_after_reopen(task=task)
-    return task.with_fields(fields={"step": step}).with_log_entry(
-        event=OWNER_DISPOSITION_EVENT.format(step=step)
-    )
