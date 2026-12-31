@@ -252,13 +252,17 @@ def _apply_start(*, task: Task, updates: dict[str, str], session_id: str) -> Tas
     starting a task drops any earlier owner close, so it is not restored over the session."""
     from ..taskrun.constants import FIELD_OWNER_CLOSED
 
-    # A session taking a task the rule closed ends that close; on an open task it only marks it.
-    taken = _without_rule_close(task=task) if task.field(key="closed_by") else owner_touched()
+    # A session taking a task the rule closed ends that close and opens the task again; on an
+    # open task it only marks it.
+    was_rule_closed = bool(task.field(key="closed_by"))
+    taken = _without_rule_close(task=task) if was_rule_closed else owner_touched()
     task = _claimed(task=task).with_fields(fields={**updates, **taken})
     if task.field(key=FIELD_OWNER_CLOSED):
         task = task.with_fields(fields={FIELD_OWNER_CLOSED: ""})
     if not (task.size == TASK_SIZE_BIG and not task.go_by):
         task = task.with_fields(fields={"step": TASK_STEP_WORKING})
+    elif was_rule_closed:
+        task = task.with_fields(fields={"step": TASK_STEP_CARD_READY})
     return task.with_log_entry(event=f"started by session {session_id}")
 
 

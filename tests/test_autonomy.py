@@ -1225,3 +1225,14 @@ def test_progress_by_a_session_restarted_on_a_rule_closed_task_stays_working(
     assert main(["task", "step", "--id", task_id, "--result", "Checked two rows so far"]) == 0
     task = _stored(task_id=task_id)
     assert task.step == "working" and not task.field(key=FIELD_CLOSED_BY)
+
+
+def test_a_session_start_on_a_big_rule_closed_task_opens_it(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    big = _stored(task_id=task_id).with_fields(fields={"size": "big"})
+    TaskStore().path_for(task_id=task_id).write_text(render_task(task=big), encoding="utf-8")
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "done"
+    assert main(["task", "start", "--id", task_id, "--session", "local"]) == 0
+    assert _stored(task_id=task_id).step == "card_ready"
