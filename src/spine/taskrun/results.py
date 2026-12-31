@@ -350,7 +350,10 @@ def settle_work(*, store: TaskStore, task_id: str, output: RunOutput) -> Task:
                     event="background run failed",
                 )
             )
-        has_result = bool(_text(structured=output.structured, key="result").strip())
+        # A result that came with any question, required or not, is not one to close quietly.
+        has_result = bool(_text(structured=output.structured, key="result").strip()) and not (
+            asked_questions(raw=output.structured.get("questions"))
+        )
         return with_rule_result(task=_with_result(task=task, output=output), has_result=has_result)
 
     return store.edit(task_id=task_id, message="background result", change=change)

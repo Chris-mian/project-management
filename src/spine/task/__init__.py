@@ -380,7 +380,12 @@ def _handle_go(args: argparse.Namespace) -> int:
 
 def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
     if args.result is not None:
-        task = task.with_section(name=TASK_SECTION_RESULT, text=args.result)
+        from ..taskrun.constants import FIELD_RULE_RESULT
+
+        # A result written by hand is not the one the rule's work produced.
+        task = task.with_section(name=TASK_SECTION_RESULT, text=args.result).with_fields(
+            fields={FIELD_RULE_RESULT: ""}
+        )
     if args.missing is not None:
         task = task.with_section(name=TASK_SECTION_MISSING, text=args.missing)
     updates = _field_updates(

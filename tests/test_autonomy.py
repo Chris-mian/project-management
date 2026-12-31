@@ -1067,3 +1067,31 @@ def test_a_task_the_owner_ever_wrote_on_is_never_closed_by_rule(tmp_path: Path) 
     task = mark_read(task=_stored(task_id=task_id))
     assert is_rule_started(task=task) and task.step == "in_review"
     assert not with_rule_result(task=task, has_result=True).field(key=FIELD_RULE_RESULT)
+
+
+def test_a_result_with_any_question_is_never_closed_by_rule(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    question = {
+        "question": "Which cutoff?",
+        "recommendation": "June",
+        "options": ["June", "July"],
+        "if_wrong": "totals shift",
+        "blocks": "nothing",
+        "details": "",
+        "required": False,
+    }
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "Found it.", "questions": [question]},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert not _stored(task_id=task_id).field(key=FIELD_RULE_RESULT)
+
+
+def test_a_result_written_by_hand_clears_the_rules_evidence(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    assert _stored(task_id=task_id).field(key=FIELD_RULE_RESULT)
+    assert main(["task", "step", "--id", task_id, "--result", "Totals do not reconcile"]) == 0
+    assert not _stored(task_id=task_id).field(key=FIELD_RULE_RESULT)
