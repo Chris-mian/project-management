@@ -19,6 +19,7 @@ from .api import (
     collisions_payload,
     decide_payload,
     decisions_payload,
+    lead_plans_payload,
     pick_payload,
     project_page_payload,
     project_plan_doc_payload,
@@ -84,6 +85,7 @@ TASK_SYNC_PATH = "/api/task/sync"
 TASK_KICK_PATH = "/api/task/kick"
 TASK_RESUME_PATH = "/api/task/resume"
 PROJECT_PAGE_PATH = "/api/project"
+LEAD_PLANS_PATH = "/api/lead/plans"
 PROJECT_PLAN_DOC_PATH = "/api/project/plan-doc"
 TASK_MILESTONES_PATH = "/api/task-milestones"
 TASK_MILESTONE_PATH = "/api/task/milestone"
@@ -287,6 +289,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == TASK_MILESTONES_PATH:
             self._send_json(status=HTTP_OK, payload=task_milestones_payload())
+            return
+        if parsed.path == LEAD_PLANS_PATH:
+            self._send_json(status=HTTP_OK, payload=lead_plans_payload())
             return
         if parsed.path == PROJECT_PAGE_PATH:
             slug = (parse_qs(parsed.query).get(SLUG_PARAM) or [""])[0]
