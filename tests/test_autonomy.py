@@ -1213,3 +1213,15 @@ def test_a_new_result_on_a_rule_closed_task_goes_back_to_review(tmp_path: Path) 
     _close_pass(tmp_path=tmp_path, launcher=launcher)
     assert main(["task", "step", "--id", task_id, "--result", "The totals differ by 100"]) == 0
     assert _stored(task_id=task_id).step == "in_review"
+
+
+def test_progress_by_a_session_restarted_on_a_rule_closed_task_stays_working(
+    tmp_path: Path,
+) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert main(["task", "start", "--id", task_id, "--session", "local-session"]) == 0
+    assert main(["task", "step", "--id", task_id, "--result", "Checked two rows so far"]) == 0
+    task = _stored(task_id=task_id)
+    assert task.step == "working" and not task.field(key=FIELD_CLOSED_BY)

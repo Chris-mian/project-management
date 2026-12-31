@@ -252,7 +252,9 @@ def _apply_start(*, task: Task, updates: dict[str, str], session_id: str) -> Tas
     starting a task drops any earlier owner close, so it is not restored over the session."""
     from ..taskrun.constants import FIELD_OWNER_CLOSED
 
-    task = _claimed(task=task).with_fields(fields={**updates, **owner_touched()})
+    # A session taking a task the rule closed ends that close; on an open task it only marks it.
+    taken = _without_rule_close(task=task) if task.field(key="closed_by") else owner_touched()
+    task = _claimed(task=task).with_fields(fields={**updates, **taken})
     if task.field(key=FIELD_OWNER_CLOSED):
         task = task.with_fields(fields={FIELD_OWNER_CLOSED: ""})
     if not (task.size == TASK_SIZE_BIG and not task.go_by):
@@ -406,7 +408,7 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
         task = task.with_fields(fields=owner_touched())
     elif is_work:
         task = task.with_fields(fields=_without_rule_close(task=task))
-    if was_rule_closed and args.result is not None and args.step is None:
+    if was_rule_closed and task.step == TASK_STEP_DONE and args.result is not None and args.step is None:
         # A new result on a task the rule closed goes back to review: nobody has accepted it.
         task = task.with_fields(fields={"step": TASK_STEP_IN_REVIEW})
     if args.result is not None:
