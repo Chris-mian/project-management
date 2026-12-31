@@ -41,6 +41,7 @@ from ..constants import (
     TASK_STEP_DONE,
     TASK_STEP_DROPPED,
     TASK_STEP_GO,
+    TASK_STEP_IN_REVIEW,
     TASK_STEP_NEEDS_YOU,
     TASK_STEP_SAVED,
     TASK_STEP_SUGGESTED,
@@ -247,10 +248,21 @@ def _claimed(*, task: Task) -> Task:
 
 
 def _apply_start(*, task: Task, updates: dict[str, str], session_id: str) -> Task:
-    """Owner and flags; step becomes working unless the task is big with no go yet."""
-    task = _claimed(task=task).with_fields(fields=updates)
+    """Owner and flags; step becomes working unless the task is big with no go yet. A session
+    starting a task drops any earlier owner close, so it is not restored over the session."""
+    from ..taskrun.constants import FIELD_OWNER_CLOSED
+
+    # A session taking a task the rule closed ends that close and opens the task again; on an
+    # open task it only marks it.
+    was_rule_closed = bool(task.field(key="closed_by"))
+    taken = _without_rule_close(task=task) if was_rule_closed else owner_touched()
+    task = _claimed(task=task).with_fields(fields={**updates, **taken})
+    if task.field(key=FIELD_OWNER_CLOSED):
+        task = task.with_fields(fields={FIELD_OWNER_CLOSED: ""})
     if not (task.size == TASK_SIZE_BIG and not task.go_by):
         task = task.with_fields(fields={"step": TASK_STEP_WORKING})
+    elif was_rule_closed:
+        task = task.with_fields(fields={"step": TASK_STEP_CARD_READY})
     return task.with_log_entry(event=f"started by session {session_id}")
 
 
@@ -310,14 +322,56 @@ def _handle_card(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _without_rule_close(*, task: Task) -> dict[str, object]:
+    """Fields that drop a close by rule and its record, for a step set by hand: the rule never
+    closes what a person moved."""
+    from ..taskrun.constants import FIELD_CLOSED_BY, FIELD_CLOSED_RESULT, FIELD_RULE_RESULT
+
+    keys = (FIELD_RULE_RESULT, FIELD_CLOSED_BY, FIELD_CLOSED_RESULT)
+    return {key: "" for key in keys if task.field(key=key)} | owner_touched()
+
+
+def owner_touched() -> dict[str, object]:
+    """The mark a hand-made move leaves for good: the rule never closes the task after it."""
+    from ..taskrun.constants import FIELD_OWNER_TOUCHED, OWNER_TOUCHED_YES
+
+    return {FIELD_OWNER_TOUCHED: OWNER_TOUCHED_YES}
+
+
+def settled_fields(*, step: str) -> dict[str, object]:
+    """Fields the owner's own move to `step` writes: a Done or Drop is recorded as his, so a
+    close by rule never overrides it, and a move back to saved clears the old go."""
+    from ..taskrun.constants import FIELD_CLOSED_BY, FIELD_OWNER_CLOSED, OWNER_CLOSED_TEMPLATE
+
+    if step in (TASK_STEP_DONE, TASK_STEP_DROPPED):
+        return {
+            FIELD_OWNER_CLOSED: OWNER_CLOSED_TEMPLATE.format(step=step, at=now_stamp()),
+            FIELD_CLOSED_BY: "",
+            **owner_touched(),
+        }
+    return back_to_saved(step=step) | owner_touched()
+
+
 def back_to_saved(*, step: str) -> dict[str, object]:
     """A task moved back to saved waits for a new go: the old go, or the rule's start, is
     cleared with it."""
-    from ..taskrun.constants import FIELD_GRANTED_CARD
+    from ..taskrun.constants import (
+        FIELD_CLOSED_BY,
+        FIELD_GRANTED_CARD,
+        FIELD_OWNER_CLOSED,
+        FIELD_RULE_RESULT,
+    )
 
     if step != TASK_STEP_SAVED:
         return {}
-    return {"go_by": "", FIELD_GO_CARD: "", FIELD_GRANTED_CARD: ""}
+    return {
+        "go_by": "",
+        FIELD_GO_CARD: "",
+        FIELD_GRANTED_CARD: "",
+        FIELD_CLOSED_BY: "",
+        FIELD_RULE_RESULT: "",
+        FIELD_OWNER_CLOSED: "",
+    }
 
 
 def _apply_go(*, task: Task, by: str) -> Task:
@@ -349,8 +403,25 @@ def _handle_go(args: argparse.Namespace) -> int:
 
 
 def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
+    was_rule_closed = bool(task.field(key="closed_by"))
+    # Work on the task by hand (a step, a result, a blocker under Missing) takes it out of the
+    # rule's hands for good. Filing details (ticket, milestone, priority, due, area) do not.
+    # On a task the rule closed, a blocker keeps the close's record, so a reply still reopens it.
+    is_work = args.step is not None or args.result is not None or args.missing is not None
+    if is_work and was_rule_closed and args.step is None and args.result is None:
+        task = task.with_fields(fields=owner_touched())
+    elif is_work:
+        task = task.with_fields(fields=_without_rule_close(task=task))
+    if was_rule_closed and task.step == TASK_STEP_DONE and args.result is not None and args.step is None:
+        # A new result on a task the rule closed goes back to review: nobody has accepted it.
+        task = task.with_fields(fields={"step": TASK_STEP_IN_REVIEW})
     if args.result is not None:
-        task = task.with_section(name=TASK_SECTION_RESULT, text=args.result)
+        from ..taskrun.constants import FIELD_RULE_RESULT
+
+        # A result written by hand is not the one the rule's work produced.
+        task = task.with_section(name=TASK_SECTION_RESULT, text=args.result).with_fields(
+            fields={FIELD_RULE_RESULT: "", **owner_touched()}
+        )
     if args.missing is not None:
         task = task.with_section(name=TASK_SECTION_MISSING, text=args.missing)
     updates = _field_updates(
@@ -360,6 +431,12 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
     if args.step in (TASK_STEP_GO, TASK_STEP_DONE):
         check_no_required_open(task=task, action=args.step)
     task = task.with_fields(fields=updates)
+    if args.step == TASK_STEP_DROPPED or (
+        args.step == TASK_STEP_DONE and (not was_done or was_rule_closed)
+    ):
+        task = task.with_fields(fields=settled_fields(step=args.step))
+    if args.step == TASK_STEP_SAVED:
+        task = task.with_fields(fields=back_to_saved(step=args.step))
     if args.step == TASK_STEP_NEEDS_YOU and task.open_question_count == 0:
         raise InvalidTaskValueError(NEEDS_YOU_WITHOUT_QUESTION.format(task_id=task.task_id))
     if was_done and task.step == TASK_STEP_DONE:
@@ -539,7 +616,8 @@ def _settle(
         if step == TASK_STEP_DONE:
             check_no_required_open(task=task, action="done")
         fields = {"step": step, "owner": ""} if clear_owner else {"step": step}
-        return task.with_fields(fields={**fields, **back_to_saved(step=step)}).with_log_entry(
+        settled = settled_fields(step=step)
+        return task.with_fields(fields={**fields, **settled}).with_log_entry(
             event=event
         )
 
@@ -607,10 +685,12 @@ def _handle_feedback(args: argparse.Namespace) -> int:
 
 @_guarded
 def _handle_say(args: argparse.Namespace) -> int:
+    from ..taskrun.closing import with_owner_reply
+
     task = TaskStore().edit(
         task_id=args.id,
         message="message",
-        change=lambda task: add_message(task=task, author=AUTHOR_YOU, text=args.text),
+        change=lambda task: with_owner_reply(task=task, text=args.text),
     )
     _print_id_and_step(task=task)
     _kick_runner()

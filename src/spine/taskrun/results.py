@@ -29,6 +29,7 @@ from ..task.model import Task
 from ..task.store import TaskStore
 from .api import has_new_claim, is_card_run_unwanted
 from .autonomy import intake_of
+from .closing import with_rule_result
 from .constants import (
     CARD_SIZES,
     FAILURE_DETAIL_MAX_CHARS,
@@ -340,13 +341,21 @@ def settle_work(*, store: TaskStore, task_id: str, output: RunOutput) -> Task:
 
     def change(task: Task) -> Task:
         if not is_usable:
-            return _failed(
-                task=task,
-                question=WORK_FAILED_QUESTION,
-                detail=output.detail or NO_OUTPUT_DETAIL,
-                event="background run failed",
+            return with_rule_result(
+                has_result=False,
+                task=_failed(
+                    task=task,
+                    question=WORK_FAILED_QUESTION,
+                    detail=output.detail or NO_OUTPUT_DETAIL,
+                    event="background run failed",
+                )
             )
-        return _with_result(task=task, output=output)
+        # A result that came with any question, required or not, is not one to close quietly.
+        has_result = (
+            bool(_text(structured=output.structured, key="result").strip())
+            and output.structured.get("questions") == []
+        )
+        return with_rule_result(task=_with_result(task=task, output=output), has_result=has_result)
 
     return store.edit(task_id=task_id, message="background result", change=change)
 

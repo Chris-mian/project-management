@@ -19,7 +19,9 @@ from .constants import (
     AUTONOMY_DEFAULT_CLOSE_DAYS,
     AUTONOMY_DEFAULT_KINDS,
     AUTONOMY_KEY,
+    AUTONOMY_MAX_CLOSE_DAYS,
     FIELD_BACKLOG,
+    FIELD_CLOSED_SEEN,
     FIELD_GRANTED_BY,
     FIELD_GRANTED_CARD,
     FIELD_GRANTED_SEEN,
@@ -112,8 +114,14 @@ def _until(*, value: object) -> str:
 def _close_days(*, value: object) -> int:
     if value is None:
         return AUTONOMY_DEFAULT_CLOSE_DAYS
-    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-        raise ValueError("autonomy.close_after_days must be a whole number of days, 1 or more")
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or not 1 <= value <= AUTONOMY_MAX_CLOSE_DAYS
+    ):
+        raise ValueError(
+            f"autonomy.close_after_days must be a whole number of days, 1 to {AUTONOMY_MAX_CLOSE_DAYS}"
+        )
     return value
 
 
@@ -209,4 +217,7 @@ def mark_decided(*, task: Task, reverse: bool) -> Task:
     if reverse:
         task = add_message(task=task, author=AUTHOR_YOU, text=REVERSAL_MESSAGE)
     event = "reversal asked of work the rule started" if reverse else "rule start seen"
-    return task.with_fields(fields={FIELD_GRANTED_SEEN: now_stamp()}).with_log_entry(event=event)
+    seen = now_stamp()
+    return task.with_fields(
+        fields={FIELD_GRANTED_SEEN: seen, FIELD_CLOSED_SEEN: seen}
+    ).with_log_entry(event=event)

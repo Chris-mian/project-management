@@ -3,32 +3,41 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from spine.cli import main
+from spine.constants import TASK_SECTION_RESULT
 from spine.guard.hardstops import TRUST_FULL
+from spine.serve.page import render_page
 from spine.serve.page_home import HOME_VIEW
-from spine.task import _apply_ask, _apply_owner_answer, back_to_saved
+from spine.task import _apply_ask, _apply_owner_answer, _apply_start, back_to_saved, settled_fields
 from spine.task.merge import merge_task_texts
-from spine.task.messages import AUTHOR_YOU, add_message, unread
+from spine.task.messages import AUTHOR_YOU, add_message, mark_read, unread
 from spine.task.model import InvalidTaskValueError, Task, parse_task, render_task
-from spine.task.store import TaskStore, machine_name
+from spine.task.store import SessionTasks, TaskStore, machine_name
 from spine.taskboard.actions import go_task
 from spine.taskboard.board import (
     RULE_HELD_CLAUSE,
     RULE_RESUME_CLAUSE,
     build_board,
     build_row,
+    group_key,
     local_autonomy,
+    logged_done_at,
 )
-from spine.taskrun.autonomy import Autonomy, is_rule_started, mark_decided
+from spine.taskrun.autonomy import Autonomy, AutonomyRule, is_rule_started, mark_decided
+from spine.taskrun.closing import close_refusal, closed_by_rule, reopened, with_rule_result
 from spine.taskrun.config import RunnerConfig, parse_config
 from spine.taskrun.constants import (
+    FIELD_CLOSED_BY,
     FIELD_GRANTED_BY,
     FIELD_GRANTED_SEEN,
     FIELD_INTAKE,
+    FIELD_RULE_RESULT,
     FIELD_RULE_WAIT,
     REVERSAL_MESSAGE,
 )
@@ -676,3 +685,554 @@ def test_a_reply_or_the_end_of_the_rule_while_the_start_is_saved_stops_it(
     runner.tick()
     assert len(launcher.started) == started
     assert not _stored(task_id=task_id).field(key=FIELD_GRANTED_BY)
+
+
+# --- closing by rule ----------------------------------------------------------------------
+
+QUIET = NOW + timedelta(days=4)
+
+
+def _close_pass(
+    *, tmp_path: Path, launcher: FakeLauncher, at: datetime = QUIET, config=None
+) -> None:
+    runner = _runner(launcher=launcher, tmp_path=tmp_path, config=config, clock=at)
+    runner.tick()
+
+
+def _age_evidence(*, task_id: str, days: float) -> None:
+    """Move the recorded finish of the rule's result back in time."""
+
+    def change(task: Task) -> Task:
+        evidence = task.field(key=FIELD_RULE_RESULT)
+        at = (NOW - timedelta(days=days)).isoformat(timespec="seconds")
+        return task.with_fields(
+            fields={FIELD_RULE_RESULT: re.sub(r"^at=\S+", f"at={at}", evidence)}
+        )
+
+    TaskStore().edit(task_id=task_id, message="age", change=change)
+
+
+def test_a_rule_result_records_what_it_finished_with(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    evidence = _stored(task_id=task_id).field(key=FIELD_RULE_RESULT)
+    assert re.match(r"^at=\S+ result=[0-9a-f]{12} msgs=0$", evidence)
+
+
+def test_a_quiet_rule_result_closes_after_its_days_and_not_before(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW + timedelta(days=2))
+    assert _stored(task_id=task_id).step == "in_review"
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW + timedelta(days=3, minutes=1))
+    task = _stored(task_id=task_id)
+    assert task.step == "done" and task.field(key=FIELD_CLOSED_BY) == "rule"
+
+
+@pytest.mark.parametrize("what", ["reply", "new_result", "question", "pr", "rule_off", "go", "bad"])
+def test_anything_that_changed_keeps_a_rule_result_open(tmp_path: Path, what: str) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    changes = {
+        "reply": lambda task: add_message(task=task, author=AUTHOR_YOU, text="hm"),
+        "new_result": lambda task: task.with_section(name=TASK_SECTION_RESULT, text="Found two."),
+        "question": lambda task: _apply_ask(task=task, question="Which?").with_fields(
+            fields={"step": "in_review"}
+        ),
+        "pr": lambda task: task.with_fields(fields={"pr": "https://example.test/pr/1"}),
+        "rule_off": lambda task: task,
+        "go": lambda task: task.with_fields(fields={"go_by": "cli 2026-12-10T12:00:00-08:00"}),
+        "bad": lambda task: task.with_fields(fields={FIELD_RULE_RESULT: "garbled"}),
+    }
+    TaskStore().edit(task_id=task_id, message=what, change=changes[what])
+    config = _config(autonomy=None) if what == "rule_off" else None
+    _close_pass(tmp_path=tmp_path, launcher=launcher, config=config)
+    assert _stored(task_id=task_id).step != "done"
+
+
+def test_a_reply_after_the_close_reopens_and_resumes_it(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "done"
+    _say(task_id=task_id, text="you missed the attic")
+    started = len(launcher.started)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    task = _stored(task_id=task_id)
+    assert task.step != "done" and not task.field(key=FIELD_CLOSED_BY)
+    assert launcher.started[started:] and launcher.started[-1].task_id == task_id
+
+
+@pytest.mark.parametrize("order", ["closed_first", "reply_first"])
+def test_a_reply_merged_against_a_close_reopens_it_in_either_order(
+    tmp_path: Path, order: str
+) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    base = _stored(task_id=task_id)
+    closed = closed_by_rule(task=base, days=3)
+    replied = add_message(task=base, author=AUTHOR_YOU, text="not done yet")
+    ours, theirs = (closed, replied) if order == "closed_first" else (replied, closed)
+    merged = merge_task_texts(
+        base=render_task(task=base), ours=render_task(task=ours), theirs=render_task(task=theirs)
+    )
+    assert merged is not None
+    TaskStore().path_for(task_id=task_id).write_text(merged, encoding="utf-8")
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step != "done"
+
+
+def test_an_owners_own_done_is_never_reopened(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    TaskStore().edit(
+        task_id=task_id,
+        message="done",
+        change=lambda task: add_message(task=task, author=AUTHOR_YOU, text="thanks").with_fields(
+            fields={"step": "done"}
+        ),
+    )
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step == "done"
+
+
+def test_home_lists_a_close_by_rule_until_it_is_seen(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    row = build_row(task=_stored(task_id=task_id), now=QUIET, autonomy=_config().autonomy)
+    assert row.decided and row.decided["closed"] and not row.decided["closed_seen"]
+    seen = mark_decided(task=_stored(task_id=task_id), reverse=False)
+    assert build_row(task=seen, now=QUIET).decided["closed_seen"]
+    assert "Closed by rule" in HOME_VIEW.script
+
+
+@pytest.mark.parametrize("what", ["result", "pr", "question", "go"])
+def test_anything_merged_in_after_a_close_reopens_it(tmp_path: Path, what: str) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    closed = closed_by_rule(task=_stored(task_id=task_id), days=3)
+    later = {
+        "result": lambda task: task.with_section(name=TASK_SECTION_RESULT, text="Found two."),
+        "pr": lambda task: task.with_fields(fields={"pr": "https://example.test/pr/1"}),
+        "question": lambda task: _apply_ask(task=task, question="Which?").with_fields(
+            fields={"step": "done"}
+        ),
+        "go": lambda task: task.with_fields(fields={"go_by": "cli 2026-12-10T12:00:00-08:00"}),
+    }[what](closed)
+    TaskStore().path_for(task_id=task_id).write_text(render_task(task=later), encoding="utf-8")
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step != "done"
+
+
+@pytest.mark.parametrize(
+    ("step", "order"), [("done", 0), ("done", 1), ("dropped", 0), ("dropped", 1)]
+)
+def test_the_owners_own_done_or_drop_wins_over_a_close_by_rule(
+    tmp_path: Path, step: str, order: int
+) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    base = _stored(task_id=task_id)
+    closed = closed_by_rule(task=base, days=3)
+    owner = add_message(task=base, author=AUTHOR_YOU, text="ok, no").with_fields(
+        fields={"step": step, **settled_fields(step=step)}
+    )
+    ours, theirs = (closed, owner) if order == 0 else (owner, closed)
+    merged = merge_task_texts(
+        base=render_task(task=base), ours=render_task(task=ours), theirs=render_task(task=theirs)
+    )
+    assert merged is not None
+    TaskStore().path_for(task_id=task_id).write_text(merged, encoding="utf-8")
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    task = _stored(task_id=task_id)
+    assert task.step == step and not task.field(key=FIELD_CLOSED_BY)
+
+
+def test_a_rule_removed_during_the_pass_closes_nothing(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    runner = _runner(
+        launcher=launcher, tmp_path=tmp_path, fresh=_config(autonomy=None), clock=QUIET
+    )
+    runner.tick()
+    assert _stored(task_id=task_id).step == "in_review"
+
+
+def test_a_run_that_wrote_no_result_leaves_nothing_to_close(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "", "questions": []},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert task.step == "in_review" and not task.field(key=FIELD_RULE_RESULT)
+
+
+def test_a_task_closed_by_rule_keeps_its_reply_box() -> None:
+    assert "!(t.decided&&t.decided.closed))return null;" in render_page()
+
+
+def _merge_into_store(*, task_id: str, base: Task, ours: Task, theirs: Task) -> None:
+    merged = merge_task_texts(
+        base=render_task(task=base), ours=render_task(task=ours), theirs=render_task(task=theirs)
+    )
+    assert merged is not None
+    TaskStore().path_for(task_id=task_id).write_text(merged, encoding="utf-8")
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_a_close_of_an_old_result_does_not_close_a_newer_one_merged_in(
+    tmp_path: Path, order: int
+) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    base = _stored(task_id=task_id)
+    closed = closed_by_rule(task=base, days=3)
+    newer = with_rule_result(
+        task=base.with_section(name=TASK_SECTION_RESULT, text="Found two, after your reply."),
+        has_result=True,
+    )
+    ours, theirs = (closed, newer) if order == 0 else (newer, closed)
+    _merge_into_store(task_id=task_id, base=base, ours=ours, theirs=theirs)
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step != "done"
+
+
+def test_a_move_back_to_saved_is_not_undone(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    reopened_task = reopened(task=closed_by_rule(task=_stored(task_id=task_id), days=3))
+    TaskStore().path_for(task_id=task_id).write_text(
+        render_task(task=reopened_task), encoding="utf-8"
+    )
+    assert main(["task", "done", "--id", task_id]) == 0
+    assert main(["task", "step", "--id", task_id, "--step", "saved"]) == 0
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step != "done"
+
+
+def test_an_old_drop_is_not_brought_back_after_a_reopen(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    dropped = _stored(task_id=task_id).with_fields(
+        fields={"step": "dropped", **settled_fields(step="dropped")}
+    )
+    reopened_task = dropped.with_fields(fields={"step": "saved", **back_to_saved(step="saved")})
+    assert not reopened_task.field(key="owner_closed")
+
+
+def test_step_done_on_a_rule_closed_task_records_the_owners_done(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).field(key=FIELD_CLOSED_BY) == "rule"
+    assert main(["task", "step", "--id", task_id, "--step", "done"]) == 0
+    task = _stored(task_id=task_id)
+    assert not task.field(key=FIELD_CLOSED_BY) and task.field(key="owner_closed")
+
+
+def test_a_close_by_rule_counts_as_a_finish_and_stays_in_view_until_seen(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    task = _stored(task_id=task_id)
+    assert logged_done_at(task=task) is not None
+    much_later = datetime.now().astimezone() + timedelta(days=30)
+    assert group_key(task=task, now=much_later) == "done_this_week"
+    seen = mark_decided(task=task, reverse=False)
+    assert group_key(task=seen, now=much_later) is None
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_a_session_that_took_the_task_is_not_closed_under(tmp_path: Path, order: int) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    base = _stored(task_id=task_id)
+    closed = closed_by_rule(task=base, days=3)
+    taken = _apply_start(task=base, updates={}, session_id="laptop-session")
+    ours, theirs = (closed, taken) if order == 0 else (taken, closed)
+    _merge_into_store(task_id=task_id, base=base, ours=ours, theirs=theirs)
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step == "working"
+
+
+def test_a_drop_after_done_records_the_drop(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    assert main(["task", "done", "--id", task_id]) == 0
+    assert main(["task", "step", "--id", task_id, "--step", "dropped"]) == 0
+    assert _stored(task_id=task_id).field(key="owner_closed").startswith("dropped ")
+
+
+def test_a_session_started_after_an_owner_done_is_not_closed_again(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    reopened_task = reopened(task=closed_by_rule(task=_stored(task_id=task_id), days=3))
+    TaskStore().path_for(task_id=task_id).write_text(
+        render_task(task=reopened_task), encoding="utf-8"
+    )
+    assert main(["task", "done", "--id", task_id]) == 0
+    assert main(["task", "start", "--id", task_id, "--session", "laptop-session"]) == 0
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step == "working"
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_a_session_result_merged_against_a_close_goes_to_review(tmp_path: Path, order: int) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    base = _stored(task_id=task_id)
+    closed = closed_by_rule(task=base, days=3)
+    session = (
+        _apply_start(task=base, updates={}, session_id="laptop")
+        .with_section(name=TASK_SECTION_RESULT, text="A better answer.")
+        .with_fields(fields={"step": "in_review"})
+    )
+    ours, theirs = (closed, session) if order == 0 else (session, closed)
+    _merge_into_store(task_id=task_id, base=base, ours=ours, theirs=theirs)
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step == "in_review"
+
+
+def test_a_session_bound_while_the_run_worked_keeps_the_result_open(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert main(["task", "start", "--id", task_id, "--session", "attached-session"]) == 0
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "Found it.", "questions": []},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step != "done"
+
+
+def test_a_bound_session_keeps_a_rule_result_open(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    SessionTasks().bind(session_id="review-session", task_id=task_id)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "in_review"
+
+
+def test_an_oversized_quiet_period_turns_autonomy_off_and_never_breaks_a_pass(
+    tmp_path: Path,
+) -> None:
+    assert (
+        _config(autonomy={"projects": [PROJECT], "close_after_days": 2147483647}).autonomy.rule
+        is None
+    )
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    huge = AutonomyRule(projects=(PROJECT,), close_after_days=2147483647)
+    assert close_refusal(task=_stored(task_id=task_id), autonomy=Autonomy(rule=huge), now=QUIET)
+
+
+def test_a_reply_sent_while_the_run_worked_keeps_its_result_open(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    _say(task_id=task_id, text="Stop, this is the wrong task")
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "Found it.", "questions": []},
+    )
+    # The follow-up run waits (no sandbox proof this pass), and the reply is taken from the inbox.
+    _runner(launcher=launcher, tmp_path=tmp_path, proof="not proven").tick()
+    assert _stored(task_id=task_id).step == "in_review"
+    TaskStore().edit(
+        task_id=task_id, message="inbox taken", change=lambda task: mark_read(task=task)
+    )
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step != "done"
+
+
+def test_once_the_owner_writes_on_rule_work_the_rule_never_closes_it(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _say(task_id=task_id, text="Stop, this is the wrong account")
+    TaskStore().edit(
+        task_id=task_id, message="inbox taken", change=lambda task: mark_read(task=task)
+    )
+    _say(task_id=task_id, text="Use bullet points")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "Bulleted.", "questions": []},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert task.step == "in_review" and not task.field(key=FIELD_RULE_RESULT)
+
+
+def test_a_task_the_owner_ever_wrote_on_is_never_closed_by_rule(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    _say(task_id=task_id, text="Wrong account. Use account B.")
+    # Even with the reply read and the grant on file, as after a Reopen and a new grant.
+    task = mark_read(task=_stored(task_id=task_id))
+    assert is_rule_started(task=task) and task.step == "in_review"
+    assert not with_rule_result(task=task, has_result=True).field(key=FIELD_RULE_RESULT)
+
+
+def test_a_result_with_any_question_is_never_closed_by_rule(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    question = {
+        "question": "Which cutoff?",
+        "recommendation": "June",
+        "options": ["June", "July"],
+        "if_wrong": "totals shift",
+        "blocks": "nothing",
+        "details": "",
+        "required": False,
+    }
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "Found it.", "questions": [question]},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert not _stored(task_id=task_id).field(key=FIELD_RULE_RESULT)
+
+
+def test_a_result_written_by_hand_clears_the_rules_evidence(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    assert _stored(task_id=task_id).field(key=FIELD_RULE_RESULT)
+    assert main(["task", "step", "--id", task_id, "--result", "Totals do not reconcile"]) == 0
+    assert not _stored(task_id=task_id).field(key=FIELD_RULE_RESULT)
+
+
+def test_a_question_the_parser_drops_still_keeps_the_result_open(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    unreadable = {"question": "", "required": True, "details": "Which cutoff should I use?"}
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "Found it.", "questions": [unreadable]},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert not _stored(task_id=task_id).field(key=FIELD_RULE_RESULT)
+
+
+def test_a_reply_reopens_a_rule_closed_task_even_with_the_runner_off(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "done"
+    assert main(["task", "say", "--id", task_id, "--text", "The totals are wrong."]) == 0
+    assert _stored(task_id=task_id).step == "in_review"
+
+
+def test_a_task_moved_back_to_review_by_hand_is_not_closed_again(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "done"
+    assert (
+        main(
+            ["task", "step", "--id", task_id, "--step", "in_review", "--missing", "Verify totals."]
+        )
+        == 0
+    )
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "in_review"
+
+
+def test_a_task_moved_by_hand_while_the_run_worked_is_never_closed_by_rule(
+    tmp_path: Path,
+) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    step = [
+        "task",
+        "step",
+        "--id",
+        task_id,
+        "--step",
+        "in_review",
+        "--missing",
+        "Finance sign-off.",
+    ]
+    assert main(step) == 0
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "Found it.", "questions": []},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert not task.field(key=FIELD_RULE_RESULT)
+    assert close_refusal(task=task, autonomy=_config().autonomy, now=QUIET)
+
+
+def test_a_dropped_then_restarted_task_is_never_closed_by_rule(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    assert main(["task", "drop", "--id", task_id]) == 0
+    assert main(["task", "step", "--id", task_id, "--step", "card_ready"]) == 0
+    task = _stored(task_id=task_id).with_fields(fields={"step": "in_review"})
+    assert not with_rule_result(task=task, has_result=True).field(key=FIELD_RULE_RESULT)
+
+
+def test_a_blocker_recorded_by_hand_keeps_a_rule_result_open(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    assert main(["task", "step", "--id", task_id, "--missing", "Finance sign-off required."]) == 0
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "in_review"
+
+
+def test_a_detail_edit_on_a_rule_closed_task_still_lets_a_reply_reopen_it(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert main(["task", "step", "--id", task_id, "--missing", "Ledger check."]) == 0
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "done"
+    assert main(["task", "say", "--id", task_id, "--text", "The totals are wrong"]) == 0
+    assert _stored(task_id=task_id).step == "in_review"
+
+
+def test_filing_details_do_not_count_as_work_on_the_task(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    assert main(["task", "step", "--id", task_id, "--ticket", "EX-42"]) == 0
+    assert not _stored(task_id=task_id).field(key="owner_touched")
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "done"
+
+
+def test_a_blocker_on_file_keeps_a_rule_result_open_whatever_else(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    blocked = _stored(task_id=task_id).with_section(name="Missing", text="Finance sign-off.")
+    TaskStore().path_for(task_id=task_id).write_text(render_task(task=blocked), encoding="utf-8")
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "in_review"
+    assert not with_rule_result(task=blocked, has_result=True).field(key=FIELD_RULE_RESULT)
+
+
+def test_a_new_result_on_a_rule_closed_task_goes_back_to_review(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert main(["task", "step", "--id", task_id, "--result", "The totals differ by 100"]) == 0
+    assert _stored(task_id=task_id).step == "in_review"
+
+
+def test_progress_by_a_session_restarted_on_a_rule_closed_task_stays_working(
+    tmp_path: Path,
+) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert main(["task", "start", "--id", task_id, "--session", "local-session"]) == 0
+    assert main(["task", "step", "--id", task_id, "--result", "Checked two rows so far"]) == 0
+    task = _stored(task_id=task_id)
+    assert task.step == "working" and not task.field(key=FIELD_CLOSED_BY)
+
+
+def test_a_session_start_on_a_big_rule_closed_task_opens_it(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    big = _stored(task_id=task_id).with_fields(fields={"size": "big"})
+    TaskStore().path_for(task_id=task_id).write_text(render_task(task=big), encoding="utf-8")
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "done"
+    assert main(["task", "start", "--id", task_id, "--session", "local"]) == 0
+    assert _stored(task_id=task_id).step == "card_ready"

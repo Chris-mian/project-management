@@ -114,6 +114,8 @@ AUTONOMY_KEY = "autonomy"
 AUTONOMY_ALLOWED_KINDS = ("investigation", "doc", "design", "data", "review")
 AUTONOMY_DEFAULT_KINDS = ("investigation", "doc")
 AUTONOMY_DEFAULT_CLOSE_DAYS = 3
+AUTONOMY_MAX_CLOSE_DAYS = 365
+SECONDS_PER_DAY = 86400
 # A start given by the rule, kept apart from `go_by`: which rule and when, the card it was for,
 # and whether the owner has seen it in "Decided for you".
 FIELD_GRANTED_BY = "granted_by"
@@ -135,3 +137,24 @@ REVERSAL_MESSAGE = (
     "Reverse this: it was started by the autonomy rule, not by my go. Stop, undo what it "
     "changed, and say what was undone."
 )
+# Closing by rule: what a rule-started run's finished result was (when, a digest of its text, how
+# many owner messages there were), so only that exact result closes after the quiet days.
+FIELD_RULE_RESULT = "rule_result"
+RULE_RESULT_TEMPLATE = "at={at} result={digest} msgs={count}"
+RULE_RESULT_DIGEST_HEX = 12
+FIELD_CLOSED_BY = "closed_by"
+CLOSED_BY_RULE = "rule"
+FIELD_CLOSED_SEEN = "closed_seen"
+# The owner's own Done or Drop, with when: it always wins over a close by rule.
+FIELD_OWNER_CLOSED = "owner_closed"
+# The result a close by rule closed.
+FIELD_CLOSED_RESULT = "closed_result"
+OWNER_CLOSED_TEMPLATE = "{step} {at}"
+OWNER_DISPOSITION_EVENT = "the owner's own {step} kept over the close by rule"
+# Read by the board as a finish, like any other done.
+CLOSED_BY_RULE_EVENT = "done, closed by rule after {days} quiet days"
+REOPENED_BY_REPLY_EVENT = "reopened: a reply came after the close by rule"
+# Set for good once the owner or a session moves the task by hand (a step, a result, Done, Drop,
+# Reopen or a session start): the rule never closes such a task.
+FIELD_OWNER_TOUCHED = "owner_touched"
+OWNER_TOUCHED_YES = "yes"

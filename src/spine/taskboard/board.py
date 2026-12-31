@@ -42,6 +42,9 @@ from ..taskrun.api import held_commit, is_backlog_card, is_runner_carried, start
 from ..taskrun.autonomy import Autonomy, is_rule_started, rule_resume_refusal
 from ..taskrun.config import RunnerConfig
 from ..taskrun.constants import (
+    CLOSED_BY_RULE,
+    FIELD_CLOSED_BY,
+    FIELD_CLOSED_SEEN,
     FIELD_GRANTED_BY,
     FIELD_GRANTED_SEEN,
     FIELD_RULE_WAIT,
@@ -512,12 +515,21 @@ def finished_at(*, task: Task) -> datetime | None:
     return logged_done_at(task=task) or parse_stamp(text=task.updated_at)
 
 
+def _is_unseen_rule_close(*, task: Task) -> bool:
+    return task.field(key=FIELD_CLOSED_BY) == CLOSED_BY_RULE and not task.field(
+        key=FIELD_CLOSED_SEEN
+    )
+
+
 def group_key(*, task: Task, now: datetime) -> str | None:
     """Which group a task sits in; None for dropped tasks and work done before this week."""
     step = task.step
     if step == TASK_STEP_DROPPED:
         return None
     if step == TASK_STEP_DONE:
+        if _is_unseen_rule_close(task=task):
+            # Kept in view until Chris has seen it, however long ago the rule closed it.
+            return GROUP_DONE_THIS_WEEK
         finished = finished_at(task=task)
         if finished is None or now - finished > timedelta(days=TASKBOARD_DONE_WINDOW_DAYS):
             return None
@@ -607,6 +619,8 @@ def _decided(
         "wait": waited,
         # A reply the rule's work has not taken yet, and something says why: show it.
         "held": needs_go or (is_pending and bool(waited)),
+        "closed": task.step == TASK_STEP_DONE and task.field(key=FIELD_CLOSED_BY) == CLOSED_BY_RULE,
+        "closed_seen": bool(task.field(key=FIELD_CLOSED_SEEN)),
     }
 
 
