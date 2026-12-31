@@ -18,7 +18,7 @@ from spine.task import _apply_ask, _apply_owner_answer, _apply_start, back_to_sa
 from spine.task.merge import merge_task_texts
 from spine.task.messages import AUTHOR_YOU, add_message, unread
 from spine.task.model import InvalidTaskValueError, Task, parse_task, render_task
-from spine.task.store import TaskStore, machine_name
+from spine.task.store import SessionTasks, TaskStore, machine_name
 from spine.taskboard.actions import go_task
 from spine.taskboard.board import (
     RULE_HELD_CLAUSE,
@@ -29,8 +29,8 @@ from spine.taskboard.board import (
     local_autonomy,
     logged_done_at,
 )
-from spine.taskrun.autonomy import Autonomy, is_rule_started, mark_decided
-from spine.taskrun.closing import closed_by_rule, reopened, with_rule_result
+from spine.taskrun.autonomy import Autonomy, AutonomyRule, is_rule_started, mark_decided
+from spine.taskrun.closing import close_refusal, closed_by_rule, reopened, with_rule_result
 from spine.taskrun.config import RunnerConfig, parse_config
 from spine.taskrun.constants import (
     FIELD_CLOSED_BY,
@@ -1035,3 +1035,24 @@ def test_a_session_bound_while_the_run_worked_keeps_the_result_open(tmp_path: Pa
     _age_evidence(task_id=task_id, days=0)
     _close_pass(tmp_path=tmp_path, launcher=launcher)
     assert _stored(task_id=task_id).step != "done"
+
+
+def test_a_bound_session_keeps_a_rule_result_open(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    SessionTasks().bind(session_id="review-session", task_id=task_id)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "in_review"
+
+
+def test_an_oversized_quiet_period_turns_autonomy_off_and_never_breaks_a_pass(
+    tmp_path: Path,
+) -> None:
+    assert (
+        _config(autonomy={"projects": [PROJECT], "close_after_days": 2147483647}).autonomy.rule
+        is None
+    )
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    huge = AutonomyRule(projects=(PROJECT,), close_after_days=2147483647)
+    assert close_refusal(task=_stored(task_id=task_id), autonomy=Autonomy(rule=huge), now=QUIET)

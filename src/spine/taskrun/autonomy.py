@@ -19,6 +19,7 @@ from .constants import (
     AUTONOMY_DEFAULT_CLOSE_DAYS,
     AUTONOMY_DEFAULT_KINDS,
     AUTONOMY_KEY,
+    AUTONOMY_MAX_CLOSE_DAYS,
     FIELD_BACKLOG,
     FIELD_CLOSED_SEEN,
     FIELD_GRANTED_BY,
@@ -113,8 +114,14 @@ def _until(*, value: object) -> str:
 def _close_days(*, value: object) -> int:
     if value is None:
         return AUTONOMY_DEFAULT_CLOSE_DAYS
-    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-        raise ValueError("autonomy.close_after_days must be a whole number of days, 1 or more")
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or not 1 <= value <= AUTONOMY_MAX_CLOSE_DAYS
+    ):
+        raise ValueError(
+            f"autonomy.close_after_days must be a whole number of days, 1 to {AUTONOMY_MAX_CLOSE_DAYS}"
+        )
     return value
 
 

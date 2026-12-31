@@ -781,6 +781,9 @@ class Runner:
         if rule is None:
             return
         for task in self.store.open_tasks():
+            if self.sessions.sessions_for(task_id=task.task_id):
+                # A live session has the task, as it would hold back a start by rule.
+                continue
             if close_refusal(task=task, autonomy=autonomy, now=self.clock()):
                 continue
 
@@ -788,6 +791,8 @@ class Runner:
                 # The settings on disk now: the rule may have been removed during the pass.
                 fresh = self._settings_now()
                 if fresh is None or not fresh.is_enabled_here or fresh.autonomy.rule is None:
+                    return current
+                if self.sessions.sessions_for(task_id=current.task_id):
                     return current
                 if close_refusal(task=current, autonomy=fresh.autonomy, now=self.clock()):
                     return current

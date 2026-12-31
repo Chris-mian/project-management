@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from ..constants import (
     TASK_SECTION_RESULT,
@@ -39,6 +39,7 @@ from .constants import (
     REOPENED_BY_REPLY_EVENT,
     RULE_RESULT_DIGEST_HEX,
     RULE_RESULT_TEMPLATE,
+    SECONDS_PER_DAY,
 )
 
 RULE_RESULT_PATTERN = re.compile(
@@ -100,7 +101,7 @@ def close_refusal(*, task: Task, autonomy: Autonomy, now: datetime) -> str:
     at, digest, count = evidence
     if digest != result_digest(task=task) or count != owner_message_count(task=task):
         return "the result or the messages changed since the rule's work finished"
-    if now - at < timedelta(days=autonomy.rule.close_after_days):
+    if (now - at).total_seconds() < autonomy.rule.close_after_days * SECONDS_PER_DAY:
         return "not quiet long enough yet"
     return ""
 

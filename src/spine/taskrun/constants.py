@@ -114,6 +114,8 @@ AUTONOMY_KEY = "autonomy"
 AUTONOMY_ALLOWED_KINDS = ("investigation", "doc", "design", "data", "review")
 AUTONOMY_DEFAULT_KINDS = ("investigation", "doc")
 AUTONOMY_DEFAULT_CLOSE_DAYS = 3
+AUTONOMY_MAX_CLOSE_DAYS = 365
+SECONDS_PER_DAY = 86400
 # A start given by the rule, kept apart from `go_by`: which rule and when, the card it was for,
 # and whether the owner has seen it in "Decided for you".
 FIELD_GRANTED_BY = "granted_by"
