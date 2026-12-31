@@ -74,7 +74,6 @@ from .constants import (
     FIELD_CLAIM,
     FIELD_CLAIM_SEEN,
     FIELD_GO_CARD,
-    FIELD_GRANT_MSGS,
     FIELD_GRANTED_BY,
     FIELD_GRANTED_CARD,
     FIELD_GRANTED_SEEN,
@@ -1312,7 +1311,6 @@ def _granted(*, task: Task, started_at: str) -> dict[str, object]:
         FIELD_GRANTED_CARD: task.card_mark,
         FIELD_GRANTED_SEEN: "",
         FIELD_RULE_WAIT: "",
-        FIELD_GRANT_MSGS: str(owner_message_count(task=task)),
     }
 
 

@@ -29,7 +29,6 @@ from .constants import (
     FIELD_CLOSED_BY,
     FIELD_CLOSED_RESULT,
     FIELD_CLOSED_SEEN,
-    FIELD_GRANT_MSGS,
     FIELD_OWNER_CLOSED,
     FIELD_RULE_RESULT,
     OWNER_DISPOSITION_EVENT,
@@ -60,7 +59,8 @@ def with_rule_result(*, task: Task, has_result: bool) -> Task:
         and not open_briefs(task=task)
     )
     count = owner_message_count(task=task)
-    is_untouched = task.field(key=FIELD_GRANT_MSGS) == str(count)
+    # A task the owner has ever written on is his to close.
+    is_untouched = count == 0
     evidence = (
         RULE_RESULT_TEMPLATE.format(at=now_stamp(), digest=result_digest(task=task), count=count)
         if is_closable and is_untouched

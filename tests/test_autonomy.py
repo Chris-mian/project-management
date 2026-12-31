@@ -1058,3 +1058,12 @@ def test_once_the_owner_writes_on_rule_work_the_rule_never_closes_it(tmp_path: P
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     task = _stored(task_id=task_id)
     assert task.step == "in_review" and not task.field(key=FIELD_RULE_RESULT)
+
+
+def test_a_task_the_owner_ever_wrote_on_is_never_closed_by_rule(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    _say(task_id=task_id, text="Wrong account. Use account B.")
+    # Even with the reply read and the grant on file, as after a Reopen and a new grant.
+    task = mark_read(task=_stored(task_id=task_id))
+    assert is_rule_started(task=task) and task.step == "in_review"
+    assert not with_rule_result(task=task, has_result=True).field(key=FIELD_RULE_RESULT)
