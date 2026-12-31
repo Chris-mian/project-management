@@ -8,12 +8,18 @@ from __future__ import annotations
 
 import json
 import os
+from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from ..constants import TASK_PROMPT_CAPTURE_PREFIXES, TASK_PROMPT_FEEDBACK_PREFIX
+from ..constants import (
+    SESSION_TAIL_MESSAGE_MAX_CHARS,
+    SESSION_TAIL_MESSAGES,
+    TASK_PROMPT_CAPTURE_PREFIXES,
+    TASK_PROMPT_FEEDBACK_PREFIX,
+)
 from .constants import (
     DEFAULT_CLAUDE_PROJECTS_DIR,
     DURATION_PATTERN,
@@ -35,6 +41,7 @@ from .constants import (
 )
 
 USER_ENTRY_TYPE = "user"
+ASSISTANT_ENTRY_TYPE = "assistant"
 TEXT_BLOCK_TYPE = "text"
 TOOL_RESULT_BLOCK_TYPE = "tool_result"
 ALREADY_CAPTURED_PREFIXES: tuple[str, ...] = (
@@ -65,6 +72,15 @@ class SessionMessages:
     session_id: str
     main_request: str
     messages: tuple[TypedMessage, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SessionTail:
+    """The last things a session's agent said, and whether its user has written since."""
+
+    messages: tuple[str, ...]
+    said_at: datetime
+    is_user_last: bool
 
 
 def parse_duration(*, text: str) -> timedelta:
@@ -225,3 +241,50 @@ def read_session(*, path: Path, since: datetime) -> SessionMessages | None:
         main_request=main_request,
         messages=tuple(in_window),
     )
+
+
+def _session_file(*, session_id: str) -> Path | None:
+    """The session's transcript on this machine, outside the folders that are never opened."""
+    if not session_id or Path(session_id).name != session_id:
+        return None
+    for path in projects_dir().glob(f"*/{session_id}.jsonl"):
+        if not is_excluded_folder(name=path.parent.name):
+            return path
+    return None
+
+
+def _spoken(*, entry: dict[str, object]) -> str:
+    """The text of a top-level message from either side; "" for anything else."""
+    if entry.get("isSidechain") or entry.get("type") not in (USER_ENTRY_TYPE, ASSISTANT_ENTRY_TYPE):
+        return ""
+    message = entry.get("message")
+    text = _raw_text(content=message.get("content") if isinstance(message, dict) else None)
+    return (text or "").strip()
+
+
+def session_tail(*, session_id: str) -> SessionTail | None:
+    """The agent's last messages in the session; None when the transcript is not here, holds
+    none, or carries a privilege stamp anywhere in what either side said."""
+    path = _session_file(session_id=session_id)
+    if path is None:
+        return None
+    kept: deque[str] = deque(maxlen=SESSION_TAIL_MESSAGES)
+    said_at: datetime | None = None
+    is_user_last = False
+    entrypoint = ""
+    for entry in _entries(path=path):
+        entrypoint = entrypoint or str(entry.get("entrypoint") or "")
+        text = _spoken(entry=entry)
+        if not text:
+            continue
+        if has_privilege_stamp(text=text):
+            return None
+        if entry.get("type") == ASSISTANT_ENTRY_TYPE:
+            kept.append(text[-SESSION_TAIL_MESSAGE_MAX_CHARS:])
+            said_at = _said_at(entry=entry) or said_at
+            is_user_last = False
+        elif _is_typed_by_chris(entry=entry, entrypoint=entrypoint):
+            is_user_last = True
+    if not kept or said_at is None:
+        return None
+    return SessionTail(messages=tuple(kept), said_at=said_at, is_user_last=is_user_last)

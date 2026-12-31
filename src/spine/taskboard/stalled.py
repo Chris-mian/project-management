@@ -8,6 +8,7 @@ flag narrowed to work that was approved; there is no second clock.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -38,7 +39,8 @@ SECTION_WAITS = "waits"
 LOG_LINE_PREFIX = "- "
 AGE_SUFFIX = " ago"
 OWNER_SEPARATOR = ":"
-STALL_KEY_SESSION_PREFIX = "session "
+# Log events that say a session opened the task and nothing about the work.
+BOOKKEEPING_EVENT = re.compile(r"^- \S+ (?:created from|started by session|card written)\b")
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,9 +106,14 @@ def _short(*, text: str) -> str:
 
 
 def last_line(*, task: Task) -> str:
-    """What the task was doing last: the last line of its Result, else its last Log event."""
+    """What the task was doing last: the last line of its Result, else its last Log event that
+    is about the work."""
     for name in (TASK_SECTION_RESULT, TASK_SECTION_LOG):
-        lines = [line.strip() for line in task.section(name=name).splitlines() if line.strip()]
+        lines = [
+            line.strip()
+            for line in task.section(name=name).splitlines()
+            if line.strip() and not BOOKKEEPING_EVENT.match(line.strip())
+        ]
         if not lines:
             continue
         line = lines[-1]
@@ -153,16 +160,6 @@ def _aware(*, text: str) -> datetime | None:
     except ValueError:
         return None
     return stamp if stamp.tzinfo is not None else stamp.astimezone()
-
-
-def stall_key(*, task: Task, reason: str) -> str:
-    """What one stall is known by, so it is reported once whatever its reason reads as: the
-    session that holds the task, else the last change before the quiet. A task that moves
-    again leaves the list, so its next stall is reported anew."""
-    if not reason:
-        return ""
-    session = owner_session(task=task)
-    return f"{STALL_KEY_SESSION_PREFIX}{session}" if session else task.updated_at
 
 
 def stall_line(*, row: BoardRow) -> str:
@@ -226,7 +223,6 @@ __all__ = [
     "lines_from_rows",
     "live_sessions",
     "owner_session",
-    "stall_key",
     "stall_line",
     "stall_reason",
     "waits_line",

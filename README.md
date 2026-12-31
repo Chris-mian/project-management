@@ -216,6 +216,19 @@ top-level keys over the rest for the machine of that name (objects such as `work
 one level deep), and its `"repos"` merges per repository, so a machine can change one repo's
 `path` or `setup` and keep the rest.
 
+### One message a day
+
+`spine notify run` runs every hour on each machine. It reads the last messages of the sessions
+that own stopped tasks and writes one plain line per task, with the project and milestone it
+belongs to, into `_notes-<machine>.json` in the tasks folder. Two hours before the message is due
+it does the same for the tasks being worked on. A stopped task is closed when its own session said,
+as its last word, that everything is delivered, and no pull request or required question is open.
+
+Once a day, from `digest_hour`, the first machine in `enabled_on` sends one message through
+`notify_command`: what needs a decision (each with a question), what is moving, and what closed.
+Each task sits under its project and milestone with a progress bar. A place the model chose, not
+the task file, reads "probably". `spine notify run --dry-run` prints the message and sends nothing.
+
 ### Always on
 
 `spine serve` under launchd, plus a menu-bar app that shows the count of overdue-and-due-today and

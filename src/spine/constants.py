@@ -668,8 +668,26 @@ NOTIFY_HOURS_IN_DAY = 24
 # A session silent this long is taken as ended: there is no session-end signal to read.
 TASK_STALL_SESSION_GONE_HOURS = 2
 NOTIFY_LOCK_FILE_NAME = "notify.lock"
-NOTIFY_STALL_LINES_MAX = 10
-NOTIFY_DIGEST_LINES_PER_PROJECT = 7
+# The daily message: how many tasks each part shows, and the milestone's progress bar.
+NOTIFY_NEEDS_MAX = 5
+NOTIFY_MOVING_MAX = 5
+NOTIFY_CLOSED_MAX = 10
+NOTIFY_WINDOW_HOURS = 24
+NOTIFY_BAR_CELLS = 10
+NOTIFY_BAR_DONE = "▓"
+NOTIFY_BAR_LEFT = "░"
+# What each task's line says, one file per machine in the tasks dir: a session's transcript is
+# only on the machine it ran on.
+NOTES_FILE_PREFIX = "_notes-"
+NOTES_FILE_SUFFIX = ".json"
+NOTES_PER_PASS_MAX = 24
+# Stopped tasks are read every pass; the rest only from this long before the message is due.
+NOTES_LEAD_HOURS = 2
+NOTES_PARALLEL_CALLS = 4
+NOTES_LINE_MAX_CHARS = 160
+NOTES_TASK_TEXT_MAX_CHARS = 6000
+SESSION_TAIL_MESSAGES = 2
+SESSION_TAIL_MESSAGE_MAX_CHARS = 4000
 NOTIFY_ERROR_MAX_CHARS = 300
 NOTIFY_NO_PROJECT = "no project"
 TASK_UNMOVED_AFTER_DAYS = 7

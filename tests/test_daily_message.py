@@ -1,0 +1,516 @@
+"""The daily message: its three parts, the notes behind each line, and what gets closed."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from spine.classify.client import ModelUnavailableError
+from spine.constants import TASK_SECTION_NEEDS_YOU, TASK_SECTION_RESULT
+from spine.model import Doc, DocKind, Project, ReadWhen
+from spine.notify import notify_pass
+from spine.notify.fill import fill_notes
+from spine.notify.message import NO_RECORD, STOPPED_QUESTION, daily_message
+from spine.notify.notes import Note, all_notes, load_notes, notes_path, save_notes
+from spine.notify.places import Atlas, progress_bar
+from spine.notify.run import is_digest_near, run_notify
+from spine.notify.select import select
+from spine.notify.state import NotifyState, load_state
+from spine.notify.writer import ModelNoteWriter, PlanChoice, parse_note
+from spine.plan import plan_in
+from spine.task.model import Task, new_task
+from spine.task.store import TaskStore
+from spine.taskboard import build_board
+from spine.tasksweep.transcripts import SessionTail, session_tail
+
+NOW = datetime(2026, 12, 9, 12, 0, tzinfo=timezone(timedelta(hours=-5)))
+GO_BY = "cli 2026-12-01T09:00:00-05:00"
+SLUG = "relay"
+PROJECT = Project(slug=SLUG, name="Relay", docs_dir=Path("."))
+PLAN_LINES = (
+    "# Relay",
+    "## Milestone 1 — One switch (agreed)",
+    "- [x] Draw the switch",
+    "- [ ] Build the switch",
+    "- [ ] Test the switch",
+    "- [ ] Ship the switch",
+    "## Milestone 2 — Old routes",
+    "- [x] Move route A",
+)
+SESSION = "abc-1"
+FINISHED_SENTENCE = "All three pages are live and nothing is left."
+FAILED = "exit 1: no route to the chat service"
+
+
+@pytest.fixture(autouse=True)
+def isolated_task_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SPINE_HOME", str(tmp_path / "spine-home"))
+    monkeypatch.setenv("SPINE_TASKS_DIR", str(tmp_path / "tasks"))
+    monkeypatch.setenv("SPINE_CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    monkeypatch.setenv("SPINE_CLAUDE_PROJECTS_DIR", str(tmp_path / "transcripts"))
+    monkeypatch.delenv("SPINE_TASK_PREFIX", raising=False)
+
+
+def _plan():
+    return plan_in(
+        doc=Doc(
+            doc_id=f"{SLUG}:README",
+            path=Path("README.md"),
+            kind=DocKind.ROLLOUT,
+            read_when=ReadWhen.IN_AREA,
+            title="README.md",
+            body="\n".join(PLAN_LINES),
+            project_slug=SLUG,
+        )
+    )
+
+
+def _task(*, task_id: str, step: str, hours_ago: float = 1, **fields: str) -> Task:
+    stamp = (NOW - timedelta(hours=hours_ago)).isoformat()
+    task = new_task(task_id=task_id, title=f"title {task_id}", request="r", source="t")
+    return task.with_fields(fields={"step": step, "updated_at": stamp, "goal": SLUG, **fields})
+
+
+def _atlas(*, tasks: list[Task]) -> Atlas:
+    return Atlas(projects=[PROJECT], plans={SLUG: _plan()}, tasks=tasks)
+
+
+def _selection(*, tasks: list[Task]):
+    board = build_board(tasks=tasks, now=NOW)
+    return select(rows=[row for group in board.groups for row in group.rows], now=NOW)
+
+
+def _message(*, tasks: list[Task], notes: dict[str, Note] | None = None, problem_count: int = 0) -> str:
+    return daily_message(
+        selection=_selection(tasks=tasks),
+        tasks={task.task_id: task for task in tasks},
+        notes=notes or {},
+        atlas=_atlas(tasks=tasks),
+        problem_count=problem_count,
+    )
+
+
+# ---- the message ----------------------------------------------------------------------------
+
+
+def test_a_line_shows_its_project_milestone_bar_and_plain_words() -> None:
+    tasks = [
+        _task(task_id="T1", step="needs_you", milestone="milestone-1"),
+        _task(task_id="T2", step="working", milestone="milestone-1"),
+        _task(task_id="T3", step="done"),
+    ]
+    notes = {
+        "T1": Note(where="Half built.", state="needs_answer", question="Blue?", suggestion="Yes"),
+        "T2": Note(where="Being tested."),
+        "T3": Note(where="People can switch."),
+    }
+    assert _message(tasks=tasks, notes=notes).splitlines() == [
+        "NEEDS YOUR DECISION (1)",
+        "",
+        "Relay · Milestone 1: One switch",
+        "▓▓░░░░░░░░ 1 of 4",
+        "• Half built. (T1)",
+        "   → Blue? Suggested: Yes",
+        "",
+        "MOVING, NOTHING TO DO (1)",
+        "",
+        "Relay · Milestone 1: One switch",
+        "▓▓░░░░░░░░ 1 of 4",
+        "• Being tested. (T2)",
+        "",
+        "CLOSED (1)",
+        "",
+        "• Relay: People can switch. (T3)",
+        "",
+        "Closed by mistake? Reopen it on the board.",
+    ]
+
+
+def test_a_task_that_only_started_says_no_progress_and_never_that_it_started() -> None:
+    task = _task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY).with_log_entry(
+        event="started by session 1234"
+    ).with_fields(fields={"updated_at": (NOW - timedelta(hours=30)).isoformat()})
+    text = _message(tasks=[task])
+    assert NO_RECORD in text and STOPPED_QUESTION in text
+    assert "started by" not in text
+
+
+def test_no_task_is_in_two_parts_and_every_one_that_needs_an_answer_asks_a_question() -> None:
+    tasks = [
+        _task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY),
+        _task(task_id="T2", step="card_ready").with_section(name="Card", text="Goal: x"),
+        _task(task_id="T3", step="in_review"),
+        _task(task_id="T4", step="working"),
+    ]
+    text = _message(tasks=tasks)
+    assert all(text.count(f"({task.task_id})") == 1 for task in tasks)
+    assert text.count("   → ") == text.split("MOVING")[0].count("• ")
+
+
+def test_a_question_on_the_task_is_asked_with_its_recommendation() -> None:
+    line = "- [ ] Which store? ¦ id: b1a2b3c4d ¦ rec: SQLite ¦ options: SQLite | files"
+    task = _task(task_id="T1", step="needs_you").with_section(name=TASK_SECTION_NEEDS_YOU, text=line)
+    assert "→ Which store? Suggested: SQLite" in _message(tasks=[task])
+
+
+def test_a_guessed_place_says_so_and_an_unknown_one_is_no_project() -> None:
+    unfiled = _task(task_id="T1", step="working", goal="")
+    note = Note(where="Going.", project=SLUG, milestone="milestone-1")
+    assert "probably Relay · Milestone 1: One switch" in _message(tasks=[unfiled], notes={"T1": note})
+    filed = _task(task_id="T1", step="working")
+    assert "Relay · probably Milestone 1: One switch" in _message(tasks=[filed], notes={"T1": note})
+    assert "no project" in _message(tasks=[unfiled])
+
+
+def test_each_part_is_capped_and_says_how_many_more() -> None:
+    tasks = [_task(task_id=f"T{n}", step="needs_you") for n in range(1, 9)]
+    text = _message(tasks=tasks)
+    assert "NEEDS YOUR DECISION (8)" in text and "3 more on the board." in text
+    assert text.count("• ") == 5
+
+
+def test_unread_task_files_are_counted_and_a_quiet_day_says_nothing() -> None:
+    assert _message(tasks=[]) == ""
+    assert _message(tasks=[], problem_count=1).startswith("1 task files could not be read")
+
+
+def test_an_old_finish_edited_today_is_not_closed_today() -> None:
+    old = _task(task_id="T2", step="done").with_section(
+        name="Log", text=f"- {(NOW - timedelta(days=3)).isoformat()} done"
+    )
+    assert _message(tasks=[old]) == ""
+
+
+def test_the_bar_is_full_only_when_all_is_done() -> None:
+    assert progress_bar(done=19, total=20) == "▓▓▓▓▓▓▓▓▓░ 19 of 20"
+    assert progress_bar(done=2, total=2) == "▓▓▓▓▓▓▓▓▓▓ 2 of 2"
+    assert progress_bar(done=0, total=0) == ""
+
+
+def test_a_finished_milestone_is_not_offered_as_a_guess() -> None:
+    (choice,) = _atlas(tasks=[]).choices()
+    assert [key for key, _ in choice.milestones] == ["milestone-1"]
+    task = _task(task_id="T1", step="working")
+    note = Note(where="Going.", project=SLUG, milestone="milestone-2")
+    assert "Relay · no milestone" in _message(tasks=[task], notes={"T1": note})
+
+
+# ---- the note writer --------------------------------------------------------------------------
+
+CHOICES = (PlanChoice(slug=SLUG, name="Relay", milestones=(("milestone-1", "One switch"),)),)
+TAIL = SessionTail(messages=(f"Done. {FINISHED_SENTENCE}",), said_at=NOW, is_user_last=False)
+
+
+def _payload(**fields: str) -> str:
+    answer = dict.fromkeys(("evidence", "question", "suggestion", "project", "milestone"), "")
+    return json.dumps({**answer, "where": "Pages are live.", "state": "unfinished", **fields})
+
+
+def test_finished_needs_the_sessions_own_words_said_last() -> None:
+    payload = _payload(state="finished", evidence=FINISHED_SENTENCE)
+    assert parse_note(payload=payload, tail=TAIL, choices=CHOICES).state == "finished"
+    invented = _payload(state="finished", evidence="Everything was delivered.")
+    assert parse_note(payload=invented, tail=TAIL, choices=CHOICES).state == "unfinished"
+    empty = _payload(state="finished")
+    assert parse_note(payload=empty, tail=TAIL, choices=CHOICES).state == "unfinished"
+    answered = replace(TAIL, is_user_last=True)
+    assert parse_note(payload=payload, tail=answered, choices=CHOICES).state == "unfinished"
+    assert parse_note(payload=payload, tail=None, choices=CHOICES).state == "unfinished"
+
+
+def test_a_place_that_was_not_offered_is_dropped() -> None:
+    note = parse_note(payload=_payload(project="other", milestone="milestone-1"), tail=None, choices=CHOICES)
+    assert (note.project, note.milestone) == ("", "")
+    note = parse_note(payload=_payload(project=SLUG, milestone="m9"), tail=None, choices=CHOICES)
+    assert (note.project, note.milestone) == (SLUG, "")
+
+
+def test_an_unusable_answer_is_a_model_failure() -> None:
+    for payload in ("not json", "[]", _payload(where="")):
+        with pytest.raises(ModelUnavailableError):
+            parse_note(payload=payload, tail=None, choices=CHOICES)
+
+
+def test_the_writer_sends_the_task_and_the_session_words() -> None:
+    seen: list[str] = []
+
+    def create(**request: object) -> object:
+        seen.append(request["messages"][0]["content"])
+        block = SimpleNamespace(type="text", text=_payload())
+        return SimpleNamespace(content=[block], stop_reason="end_turn")
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    note = ModelNoteWriter(client=client).write(
+        task=_task(task_id="T1", step="working"), tail=TAIL, choices=CHOICES
+    )
+    assert note.where == "Pages are live."
+    assert FINISHED_SENTENCE in seen[0] and "title T1" in seen[0]
+
+
+# ---- the session's last words -----------------------------------------------------------------
+
+
+def _transcript(*, tmp_path: Path, lines: list[tuple[str, str]], folder: str = "-Users-x-dev") -> None:
+    home = tmp_path / "transcripts" / folder
+    home.mkdir(parents=True, exist_ok=True)
+    entries = [
+        {
+            "type": who,
+            "timestamp": (NOW - timedelta(hours=40) + timedelta(minutes=n)).isoformat(),
+            "entrypoint": "cli",
+            "message": {"content": [{"type": "text", "text": text}]},
+        }
+        for n, (who, text) in enumerate(lines)
+    ]
+    (home / f"{SESSION}.jsonl").write_text("\n".join(json.dumps(entry) for entry in entries))
+
+
+def test_the_tail_is_the_agents_last_messages_and_who_spoke_last(tmp_path: Path) -> None:
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "a"), ("assistant", "b"), ("assistant", "c")])
+    tail = session_tail(session_id=SESSION)
+    assert tail is not None and tail.messages == ("b", "c") and not tail.is_user_last
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "a"), ("user", "one more thing")])
+    tail = session_tail(session_id=SESSION)
+    assert tail is not None and tail.is_user_last
+
+
+def test_a_stamped_or_excluded_session_is_never_read(tmp_path: Path) -> None:
+    _transcript(
+        tmp_path=tmp_path, lines=[("user", "PRIVILEGED & CONFIDENTIAL memo"), ("assistant", "ok")]
+    )
+    assert session_tail(session_id=SESSION) is None
+    (tmp_path / "transcripts" / "-Users-x-dev" / f"{SESSION}.jsonl").unlink()
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "a")], folder="-private-tmp-x")
+    assert session_tail(session_id=SESSION) is None
+    assert session_tail(session_id="../x") is None and session_tail(session_id="") is None
+
+
+# ---- filling and closing ----------------------------------------------------------------------
+
+
+class FakeWriter:
+    def __init__(self, note: Note | None = None) -> None:
+        self.note = note
+        self.asked: list[tuple[str, bool]] = []
+
+    def write(self, *, task: Task, tail: SessionTail | None, choices: object) -> Note:
+        self.asked.append((task.task_id, tail is not None))
+        if self.note is None:
+            raise ModelUnavailableError("offline")
+        return self.note
+
+
+def _store(*, tasks: list[Task]) -> TaskStore:
+    from spine.paths import tasks_dir
+    from spine.task.model import render_task
+
+    tasks_dir().mkdir(parents=True, exist_ok=True)
+    for task in tasks:
+        (tasks_dir() / f"{task.task_id}.md").write_text(render_task(task=task))
+    return TaskStore()
+
+
+def _fill(*, store: TaskStore, writer: FakeWriter, is_sender: bool = True, is_near: bool = True):
+    return fill_notes(
+        store=store,
+        selection=_selection(tasks=list(store.all())),
+        machine="box",
+        is_sender=is_sender,
+        is_message_near=is_near,
+        choices=CHOICES,
+        writer=writer,
+        now=NOW,
+    )
+
+
+def _stopped(**fields: str) -> Task:
+    return _task(
+        task_id="T1", step="working", hours_ago=30, go_by=GO_BY, owner=f"box:{SESSION}", **fields
+    )
+
+
+FINISHED = Note(where="Pages are live.", state="finished")
+
+
+def test_a_stopped_task_its_session_finished_is_closed_with_what_it_delivered(tmp_path: Path) -> None:
+    _transcript(tmp_path=tmp_path, lines=[("assistant", FINISHED_SENTENCE)])
+    store = _store(tasks=[_stopped()])
+    _, closed = _fill(store=store, writer=FakeWriter(note=FINISHED))
+    task = store.get(task_id="T1")
+    assert closed == ("T1",) and task is not None and task.step == "done"
+    assert task.section(name=TASK_SECTION_RESULT).strip() == "Pages are live."
+    held = all_notes(updated_at={"T1": task.updated_at})
+    assert held["T1"].where == "Pages are live."
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        _stopped(pr="123"),
+        _stopped().with_section(
+            name=TASK_SECTION_NEEDS_YOU, text="- [ ] Which? ¦ id: b1a2b3c4d ¦ required"
+        ),
+        _task(task_id="T1", step="working", hours_ago=2, owner=f"box:{SESSION}"),
+    ],
+    ids=["open pull request", "required question", "still moving"],
+)
+def test_a_task_with_something_open_is_not_closed(tmp_path: Path, task: Task) -> None:
+    _transcript(tmp_path=tmp_path, lines=[("assistant", FINISHED_SENTENCE)])
+    store = _store(tasks=[task])
+    _, closed = _fill(store=store, writer=FakeWriter(note=FINISHED))
+    kept = store.get(task_id="T1")
+    assert closed == () and kept is not None and kept.step == "working"
+
+
+def test_a_task_that_changed_while_its_note_was_written_is_not_closed(tmp_path: Path) -> None:
+    _transcript(tmp_path=tmp_path, lines=[("assistant", FINISHED_SENTENCE)])
+    store = _store(tasks=[_stopped()])
+
+    class EditingWriter(FakeWriter):
+        def write(self, *, task: Task, tail: SessionTail | None, choices: object) -> Note:
+            store.update(task_id="T1", priority="high")
+            return super().write(task=task, tail=tail, choices=choices)
+
+    _, closed = _fill(store=store, writer=EditingWriter(note=FINISHED))
+    kept = store.get(task_id="T1")
+    assert closed == () and kept is not None and kept.step == "working"
+
+
+def test_a_note_is_written_once_until_the_task_or_its_session_moves(tmp_path: Path) -> None:
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "half way")])
+    store, writer = _store(tasks=[_stopped()]), FakeWriter(note=Note(where="Half way."))
+    _fill(store=store, writer=writer)
+    _fill(store=store, writer=writer)
+    assert writer.asked == [("T1", True)]
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "half way"), ("assistant", "further")])
+    _fill(store=store, writer=writer)
+    assert len(writer.asked) == 2
+
+
+def test_only_the_sender_describes_another_machines_task_and_only_without_a_note() -> None:
+    task = _task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY, owner="laptop:s9")
+    store = _store(tasks=[task])
+    other = FakeWriter(note=Note(where="Going."))
+    _fill(store=store, writer=other, is_sender=False)
+    assert other.asked == []
+    known = Note(where="Known.", task_updated_at=task.updated_at, session_said_at="x")
+    save_notes(path=notes_path(machine="laptop"), notes={"T1": known})
+    _fill(store=store, writer=other)
+    assert other.asked == []
+    notes_path(machine="laptop").unlink()
+    _fill(store=store, writer=other)
+    assert other.asked == [("T1", False)]
+
+
+def test_until_the_message_is_near_only_stopped_tasks_are_read() -> None:
+    store = _store(tasks=[_stopped(), _task(task_id="T2", step="working")])
+    writer = FakeWriter(note=Note(where="Going."))
+    _fill(store=store, writer=writer, is_near=False)
+    assert [task_id for task_id, _ in writer.asked] == ["T1"]
+
+
+def test_a_model_failure_leaves_no_note_and_changes_nothing() -> None:
+    store = _store(tasks=[_stopped()])
+    assert _fill(store=store, writer=FakeWriter()) == (False, ())
+    assert load_notes(path=notes_path(machine="box")) == {}
+
+
+def test_a_note_for_an_older_state_of_the_task_does_not_hold() -> None:
+    save_notes(path=notes_path(machine="box"), notes={"T1": Note(where="Old.", task_updated_at="a")})
+    assert all_notes(updated_at={"T1": "b"}) == {}
+    assert all_notes(updated_at={"T1": "a"})["T1"].where == "Old."
+
+
+# ---- sending ----------------------------------------------------------------------------------
+
+
+class FakeSender:
+    def __init__(self, failure: str | None = None) -> None:
+        self.sent: list[str] = []
+        self.failure = failure
+
+    def __call__(self, text: str) -> str | None:
+        self.sent.append(text)
+        return self.failure
+
+
+def _send(*, state: Path, sender: FakeSender, text: str = "hello", now: datetime = NOW, hour: int = 9):
+    return run_notify(
+        compose=lambda: text, now=now, sender=sender, state_path=state, digest_hour=hour
+    )
+
+
+def test_one_message_a_day_from_its_hour(tmp_path: Path) -> None:
+    state, sender = tmp_path / "_notify.json", FakeSender()
+    _send(state=state, sender=sender, hour=13)
+    assert sender.sent == []
+    _send(state=state, sender=sender)
+    _send(state=state, sender=sender, now=NOW + timedelta(hours=3))
+    assert sender.sent == ["hello"]
+    _send(state=state, sender=sender, now=NOW + timedelta(days=1))
+    assert len(sender.sent) == 2
+
+
+def test_a_failed_send_is_recorded_and_tried_again_next_pass(tmp_path: Path) -> None:
+    state = tmp_path / "_notify.json"
+    assert _send(state=state, sender=FakeSender(failure=FAILED)).failure == FAILED
+    assert load_state(path=state).status()["last_error"] == FAILED
+    retry = FakeSender()
+    _send(state=state, sender=retry)
+    assert retry.sent == ["hello"]
+    assert "last_error" not in load_state(path=state).status()
+
+
+def test_a_day_with_nothing_to_say_sends_nothing_and_is_settled(tmp_path: Path) -> None:
+    state, sender = tmp_path / "_notify.json", FakeSender()
+    _send(state=state, sender=sender, text="")
+    assert sender.sent == [] and load_state(path=state).digest_day == NOW.date().isoformat()
+
+
+def test_state_written_before_the_daily_message_still_reads(tmp_path: Path) -> None:
+    state = tmp_path / "_notify.json"
+    state.write_text(json.dumps({"reported": {"T1": "x"}, "digest_day": "2026-12-08"}))
+    assert load_state(path=state).digest_day == "2026-12-08"
+
+
+def test_the_message_is_near_from_two_hours_before_until_it_is_sent() -> None:
+    assert is_digest_near(now=NOW, hour=14, state=NotifyState())
+    assert not is_digest_near(now=NOW, hour=15, state=NotifyState())
+    assert not is_digest_near(now=NOW, hour=9, state=NotifyState(digest_day="2026-12-09"))
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"enabled_on": ["some-other-machine"], "notify_command": ["true"]},
+        {
+            "enabled_on": ["box"],
+            "notify_command": ["true"],
+            "machines": {"laptop": {"enabled_on": ["laptop"]}},
+        },
+    ],
+)
+def test_a_machine_that_is_not_the_sender_does_not_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: dict
+) -> None:
+    from spine.task import store
+
+    monkeypatch.setattr(store, "machine_name", lambda: "laptop")
+    config_dir = tmp_path / "claude-config"
+    config_dir.mkdir()
+    (config_dir / "task-runner.json").write_text(json.dumps(settings))
+    assert notify_pass(is_dry_run=False) == [
+        "notify off on this machine (not the first machine in the shared enabled_on)"
+    ]
+
+
+def test_a_dry_run_prints_the_message_and_writes_nothing(tmp_path: Path) -> None:
+    _store(tasks=[_task(task_id="T1", step="needs_you", hours_ago=1)])
+    (text,) = notify_pass(is_dry_run=True)
+    assert "(T1)" in text
+    assert sorted(path.name for path in (tmp_path / "tasks").iterdir()) == ["T1.md"]
