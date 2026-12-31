@@ -1195,3 +1195,21 @@ def test_filing_details_do_not_count_as_work_on_the_task(tmp_path: Path) -> None
     assert not _stored(task_id=task_id).field(key="owner_touched")
     _close_pass(tmp_path=tmp_path, launcher=launcher)
     assert _stored(task_id=task_id).step == "done"
+
+
+def test_a_blocker_on_file_keeps_a_rule_result_open_whatever_else(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    blocked = _stored(task_id=task_id).with_section(name="Missing", text="Finance sign-off.")
+    TaskStore().path_for(task_id=task_id).write_text(render_task(task=blocked), encoding="utf-8")
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "in_review"
+    assert not with_rule_result(task=blocked, has_result=True).field(key=FIELD_RULE_RESULT)
+
+
+def test_a_new_result_on_a_rule_closed_task_goes_back_to_review(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert main(["task", "step", "--id", task_id, "--result", "The totals differ by 100"]) == 0
+    assert _stored(task_id=task_id).step == "in_review"

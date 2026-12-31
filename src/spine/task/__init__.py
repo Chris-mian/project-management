@@ -41,6 +41,7 @@ from ..constants import (
     TASK_STEP_DONE,
     TASK_STEP_DROPPED,
     TASK_STEP_GO,
+    TASK_STEP_IN_REVIEW,
     TASK_STEP_NEEDS_YOU,
     TASK_STEP_SAVED,
     TASK_STEP_SUGGESTED,
@@ -405,6 +406,9 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
         task = task.with_fields(fields=owner_touched())
     elif is_work:
         task = task.with_fields(fields=_without_rule_close(task=task))
+    if was_rule_closed and args.result is not None and args.step is None:
+        # A new result on a task the rule closed goes back to review: nobody has accepted it.
+        task = task.with_fields(fields={"step": TASK_STEP_IN_REVIEW})
     if args.result is not None:
         from ..taskrun.constants import FIELD_RULE_RESULT
 

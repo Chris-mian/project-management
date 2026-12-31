@@ -12,6 +12,7 @@ import re
 from datetime import datetime
 
 from ..constants import (
+    TASK_SECTION_MISSING,
     TASK_SECTION_RESULT,
     TASK_STEP_DONE,
     TASK_STEP_DROPPED,
@@ -44,6 +45,10 @@ RULE_RESULT_PATTERN = re.compile(
 )
 
 
+def _has_blocker(*, task: Task) -> bool:
+    return bool(task.section(name=TASK_SECTION_MISSING).strip())
+
+
 def result_digest(*, task: Task) -> str:
     text = task.section(name=TASK_SECTION_RESULT).strip()
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:RULE_RESULT_DIGEST_HEX]
@@ -60,8 +65,10 @@ def with_rule_result(*, task: Task, has_result: bool) -> Task:
         and not open_briefs(task=task)
     )
     count = owner_message_count(task=task)
-    # A task the owner has ever written on or moved by hand is his to close.
-    is_untouched = count == 0 and not task.field(key=FIELD_OWNER_TOUCHED)
+    # A task the owner has ever written on or moved by hand, or with a blocker on file, is his to close.
+    is_untouched = (
+        count == 0 and not task.field(key=FIELD_OWNER_TOUCHED) and not _has_blocker(task=task)
+    )
     evidence = (
         RULE_RESULT_TEMPLATE.format(at=now_stamp(), digest=result_digest(task=task), count=count)
         if is_closable and is_untouched
@@ -92,6 +99,8 @@ def close_refusal(*, task: Task, autonomy: Autonomy, now: datetime) -> str:
         return "a session has taken the task"
     if task.field(key=FIELD_OWNER_TOUCHED) or owner_message_count(task=task):
         return "the owner has worked on the task by hand"
+    if _has_blocker(task=task):
+        return "something is still missing"
     refusal = rule_resume_refusal(task=task, autonomy=autonomy, now=now)
     if refusal or autonomy.rule is None:
         return refusal or "autonomy is off"
