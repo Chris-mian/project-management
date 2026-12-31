@@ -649,10 +649,12 @@ def _handle_feedback(args: argparse.Namespace) -> int:
 
 @_guarded
 def _handle_say(args: argparse.Namespace) -> int:
+    from ..taskrun.closing import with_owner_reply
+
     task = TaskStore().edit(
         task_id=args.id,
         message="message",
-        change=lambda task: add_message(task=task, author=AUTHOR_YOU, text=args.text),
+        change=lambda task: with_owner_reply(task=task, text=args.text),
     )
     _print_id_and_step(task=task)
     _kick_runner()

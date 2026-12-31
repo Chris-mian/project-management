@@ -19,7 +19,7 @@ from ..constants import (
     TASK_STEP_WORKING,
 )
 from ..task.decision_briefs import open_briefs
-from ..task.messages import owner_message_count, unread
+from ..task.messages import AUTHOR_YOU, add_message, owner_message_count, unread
 from ..task.model import Task, now_stamp
 from .api import has_new_claim
 from .autonomy import Autonomy, is_rule_started, rule_resume_refusal
@@ -167,3 +167,9 @@ def reopened(*, task: Task) -> Task:
         FIELD_RULE_RESULT: task.field(key=FIELD_RULE_RESULT) if is_same else "",
     }
     return task.with_fields(fields=fields).with_log_entry(event=REOPENED_BY_REPLY_EVENT)
+
+
+def with_owner_reply(*, task: Task, text: str) -> Task:
+    """The owner's reply on the task, which also reopens it when the rule had closed it."""
+    replied = add_message(task=task, author=AUTHOR_YOU, text=text)
+    return reopened(task=replied) if is_objected(task=replied) else replied

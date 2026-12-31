@@ -1108,3 +1108,12 @@ def test_a_question_the_parser_drops_still_keeps_the_result_open(tmp_path: Path)
     )
     _runner(launcher=launcher, tmp_path=tmp_path).tick()
     assert not _stored(task_id=task_id).field(key=FIELD_RULE_RESULT)
+
+
+def test_a_reply_reopens_a_rule_closed_task_even_with_the_runner_off(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "done"
+    assert main(["task", "say", "--id", task_id, "--text", "The totals are wrong."]) == 0
+    assert _stored(task_id=task_id).step == "in_review"
