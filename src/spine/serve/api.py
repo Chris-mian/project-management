@@ -325,15 +325,15 @@ def task_say_payload(*, task_id: str, text: str) -> dict[str, object]:
         return {ERROR_FIELD: NO_TASK_NAMED_MESSAGE}
     if not text.strip():
         return {ERROR_FIELD: EMPTY_TASK_MESSAGE_TEXT}
-    from ..task.messages import AUTHOR_YOU, add_message
     from ..task.store import TaskStore
+    from ..taskrun.closing import with_owner_reply
 
     return _kick_after(
         payload=_task_write(
             write=lambda: TaskStore().edit(
                 task_id=task_id.strip(),
                 message="message from dashboard",
-                change=lambda task: add_message(task=task, author=AUTHOR_YOU, text=text),
+                change=lambda task: with_owner_reply(task=task, text=text),
             ),
             task_id=task_id,
         )

@@ -56,6 +56,14 @@ from .api import (
     is_runner_carried,
 )
 from .autonomy import is_rule_started, rule_resume_refusal, rule_start_refusal
+from .closing import (
+    close_refusal,
+    closed_by_rule,
+    is_objected,
+    owner_disposition,
+    reopened,
+    with_owner_disposition,
+)
 from .config import RepoConfig, RunnerConfig, config_path
 from .constants import (
     BACKLOG_QUIET_HOURS,
@@ -87,6 +95,7 @@ from .constants import (
     HELD_FILE_NAME,
     HELD_TIP_KEY,
     OUTCOME_DONE,
+    REOPENED_BY_REPLY_EVENT,
     RESULTS_DIR_NAME,
     RULE_PROOF_FAILED,
     RUN_BACKGROUND,
@@ -471,6 +480,8 @@ class Runner:
                 self._recover_lost(report=report)
                 self._hand_over_leftovers(report=report)
                 self._ask_go_again(report=report)
+                self._reopen_objected(report=report)
+                self._close_quiet(report=report)
                 self._start_waiting(report=report)
                 self._warm_guard()
                 if not again.exists():
@@ -724,6 +735,72 @@ class Runner:
             if _is_go_outdated(task=task):
                 self.store.edit(task_id=task.task_id, message=GO_OUTDATED_EVENT, change=change)
                 report.note(text=f"{task.task_id}: {GO_OUTDATED_EVENT}")
+
+    def _reopen_objected(self, *, report: TickReport) -> None:
+        """A task the rule closed goes back to review when anything came after the close, and
+        keeps the owner's own Done or Drop where a merge brought one in."""
+        for task in self.store.all():
+            if owner_disposition(task=task):
+                self._edit_quietly(
+                    task_id=task.task_id,
+                    message="owner's own close kept",
+                    change=lambda current: with_owner_disposition(task=current)
+                    if owner_disposition(task=current)
+                    else current,
+                    report=report,
+                )
+                continue
+            if not is_objected(task=task):
+                continue
+            self._edit_quietly(
+                task_id=task.task_id,
+                message=REOPENED_BY_REPLY_EVENT,
+                change=lambda current: reopened(task=current)
+                if is_objected(task=current)
+                else current,
+                report=report,
+            )
+            report.note(text=f"{task.task_id}: {REOPENED_BY_REPLY_EVENT}")
+
+    def _close_quiet(self, *, report: TickReport) -> None:
+        """Close each result the rule's own work produced once it has been quiet long enough.
+        Checked again on the task as it is under its lock."""
+        autonomy, rule = self.config.autonomy, self.config.autonomy.rule
+        if rule is None:
+            return
+        for task in self.store.open_tasks():
+            if self.sessions.sessions_for(task_id=task.task_id):
+                # A live session has the task, as it would hold back a start by rule.
+                continue
+            if close_refusal(task=task, autonomy=autonomy, now=self.clock()):
+                continue
+
+            def change(current: Task) -> Task:
+                # The settings on disk now: the rule may have been removed during the pass.
+                fresh = self._settings_now()
+                if fresh is None or not fresh.is_enabled_here or fresh.autonomy.rule is None:
+                    return current
+                if self.sessions.sessions_for(task_id=current.task_id):
+                    return current
+                if close_refusal(task=current, autonomy=fresh.autonomy, now=self.clock()):
+                    return current
+                return closed_by_rule(task=current, days=fresh.autonomy.rule.close_after_days)
+
+            if self._edit_quietly(
+                task_id=task.task_id, message="closed by rule", change=change, report=report
+            ):
+                report.note(text=f"{task.task_id}: closed by rule")
+
+    def _edit_quietly(
+        self, *, task_id: str, message: str, change: Callable[[Task], Task], report: TickReport
+    ) -> bool:
+        """One task edit whose failure is reported and does not stop the pass."""
+        try:
+            self.store.edit(task_id=task_id, message=message, change=change)
+        except Exception as problem:  # noqa: BLE001
+            report.note(text=f"{task_id}: {message} not saved: {problem}")
+            return False
+        return True
 
     def _results_dir(self, *, task_id: str) -> Path:
         return tasks_dir() / RESULTS_DIR_NAME / task_id

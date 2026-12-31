@@ -19,7 +19,7 @@ from ..constants import (
     TASK_STEP_SUGGESTED,
 )
 from ..task import _apply_go as store_apply_go
-from ..task import back_to_saved
+from ..task import settled_fields
 from ..task.decision_briefs import check_no_required_open
 from ..task.messages import AUTHOR_YOU, add_message
 from ..task.model import Task
@@ -77,7 +77,7 @@ def _settler(
         if step == TASK_STEP_DONE:
             check_no_required_open(task=task, action="done")
         fields: dict[str, object] = {"step": step, "owner": ""} if clear_owner else {"step": step}
-        fields.update(back_to_saved(step=step))
+        fields.update(settled_fields(step=step))
         return task.with_fields(fields=fields).with_log_entry(event=f"{event} from dashboard")
 
     return apply

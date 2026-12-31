@@ -604,7 +604,7 @@ def test_the_page_has_the_thread_and_the_reply_box_and_no_prepare_button() -> No
     assert "taskFold('messages ('" in page
     assert "send more to this task: a correction, an answer, extra context" in page
     assert "taskAct('/api/task/say',{id:t.id,text:text})" in page
-    assert "if(TASK_CLOSED_STEPS.includes(t.step))return null;" in page
+    assert "if(TASK_CLOSED_STEPS.includes(t.step)&&!(t.decided&&t.decided.closed))return null;" in page
     assert "taskDrafts" in page and "data-reply-for" in page
     assert "Prepare card" not in page and "/api/task/prepare" not in page
     assert "if(t.preparing)return ['Preparing card','work'];" in page
