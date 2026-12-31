@@ -11,11 +11,18 @@ from types import SimpleNamespace
 import pytest
 
 from spine.classify.client import ModelUnavailableError
-from spine.constants import TASK_SECTION_NEEDS_YOU, TASK_SECTION_RESULT
+from spine.constants import (
+    NOTIFY_FINISHED_QUESTION,
+    NOTIFY_NO_RECORD,
+    NOTIFY_STOPPED_QUESTION,
+    TASK_SECTION_MISSING,
+    TASK_SECTION_NEEDS_YOU,
+    TASK_SECTION_RESULT,
+)
 from spine.model import Doc, DocKind, Project, ReadWhen
 from spine.notify import notify_pass
 from spine.notify.fill import FillReport, fill_notes
-from spine.notify.message import NO_RECORD, STOPPED_QUESTION, daily_message
+from spine.notify.message import daily_message
 from spine.notify.notes import Note, all_notes, load_notes, notes_path, save_notes
 from spine.notify.places import Atlas, progress_bar
 from spine.notify.run import is_digest_near, run_notify
@@ -43,7 +50,7 @@ PLAN_LINES = (
     "- [x] Move route A",
 )
 SESSION = "abc-1"
-FINISHED_SENTENCE = "All three pages are live and nothing is left."
+FINISHED_SENTENCE = "All three pages of T1 are live and nothing is left."
 FAILED = "exit 1: no route to the chat service"
 
 
@@ -137,7 +144,7 @@ def test_a_task_that_only_started_says_no_progress_and_never_that_it_started() -
         event="started by session 1234"
     ).with_fields(fields={"updated_at": (NOW - timedelta(hours=30)).isoformat()})
     text = _message(tasks=[task])
-    assert NO_RECORD in text and STOPPED_QUESTION in text
+    assert NOTIFY_NO_RECORD in text and NOTIFY_STOPPED_QUESTION[0] in text
     assert "started by" not in text
 
 
@@ -179,7 +186,14 @@ def test_a_question_already_answered_on_the_task_is_not_asked_again() -> None:
     )
     note = Note(where="Built.", state="needs_answer", question="Ship today?")
     text = _message(tasks=[task], notes={"T1": note})
-    assert "Ship today" not in text and STOPPED_QUESTION in text
+    assert "Ship today" not in text and NOTIFY_STOPPED_QUESTION[0] in text
+
+
+def test_a_stopped_task_that_looks_finished_asks_to_be_closed() -> None:
+    task = _task(task_id="T1", step="working", hours_ago=30, go_by=GO_BY)
+    text = _message(tasks=[task], notes={"T1": Note(where="Live.", state="finished")})
+    question, suggestion = NOTIFY_FINISHED_QUESTION
+    assert f"→ {question} Suggested: {suggestion}" in text
 
 
 def test_a_guessed_place_says_so_and_an_unknown_one_is_no_project() -> None:
@@ -231,7 +245,7 @@ TAIL = SessionTail(messages=(f"Done. {FINISHED_SENTENCE}",), said_at=NOW, is_las
 
 
 def _payload(**fields: str) -> str:
-    names = ("left", "evidence", "question", "suggestion", "project", "milestone")
+    names = ("left", "evidence", "question", "repeats", "suggestion", "project", "milestone")
     answer = dict.fromkeys(names, "")
     return json.dumps({**answer, "where": "Pages are live.", "state": "unfinished", **fields})
 
@@ -266,6 +280,14 @@ def test_the_proof_is_a_whole_sentence_of_the_last_message(
     tail = replace(TAIL, messages=messages)
     payload = _payload(state="finished", evidence=evidence)
     assert parse_note(payload=payload, tail=tail, choices=CHOICES).state == state
+
+
+def test_a_settled_question_in_other_words_is_not_a_question() -> None:
+    asks = {"state": "needs_answer", "question": "Should we ship today?"}
+    assert parse_note(payload=_payload(**asks), tail=None, choices=CHOICES).state == "needs_answer"
+    again = _payload(**asks, repeats="Ship today?")
+    note = parse_note(payload=again, tail=None, choices=CHOICES)
+    assert (note.state, note.question) == ("unfinished", "")
 
 
 def test_a_place_that_was_not_offered_is_dropped() -> None:
@@ -335,8 +357,17 @@ def test_the_tail_is_the_agents_last_messages_and_who_spoke_last(tmp_path: Path)
     assert tail is not None and tail.messages == ("a",) and not tail.is_last_word
 
 
-@pytest.mark.parametrize("record", ["subagents/agent-1.jsonl", "tool-results/memo.txt"])
-def test_a_stamp_in_what_the_session_read_keeps_it_unread(tmp_path: Path, record: str) -> None:
+@pytest.mark.parametrize(
+    ("record", "text"),
+    [
+        ("subagents/agent-1.jsonl", "PRIVILEGED & CONFIDENTIAL"),
+        ("tool-results/memo.txt", "Title\nATTORNEY-CLIENT\nPRIVILEGED\nmemo"),
+        ("tool-results/memo.pdf", "%PDF"),
+    ],
+)
+def test_a_stamp_in_what_the_session_read_keeps_it_unread(
+    tmp_path: Path, record: str, text: str
+) -> None:
     lines = [("user", "Title\nATTORNEY-CLIENT\nPRIVILEGED\nmemo"), ("assistant", "ok")]
     _transcript(tmp_path=tmp_path, lines=lines[::-1], block="tool_result")
     assert session_tail(session_id=SESSION) is None
@@ -344,8 +375,40 @@ def test_a_stamp_in_what_the_session_read_keeps_it_unread(tmp_path: Path, record
     assert session_tail(session_id=SESSION) is not None
     beside = tmp_path / "transcripts" / "-Users-x-dev" / SESSION / record
     beside.parent.mkdir(parents=True)
-    beside.write_text("PRIVILEGED & CONFIDENTIAL")
+    beside.write_text("nothing special")
+    assert (session_tail(session_id=SESSION) is None) == (beside.suffix == ".pdf")
+    beside.write_text(text)
     assert session_tail(session_id=SESSION) is None
+
+
+def test_a_folder_that_cannot_be_listed_keeps_the_session_unread(tmp_path: Path) -> None:
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "ok")])
+    beside = tmp_path / "transcripts" / "-Users-x-dev" / SESSION / "tool-results"
+    beside.mkdir(parents=True)
+    beside.chmod(0)
+    try:
+        assert session_tail(session_id=SESSION) is None
+    finally:
+        beside.chmod(0o755)
+
+
+def test_a_cut_line_or_a_tool_call_after_the_words_means_they_are_not_the_last(
+    tmp_path: Path,
+) -> None:
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "a")])
+    path = tmp_path / "transcripts" / "-Users-x-dev" / f"{SESSION}.jsonl"
+    whole = path.read_text()
+    path.write_text(whole + "\n")
+    tail = session_tail(session_id=SESSION)
+    assert tail is not None and tail.is_last_word
+    path.write_text(whole + '\n{"type": "user", "mess')
+    tail = session_tail(session_id=SESSION)
+    assert tail is not None and not tail.is_last_word
+    entry = json.loads(whole)
+    entry["message"]["content"].append({"type": "tool_use", "name": "Bash"})
+    path.write_text(json.dumps(entry))
+    tail = session_tail(session_id=SESSION)
+    assert tail is not None and not tail.is_last_word
 
 
 def test_a_session_that_cannot_be_read_to_its_end_has_no_tail(
@@ -447,8 +510,9 @@ def test_a_stopped_task_its_session_finished_is_closed_with_what_it_delivered(tm
             name=TASK_SECTION_NEEDS_YOU, text="- [ ] Which? ¦ id: b1a2b3c4d ¦ required"
         ),
         _task(task_id="T1", step="working", hours_ago=2, owner=f"box:{SESSION}"),
+        _stopped().with_section(name=TASK_SECTION_MISSING, text="Audit logs."),
     ],
-    ids=["open pull request", "required question", "still moving"],
+    ids=["open pull request", "required question", "still moving", "missing work"],
 )
 def test_a_task_with_something_open_is_not_closed(tmp_path: Path, task: Task) -> None:
     _transcript(tmp_path=tmp_path, lines=[("assistant", FINISHED_SENTENCE)])
@@ -456,6 +520,13 @@ def test_a_task_with_something_open_is_not_closed(tmp_path: Path, task: Task) ->
     closed = _fill(store=store, writer=FakeWriter(note=FINISHED)).closed
     kept = store.get(task_id="T1")
     assert closed == () and kept is not None and kept.step == "working"
+
+
+def test_a_finish_that_does_not_name_the_task_does_not_close_it(tmp_path: Path) -> None:
+    for said in ("The wiki cleanup is complete.", "T12 is complete."):
+        _transcript(tmp_path=tmp_path, lines=[("assistant", said)])
+        store = _store(tasks=[_stopped()])
+        assert _fill(store=store, writer=FakeWriter(note=FINISHED)).closed == ()
 
 
 def test_a_task_that_changed_while_its_note_was_written_is_not_closed(tmp_path: Path) -> None:
@@ -501,7 +572,7 @@ def test_a_finish_on_file_does_not_close_once_its_session_moved_or_is_gone(
         _transcript(tmp_path=tmp_path, lines=[*said, *after])
     store = _store(tasks=[task])
     assert _fill(store=store, writer=FakeWriter()).closed == ()
-    assert "T1" not in load_notes(path=notes_path(machine="box")) or after is not None
+    assert load_notes(path=notes_path(machine="box")) == {}
 
 
 def test_a_session_someone_is_in_or_that_owns_two_tasks_closes_neither(
@@ -514,9 +585,16 @@ def test_a_session_someone_is_in_or_that_owns_two_tasks_closes_neither(
     store = _store(tasks=[_stopped(), other])
     assert _fill(store=store, writer=FakeWriter(note=FINISHED)).closed == ()
     store.update(task_id="T2", owner="")
-    monkeypatch.setattr(close, "live_sessions", lambda *, now: frozenset({SESSION}))
+    monkeypatch.setattr(close, "known_live_sessions", lambda *, now: frozenset({SESSION}))
     assert _fill(store=store, writer=FakeWriter(note=FINISHED)).closed == ()
-    monkeypatch.setattr(close, "live_sessions", lambda *, now: frozenset())
+
+    def unknown(*, now: datetime) -> frozenset[str]:
+        raise OSError("session store is locked")
+
+    monkeypatch.setattr(close, "known_live_sessions", unknown)
+    report = _fill(store=store, writer=FakeWriter(note=FINISHED))
+    assert report.closed == () and "session store is locked" in report.problems[0]
+    monkeypatch.setattr(close, "known_live_sessions", lambda *, now: frozenset())
     assert _fill(store=store, writer=FakeWriter(note=FINISHED)).closed == ("T1",)
 
 
@@ -546,6 +624,28 @@ def test_a_note_is_written_once_until_the_task_or_its_session_moves(tmp_path: Pa
     _transcript(tmp_path=tmp_path, lines=[("assistant", "half way"), ("assistant", "further")])
     _fill(store=store, writer=writer)
     assert len(writer.asked) == 2
+
+
+def test_a_note_whose_session_moved_is_gone_even_when_the_next_one_fails(tmp_path: Path) -> None:
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "Which store?")])
+    store = _store(tasks=[_stopped()])
+    asks = Note(where="Half way.", state="needs_answer", question="Which store?")
+    _fill(store=store, writer=FakeWriter(note=asks))
+    assert "T1" in load_notes(path=notes_path(machine="box"))
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "Which store?"), ("assistant", "Using files.")])
+    _fill(store=store, writer=FakeWriter())
+    assert load_notes(path=notes_path(machine="box")) == {}
+
+
+def test_a_note_that_holds_is_kept_past_the_number_shown() -> None:
+    tasks = [_task(task_id=f"T{n}", step="working") for n in range(1, 8)]
+    held = {
+        task.task_id: Note(where="Half.", task_updated_at=task.updated_at) for task in tasks
+    }
+    save_notes(path=notes_path(machine="box"), notes=held)
+    writer = FakeWriter(note=Note(where="New."))
+    _fill(store=_store(tasks=tasks), writer=writer)
+    assert writer.asked == [] and load_notes(path=notes_path(machine="box")) == held
 
 
 def test_only_the_sender_describes_another_machines_task_and_only_without_a_note() -> None:

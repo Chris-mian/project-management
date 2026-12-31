@@ -141,17 +141,26 @@ def ended_sessions(*, now: datetime) -> frozenset[str]:
     )
 
 
-def live_sessions(*, now: datetime) -> frozenset[str]:
-    """Session ids that reported to this machine within TASK_STALL_SESSION_GONE_HOURS: the same
-    window that calls a session ended, so no session is both."""
-    try:
-        from ..live.store import LiveStore
+def known_live_sessions(*, now: datetime) -> frozenset[str]:
+    """Session ids that reported to this machine within TASK_STALL_SESSION_GONE_HOURS, the same
+    window that calls a session ended, or at a time that does not read. Raises when the session
+    store cannot be read."""
+    from ..live.store import LiveStore
 
-        everyone = LiveStore().live_sessions(include_stale=True)
+    cutoff = now - timedelta(hours=TASK_STALL_SESSION_GONE_HOURS)
+    return frozenset(
+        session.session_id
+        for session in LiveStore().live_sessions(include_stale=True)
+        if (seen := _aware(text=session.updated_at)) is None or seen >= cutoff
+    )
+
+
+def live_sessions(*, now: datetime) -> frozenset[str]:
+    """`known_live_sessions`, or none when the session store cannot be read."""
+    try:
+        return known_live_sessions(now=now)
     except Exception:  # noqa: BLE001 - a broken session store must not break a write.
         return frozenset()
-    gone = ended_sessions(now=now)
-    return frozenset(session.session_id for session in everyone) - gone
 
 
 def _aware(*, text: str) -> datetime | None:
@@ -219,6 +228,7 @@ __all__ = [
     "briefing_lines",
     "can_resume",
     "ended_sessions",
+    "known_live_sessions",
     "last_line",
     "lines_from_rows",
     "live_sessions",

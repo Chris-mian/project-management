@@ -22,6 +22,8 @@ from ..constants import (
 )
 from .constants import (
     DEFAULT_CLAUDE_PROJECTS_DIR,
+    DOCUMENT_BLOCK_MARK,
+    DOCUMENT_SUFFIXES,
     DURATION_PATTERN,
     DURATION_UNIT_SECONDS,
     ESCAPED_WHITESPACE_PATTERN,
@@ -32,9 +34,9 @@ from .constants import (
     MAX_MAIN_REQUEST_CHARS,
     MAX_MESSAGE_CHARS,
     PERSONAL_FOLDER_PREFIX,
+    PICTURE_SUFFIXES,
     PRIVILEGE_PATTERN,
     SCRATCH_FOLDER_MARKER,
-    SESSION_RECORD_SUFFIXES,
     SPINE_CLAUDE_PROJECTS_DIR_ENV_VAR,
     SPLICED_BLOCK_PATTERN,
     SUBAGENTS_DIR_NAME,
@@ -46,14 +48,15 @@ USER_ENTRY_TYPE = "user"
 ASSISTANT_ENTRY_TYPE = "assistant"
 TEXT_BLOCK_TYPE = "text"
 TOOL_RESULT_BLOCK_TYPE = "tool_result"
+TOOL_USE_BLOCK_TYPE = "tool_use"
 ALREADY_CAPTURED_PREFIXES: tuple[str, ...] = (
     *TASK_PROMPT_CAPTURE_PREFIXES,
     TASK_PROMPT_FEEDBACK_PREFIX,
 )
 
 
-class StampedSessionError(Exception):
-    """A privilege stamp stands somewhere in what the session read or wrote."""
+class ClosedSessionError(Exception):
+    """The session holds a privilege stamp, or something that cannot be checked for one."""
 
 
 class InvalidDurationError(ValueError):
@@ -154,13 +157,18 @@ def _entries(*, path: Path) -> Iterator[dict[str, object]]:
         return
 
 
+def _check_unstamped(*, text: str, source: Path) -> None:
+    is_stamped = has_privilege_stamp(text=ESCAPED_WHITESPACE_PATTERN.sub(" ", text))
+    if is_stamped or DOCUMENT_BLOCK_MARK in text:
+        raise ClosedSessionError(source.name)
+
+
 def _unstamped_lines(*, path: Path) -> Iterator[str]:
-    """The file's lines; raises StampedSessionError at a stamp, and OSError when the file
-    cannot be read to its end."""
+    """The transcript's lines; raises ClosedSessionError at one that is stamped or cannot be
+    checked, and OSError when the file cannot be read to its end."""
     with path.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
-            if has_privilege_stamp(text=ESCAPED_WHITESPACE_PATTERN.sub(" ", line)):
-                raise StampedSessionError(path.stem)
+            _check_unstamped(text=line, source=path)
             yield line
 
 
@@ -284,11 +292,25 @@ def _spoken(*, entry: dict[str, object]) -> str:
     return (text or "").strip()
 
 
-def _side_records(*, path: Path) -> Iterator[Path]:
-    """What the session keeps beside its transcript: subagent transcripts and long tool output."""
-    for record in sorted(path.with_suffix("").rglob("*")):
-        if record.suffix in SESSION_RECORD_SUFFIXES and record.is_file():
-            yield record
+def _raise(problem: OSError) -> None:
+    raise problem
+
+
+def _check_side_records(*, path: Path) -> None:
+    """Check what the session keeps beside its transcript: subagent transcripts and long tool
+    output. Raises like `_unstamped_lines`, also for a folder that cannot be listed."""
+    beside = path.with_suffix("")
+    if not beside.exists():
+        return
+    for folder, _, names in os.walk(beside, onerror=_raise):
+        for record in (Path(folder) / name for name in names):
+            suffix = record.suffix.lower()
+            if suffix in DOCUMENT_SUFFIXES:
+                raise ClosedSessionError(record.name)
+            if suffix not in PICTURE_SUFFIXES:
+                _check_unstamped(
+                    text=record.read_text(encoding="utf-8", errors="replace"), source=record
+                )
 
 
 def _is_turn(*, entry: dict[str, object]) -> bool:
@@ -297,16 +319,27 @@ def _is_turn(*, entry: dict[str, object]) -> bool:
     return not is_aside and entry.get("type") in (USER_ENTRY_TYPE, ASSISTANT_ENTRY_TYPE)
 
 
+def _is_calling_a_tool(*, entry: dict[str, object]) -> bool:
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    blocks = content if isinstance(content, list) else []
+    return any(isinstance(b, dict) and b.get("type") == TOOL_USE_BLOCK_TYPE for b in blocks)
+
+
 def _read_tail(*, path: Path) -> SessionTail | None:
     kept: deque[str] = deque(maxlen=SESSION_TAIL_MESSAGES)
     said_at: datetime | None = None
     is_last_word = False
     for line in _unstamped_lines(path=path):
         entry = _entry(line=line)
-        if entry is None or not _is_turn(entry=entry):
+        if entry is None:
+            # A cut line may be the start of the next turn.
+            is_last_word = is_last_word and not line.strip()
+            continue
+        if not _is_turn(entry=entry):
             continue
         text = _spoken(entry=entry) if entry.get("type") == ASSISTANT_ENTRY_TYPE else ""
-        is_last_word = bool(text)
+        is_last_word = bool(text) and not _is_calling_a_tool(entry=entry)
         if text:
             kept.append(text[-SESSION_TAIL_MESSAGE_MAX_CHARS:])
             said_at = _said_at(entry=entry)
@@ -317,14 +350,13 @@ def _read_tail(*, path: Path) -> SessionTail | None:
 
 def session_tail(*, session_id: str) -> SessionTail | None:
     """The agent's last messages in the session; None when the transcript is not here, cannot be
-    read whole, holds none, or a privilege stamp stands anywhere in the session's records: in a
-    message, a tool's output or a subagent's transcript."""
+    read whole, holds none, or any of the session's records (a message, a tool's output, a
+    subagent's transcript, a document) is stamped privileged or cannot be checked."""
     path = _session_file(session_id=session_id)
     if path is None:
         return None
     try:
-        for record in _side_records(path=path):
-            deque(_unstamped_lines(path=record), maxlen=0)
+        _check_side_records(path=path)
         return _read_tail(path=path)
-    except (OSError, StampedSessionError):
+    except (OSError, ClosedSessionError):
         return None

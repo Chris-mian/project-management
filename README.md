@@ -222,11 +222,13 @@ one level deep), and its `"repos"` merges per repository, so a machine can chang
 that own stopped tasks and writes one plain line per task, with the project and milestone it
 belongs to, into `_notes-<machine>.json` in the tasks folder. Two hours before the message is due
 it does the same for the tasks being worked on. A session is left unread when a privilege stamp
-stands anywhere in its records, tool output and subagent transcripts included.
+stands anywhere in its records, tool output and subagent transcripts included, or when a record
+cannot be checked for one.
 
-A stopped task is closed when a whole sentence of its session's last message says it is delivered,
-the note lists nothing left, nothing happened in that session since, and nobody is in it. It stays
-open when the session owns another open task, or a pull request or a required question is on file;
+A stopped task is closed when its session's last message names it and says in a whole sentence that
+it is delivered, nothing happened in that session since, and nobody is in it. It stays open when the
+session owns another open task, or when a pull request, a required question or text under Missing is
+on file. A finish that falls short of this is asked about instead: "This looks finished. Close it?"
 `spine taskfresh run` closes a task whose pull request merged.
 
 Once a day, from `digest_hour`, the first machine in `enabled_on` sends one message through

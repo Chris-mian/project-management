@@ -34,7 +34,15 @@ from ..tasksweep.transcripts import SessionTail
 from .notes import STATE_FINISHED, STATE_NEEDS_ANSWER, STATE_UNFINISHED, STATES, Note
 
 ANSWER_FIELDS = (
-    "where", "state", "left", "evidence", "question", "suggestion", "project", "milestone"
+    "where",
+    "state",
+    "left",
+    "evidence",
+    "question",
+    "repeats",
+    "suggestion",
+    "project",
+    "milestone",
 )
 # Where one sentence or line ends and the next begins.
 SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n+")
@@ -63,6 +71,8 @@ SYSTEM_PROMPT = (
     + "context can answer, 25 words at most. Keep the meaning of a question still open "
     + "('- [ ]') in the task file. One marked '- [x]' is settled: never ask it again. Else "
     + "empty.\n"
+    + "repeats: the '- [x]' question in the task file that your question asks again, even in "
+    + "other words; else empty.\n"
     + "suggestion: the answer you recommend, 10 words at most; keep the task file's own "
     + "recommendation when it has one. Empty when question is empty.\n"
     + "project and milestone: the keys from the list whose work this is. Sharing a word is not "
@@ -150,7 +160,10 @@ def _state(*, answer: Mapping[str, object], tail: SessionTail | None) -> str:
         is_proved = _is_last_word(evidence=evidence, tail=tail)
         is_all_done = not _line(answer=answer, name="left")
         return STATE_FINISHED if is_proved and is_all_done else STATE_UNFINISHED
-    if state == STATE_NEEDS_ANSWER and _line(answer=answer, name="question"):
+    is_new_question = _line(answer=answer, name="question") and not _line(
+        answer=answer, name="repeats"
+    )
+    if state == STATE_NEEDS_ANSWER and is_new_question:
         return STATE_NEEDS_ANSWER
     return STATE_UNFINISHED
 

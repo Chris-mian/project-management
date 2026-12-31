@@ -43,8 +43,12 @@ PRIVILEGE_PATTERN = re.compile(
 
 # Line breaks and tabs as JSON writes them, once or more deeply quoted.
 ESCAPED_WHITESPACE_PATTERN = re.compile(r"\\+[nrt]")
-# Files a session keeps beside its transcript that can hold text it read.
-SESSION_RECORD_SUFFIXES = frozenset({".jsonl", ".json", ".txt", ".md"})
+# Files a session keeps beside its transcript: pictures hold no text to check, and the text of
+# a document cannot be checked here. Everything else is read as text.
+PICTURE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+DOCUMENT_SUFFIXES = frozenset({".pdf", ".doc", ".docx"})
+# A document handed to the model inside a transcript line.
+DOCUMENT_BLOCK_MARK = '"type":"document"'
 
 # Entrypoints of sessions without a person at the keyboard (`claude -p`, SDK scripts).
 HEADLESS_ENTRYPOINT_PREFIX = "sdk"

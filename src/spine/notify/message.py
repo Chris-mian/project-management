@@ -5,9 +5,22 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 
 from ..constants import (
+    NOTIFY_BULLET,
+    NOTIFY_CARD_QUESTION,
     NOTIFY_CLOSED_MAX,
+    NOTIFY_CLOSED_TITLE,
+    NOTIFY_DEFAULT_QUESTION,
+    NOTIFY_FINISHED_QUESTION,
+    NOTIFY_MORE_NOTE,
     NOTIFY_MOVING_MAX,
+    NOTIFY_MOVING_TITLE,
     NOTIFY_NEEDS_MAX,
+    NOTIFY_NEEDS_TITLE,
+    NOTIFY_NO_RECORD,
+    NOTIFY_REOPEN_HINT,
+    NOTIFY_REVIEW_QUESTION,
+    NOTIFY_STOPPED_QUESTION,
+    NOTIFY_UNREAD_NOTE,
     TASK_SECTION_RESULT,
     TASK_STEP_CARD_READY,
     TASK_STEP_IN_REVIEW,
@@ -15,25 +28,14 @@ from ..constants import (
 from ..task.decision_briefs import open_briefs
 from ..task.model import Task
 from ..taskboard.board import BoardRow
-from .notes import Note, is_asking
+from .notes import STATE_FINISHED, Note, is_asking
 from .places import Atlas, Place, heading, progress_bar
 from .select import Selection
 
-NEEDS_TITLE = "NEEDS YOUR DECISION"
-MOVING_TITLE = "MOVING, NOTHING TO DO"
-CLOSED_TITLE = "CLOSED"
-REOPEN_HINT = "Closed by mistake? Reopen it on the board."
-BULLET = "• "
-MORE_NOTE = "{count} more on the board."
-UNREAD_NOTE = "{count} task files could not be read; what they hold is missing here (see Home)."
-NO_RECORD = "No progress is on record."
-STOPPED_QUESTION = "This stopped and nobody is on it. Pick it up again?"
-STOPPED_SUGGESTION = "yes"
 STEP_QUESTIONS = {
-    TASK_STEP_CARD_READY: "The plan is ready. Start it?",
-    TASK_STEP_IN_REVIEW: "The result is ready. Is it good to close?",
+    TASK_STEP_CARD_READY: NOTIFY_CARD_QUESTION,
+    TASK_STEP_IN_REVIEW: NOTIFY_REVIEW_QUESTION,
 }
-DEFAULT_QUESTION = "It waits for you. What next?"
 
 EntryText = Callable[..., str]
 
@@ -45,7 +47,7 @@ def _where(*, task: Task, note: Note | None) -> str:
     lines = [
         line.strip("- ").strip() for line in task.section(name=TASK_SECTION_RESULT).splitlines()
     ]
-    return f"{task.title}: {next((line for line in reversed(lines) if line), NO_RECORD)}"
+    return f"{task.title}: {next((line for line in reversed(lines) if line), NOTIFY_NO_RECORD)}"
 
 
 def question_for(*, row: BoardRow, task: Task, note: Note | None) -> tuple[str, str]:
@@ -56,8 +58,9 @@ def question_for(*, row: BoardRow, task: Task, note: Note | None) -> tuple[str, 
     if brief is not None:
         return brief.question, brief.parts.recommendation
     if row.stalled:
-        return STOPPED_QUESTION, STOPPED_SUGGESTION
-    return STEP_QUESTIONS.get(row.step, DEFAULT_QUESTION), ""
+        is_done = note is not None and note.state == STATE_FINISHED
+        return NOTIFY_FINISHED_QUESTION if is_done else NOTIFY_STOPPED_QUESTION
+    return STEP_QUESTIONS.get(row.step, NOTIFY_DEFAULT_QUESTION)
 
 
 def _by_place(
@@ -83,14 +86,14 @@ def _part(
     lines = [f"{title} ({len(rows)})"]
     for place, own in _by_place(rows=rows[:limit], places=places).items():
         bar = progress_bar(done=place.done, total=place.total)
-        lines += ["", heading(place=place), *([bar] if bar else []), *(entry(row) for row in own)]
+        lines += ["", heading(place=place), *([bar] if bar else []), *(entry(row=row) for row in own)]
     if len(rows) > limit:
-        lines += ["", MORE_NOTE.format(count=len(rows) - limit)]
+        lines += ["", NOTIFY_MORE_NOTE.format(count=len(rows) - limit)]
     return "\n".join(lines)
 
 
 def _statement(*, row: BoardRow, task: Task, note: Note | None) -> str:
-    return f"{BULLET}{_where(task=task, note=note)} ({row.task_id})"
+    return f"{NOTIFY_BULLET}{_where(task=task, note=note)} ({row.task_id})"
 
 
 def _question(*, row: BoardRow, task: Task, note: Note | None) -> str:
@@ -121,10 +124,10 @@ def daily_message(
         )
 
     parts = (
-        part(title=NEEDS_TITLE, rows=selection.needs, limit=NOTIFY_NEEDS_MAX, line=_question),
-        part(title=MOVING_TITLE, rows=selection.moving, limit=NOTIFY_MOVING_MAX, line=_statement),
-        part(title=CLOSED_TITLE, rows=selection.closed, limit=NOTIFY_CLOSED_MAX, line=_statement),
-        REOPEN_HINT if selection.closed else "",
-        UNREAD_NOTE.format(count=problem_count) if problem_count else "",
+        part(title=NOTIFY_NEEDS_TITLE, rows=selection.needs, limit=NOTIFY_NEEDS_MAX, line=_question),
+        part(title=NOTIFY_MOVING_TITLE, rows=selection.moving, limit=NOTIFY_MOVING_MAX, line=_statement),
+        part(title=NOTIFY_CLOSED_TITLE, rows=selection.closed, limit=NOTIFY_CLOSED_MAX, line=_statement),
+        NOTIFY_REOPEN_HINT if selection.closed else "",
+        NOTIFY_UNREAD_NOTE.format(count=problem_count) if problem_count else "",
     )
     return "\n\n".join(text for text in parts if text)

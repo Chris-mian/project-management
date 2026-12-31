@@ -677,6 +677,22 @@ NOTIFY_WINDOW_HOURS = 24
 NOTIFY_CLOSED_WHY_EVENT = "closed by spine: its session reported it finished"
 NOTIFY_CLOSED_EVENT = "done"
 NOTIFY_CLOSED_COMMIT = "closed by spine, its session finished it"
+NOTIFY_NEEDS_TITLE = "NEEDS YOUR DECISION"
+NOTIFY_MOVING_TITLE = "MOVING, NOTHING TO DO"
+NOTIFY_CLOSED_TITLE = "CLOSED"
+NOTIFY_REOPEN_HINT = "Closed by mistake? Reopen it on the board."
+NOTIFY_BULLET = "• "
+NOTIFY_MORE_NOTE = "{count} more on the board."
+NOTIFY_UNREAD_NOTE = (
+    "{count} task files could not be read; what they hold is missing here (see Home)."
+)
+NOTIFY_NO_RECORD = "No progress is on record."
+# What a task asks when neither its file nor its note does, each with the suggested answer.
+NOTIFY_STOPPED_QUESTION = ("This stopped and nobody is on it. Pick it up again?", "yes")
+NOTIFY_FINISHED_QUESTION = ("This looks finished. Close it?", "yes")
+NOTIFY_CARD_QUESTION = ("The plan is ready. Start it?", "yes, if the plan on the board looks right")
+NOTIFY_REVIEW_QUESTION = ("The result is ready. Close it?", "yes, once you have looked at it")
+NOTIFY_DEFAULT_QUESTION = ("It waits for you. Keep it?", "yes, and say what comes next")
 NOTIFY_BAR_CELLS = 10
 NOTIFY_BAR_DONE = "▓"
 NOTIFY_BAR_LEFT = "░"

@@ -1,9 +1,13 @@
-"""Close stopped tasks whose own session, read again now, ended by saying they are done."""
+"""Close stopped tasks whose own session, read again now, ended by saying they are done.
+
+A finish that does not meet every condition here is left for the message to ask about.
+"""
 
 from __future__ import annotations
 
+import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
@@ -11,6 +15,7 @@ from ..constants import (
     NOTIFY_CLOSED_COMMIT,
     NOTIFY_CLOSED_EVENT,
     NOTIFY_CLOSED_WHY_EVENT,
+    TASK_SECTION_MISSING,
     TASK_SECTION_RESULT,
     TASK_STALL_SESSION_GONE_HOURS,
     TASK_STEP_DONE,
@@ -19,7 +24,7 @@ from ..task.decision_briefs import check_no_required_open
 from ..task.model import InvalidTaskValueError, Task
 from ..task.store import TaskStore
 from ..taskboard.board import BoardRow
-from ..taskboard.stalled import live_sessions, owner_session
+from ..taskboard.stalled import known_live_sessions, owner_session
 from ..tasksweep.transcripts import session_tail
 from .notes import STATE_FINISHED, Note
 
@@ -38,25 +43,31 @@ def _single_task_sessions(*, tasks: Iterable[Task]) -> frozenset[str]:
     return frozenset(session for session, count in owners.items() if session and count == 1)
 
 
-def _still_ends_there(*, session: str, note: Note, now: datetime) -> bool:
-    """The session's last word is the one the note read, and it has been quiet since."""
+def _still_ends_there(*, task: Task, note: Note, now: datetime) -> bool:
+    """The session's last word is the one the note read and names the task, and the session has
+    been quiet since."""
+    session = owner_session(task=task)
     tail = session_tail(session_id=session)
     return (
         tail is not None
+        and session not in known_live_sessions(now=now)
         and tail.is_last_word
+        and re.search(rf"(?<!\w){re.escape(task.task_id)}(?!\w)", tail.messages[-1]) is not None
         and tail.said_at.isoformat() == note.session_said_at
         and now - tail.said_at >= timedelta(hours=TASK_STALL_SESSION_GONE_HOURS)
     )
 
 
-def _closed(*, task: Task, row: BoardRow, note: Note, session: str) -> Task:
-    """The task marked done; refused unless it is the task the board and the note saw, with no
-    pull request and no required question open."""
+def _closed(*, task: Task, row: BoardRow, note: Note, now: datetime) -> Task:
+    """The task marked done; refused unless it is the task the board and the note saw, nothing
+    on it is open or missing, and its session still ends on the words that prove it."""
     if not task.updated_at == row.updated_at == note.task_updated_at:
         raise InvalidTaskValueError(f"{task.task_id} changed since it was read")
-    if task.pr or not task.is_open or owner_session(task=task) != session:
-        raise InvalidTaskValueError(f"{task.task_id} is not its session's to close")
+    if task.pr or not task.is_open or task.section(name=TASK_SECTION_MISSING).strip():
+        raise InvalidTaskValueError(f"{task.task_id} has work on file that is not finished")
     check_no_required_open(task=task, action="done")
+    if not _still_ends_there(task=task, note=note, now=now):
+        raise InvalidTaskValueError(f"{task.task_id}: its session does not end on this finish")
     done = (
         task.with_fields(fields={"step": TASK_STEP_DONE, "owner": ""})
         .with_log_entry(event=NOTIFY_CLOSED_WHY_EVENT)
@@ -68,24 +79,18 @@ def _closed(*, task: Task, row: BoardRow, note: Note, session: str) -> Task:
 
 
 def _candidates(
-    *,
-    rows: Sequence[BoardRow],
-    tasks: Mapping[str, Task],
-    notes: Mapping[str, Note],
-    live: Collection[str],
-) -> list[tuple[BoardRow, Note, str]]:
-    """Stopped rows with a finished note, each with its session: one nobody is in, that owns no
-    other open task."""
-    single = _single_task_sessions(tasks=tasks.values()) - frozenset(live)
-    found: list[tuple[BoardRow, Note, str]] = []
-    for row in rows:
-        note, task = notes.get(row.task_id), tasks.get(row.task_id)
-        if note is None or task is None or note.state != STATE_FINISHED or not row.stalled:
-            continue
-        session = owner_session(task=task)
-        if session in single:
-            found.append((row, note, session))
-    return found
+    *, rows: Sequence[BoardRow], tasks: Mapping[str, Task], notes: Mapping[str, Note]
+) -> list[tuple[BoardRow, Note]]:
+    """Stopped rows with a finished note whose session owns no other open task."""
+    single = _single_task_sessions(tasks=tasks.values())
+    return [
+        (row, notes[row.task_id])
+        for row in rows
+        if row.stalled
+        and row.task_id in notes
+        and notes[row.task_id].state == STATE_FINISHED
+        and owner_session(task=tasks[row.task_id]) in single
+    ]
 
 
 def close_finished(
@@ -96,24 +101,21 @@ def close_finished(
     notes: Mapping[str, Note],
     now: datetime,
 ) -> Closing:
-    """Close what the notes and the sessions prove finished. A task that cannot be closed is
-    left as it is; one that cannot be read or locked is also reported."""
+    """Close what the notes and the sessions prove finished. A task that is not proved is left
+    as it is; one that cannot be checked, read or locked is also reported."""
     closing = Closing()
-    live = live_sessions(now=now)
-    for row, note, session in _candidates(rows=rows, tasks=tasks, notes=notes, live=live):
-        if not _still_ends_there(session=session, note=note, now=now):
-            continue
+    for row, note in _candidates(rows=rows, tasks=tasks, notes=notes):
         try:
             task = store.edit(
                 task_id=row.task_id,
                 message=NOTIFY_CLOSED_COMMIT,
-                change=lambda task, row=row, note=note, session=session: _closed(
-                    task=task, row=row, note=note, session=session
+                change=lambda task, row=row, note=note: _closed(
+                    task=task, row=row, note=note, now=now
                 ),
             )
         except InvalidTaskValueError:
             continue
-        except (KeyError, ValueError, OSError) as failure:
+        except Exception as failure:  # noqa: BLE001 - one task must not cost the others.
             closing.problems.append(f"{row.task_id} not closed: {failure}")
             continue
         closing.notes[row.task_id] = replace(note, task_updated_at=task.updated_at)

@@ -6,7 +6,6 @@ from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime
-from itertools import islice
 
 from ..classify.client import ModelUnavailableError
 from ..constants import (
@@ -23,7 +22,7 @@ from ..taskboard.stalled import OWNER_SEPARATOR, owner_session
 from ..tasksweep.transcripts import SessionTail, has_privilege_stamp, session_tail
 from .close import close_finished
 from .notes import STATE_FINISHED, Note, all_notes, load_notes, notes_path, save_notes
-from .select import Selection
+from .select import MOVING_STEPS, Selection
 from .writer import NoteWriter, PlanChoice
 
 
@@ -45,10 +44,13 @@ class Job:
 
 
 def _wanted(*, selection: Selection) -> tuple[BoardRow, ...]:
-    """Every stopped row, since it may be finished, then the rows the message can name."""
-    stopped = [row for row in selection.needs if row.stalled]
+    """Every stopped row, since it may be finished, and every one at work that asks something;
+    then the rows the message can name."""
+    may_have_moved = [
+        row for row in selection.needs if row.stalled or row.step in MOVING_STEPS
+    ]
     shown = (
-        *stopped,
+        *may_have_moved,
         *selection.needs[:NOTIFY_NEEDS_MAX],
         *selection.moving[:NOTIFY_MOVING_MAX],
         *selection.closed[:NOTIFY_CLOSED_MAX],
@@ -110,7 +112,7 @@ def _jobs(
     is_sender: bool,
     mine: Mapping[str, Note],
 ) -> list[Job]:
-    """The calls this pass makes, at most NOTES_PER_PASS_MAX; the rest wait for the next."""
+    """The calls this machine owes, most pressing first."""
     known = all_notes(updated_at={task_id: task.updated_at for task_id, task in tasks.items()})
     owed = (
         _job(
@@ -122,7 +124,7 @@ def _jobs(
         )
         for task_id, tail in tails.items()
     )
-    return list(islice((job for job in owed if job is not None), NOTES_PER_PASS_MAX))
+    return [job for job in owed if job is not None]
 
 
 def _write_one(
@@ -163,8 +165,9 @@ def fill_notes(
     writer: NoteWriter,
     now: datetime,
 ) -> FillReport:
-    """Write this machine's notes and close what they prove finished. Until the message is near,
-    only stopped tasks are read: work in progress changes every pass."""
+    """Write this machine's notes, NOTES_PER_PASS_MAX at most, and close what they prove
+    finished. Until the message is near, only stopped tasks are read: work in progress changes
+    every pass."""
     path = notes_path(machine=machine)
     tasks = {task.task_id: task for task in store.all()}
     rows = [row for row in _wanted(selection=selection) if row.task_id in tasks]
@@ -180,9 +183,14 @@ def fill_notes(
     ]
     mine = _without_unheard(notes=load_notes(path=path), unheard=unheard)
     jobs = _jobs(tasks=tasks, tails=tails, is_sender=is_sender, mine=mine)
-    fresh = _write_all(jobs=jobs, writer=writer, choices=choices, now=now)
-    # A task the message can no longer name needs no note.
-    notes = {row.task_id: mine[row.task_id] for row in rows if row.task_id in mine} | fresh
+    fresh = _write_all(
+        jobs=jobs[:NOTES_PER_PASS_MAX], writer=writer, choices=choices, now=now
+    )
+    # A note whose task or session moved is gone even when its replacement failed.
+    outdated = {job.task.task_id for job in jobs}
+    listed = (*selection.needs, *selection.moving, *selection.closed)
+    held = {row.task_id for row in listed} - outdated
+    notes = {task_id: note for task_id, note in mine.items() if task_id in held} | fresh
     closing = close_finished(store=store, rows=rows, tasks=tasks, notes=notes, now=now)
     return FillReport(
         is_written=save_notes(path=path, notes=notes | closing.notes),
