@@ -52,6 +52,7 @@ PLAN_LINES = (
 SESSION = "abc-1"
 FINISHED_SENTENCE = "All three pages of T1 are live and nothing is left."
 FAILED = "exit 1: no route to the chat service"
+SETTLED_QUESTION = "Ship the switch today, " + "with every route moved over, " * 7 + "or wait?"
 
 
 @pytest.fixture(autouse=True)
@@ -270,9 +271,11 @@ def test_finished_needs_the_sessions_own_words_said_last() -> None:
         (("The exporter is live, but audit logging is missing.",), "The exporter is live", "unfinished"),
         (("The exporter is live.", "It broke again."), "The exporter is live.", "unfinished"),
         (("Summary:\n- **The exporter is live**\n",), "The exporter is live.", "finished"),
+        (("Export `T_12` is _live_.",), "Export T_12 is live.", "finished"),
+        (("Export `T_12` is live.",), "Export T12 is live.", "unfinished"),
         (("x" * 4000 + " is live. Bye.",), "x" * 4000 + " is live.", "unfinished"),
     ],
-    ids=["half a sentence", "an earlier message", "a whole line", "a cut sentence"],
+    ids=["half a sentence", "an earlier message", "a whole line", "markup", "another name", "a cut sentence"],
 )
 def test_the_proof_is_a_whole_sentence_of_the_last_message(
     messages: tuple[str, ...], evidence: str, state: str
@@ -284,7 +287,12 @@ def test_the_proof_is_a_whole_sentence_of_the_last_message(
 
 @pytest.mark.parametrize(
     ("repeats", "is_asked"),
-    [("", True), ("none", True), ("Ship today?", False), ("- [x] Ship today? — answer: yes", False)],
+    [
+        ("", True),
+        ("none", True),
+        (SETTLED_QUESTION, False),
+        (f"- [x] {SETTLED_QUESTION} — answer: yes", False),
+    ],
 )
 def test_only_a_question_settled_on_the_task_is_left_out(repeats: str, is_asked: bool) -> None:
     payload = _payload(state="needs_answer", question="Should it go out now?", repeats=repeats)
@@ -292,7 +300,7 @@ def test_only_a_question_settled_on_the_task_is_left_out(repeats: str, is_asked:
     task = _task(task_id="T1", step="working")
     assert is_asking(note=note, task=task)
     settled = task.with_section(
-        name=TASK_SECTION_NEEDS_YOU, text="- [x] Ship today? ¦ id: b1a2b3c4d — answer: yes"
+        name=TASK_SECTION_NEEDS_YOU, text=f"- [x] {SETTLED_QUESTION} ¦ id: b1a2b3c4d — answer: yes"
     )
     assert is_asking(note=note, task=settled) == is_asked
 
@@ -399,6 +407,26 @@ def test_a_document_in_the_transcript_keeps_it_unread_however_it_is_spaced(
     first["message"]["content"].append({"type": "document", "source": {"data": "JVBERi0="}})
     path.write_text("\n".join(json.dumps(entry, separators=separators) for entry in (first, last)))
     assert session_tail(session_id=SESSION) is None
+
+
+@pytest.mark.parametrize(
+    ("record", "is_read"),
+    [
+        ('{"type": "document", "count": 0}', True),
+        ('{"a": 1}\n{"type": "document", "count": 0}\n', True),
+        ('{\n  "type":\n  "document",\n  "source": {"data": "x"}\n}', False),
+        ('{"a": 1}\n{"b": [{"source": {"data": "x"}, "type": "document"}]}\n', False),
+        ('{"type": "document", "cut', False),
+    ],
+)
+def test_data_labelled_a_document_is_read_and_a_document_or_a_cut_record_is_not(
+    tmp_path: Path, record: str, is_read: bool
+) -> None:
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "ok")])
+    beside = tmp_path / "transcripts" / "-Users-x-dev" / SESSION / "tool-results" / "out.txt"
+    beside.parent.mkdir(parents=True)
+    beside.write_text(record)
+    assert (session_tail(session_id=SESSION) is not None) == is_read
 
 
 def test_a_folder_that_cannot_be_listed_keeps_the_session_unread(tmp_path: Path) -> None:
@@ -544,12 +572,19 @@ def test_a_task_with_something_open_is_not_closed(tmp_path: Path, task: Task) ->
 
 @pytest.mark.parametrize(
     "evidence",
-    ["The wiki is done.", "T12 is done.", "T2 is done.", "T1 needs an audit. T2 is done.", ""],
+    [
+        "The wiki is done.",
+        "T12 is done.",
+        "T_1 is done.",
+        "T2 is done.",
+        "T1 needs an audit. T2 is done.",
+        "",
+    ],
 )
 def test_a_finish_whose_words_do_not_name_the_task_does_not_close_it(
     tmp_path: Path, evidence: str
 ) -> None:
-    said = f"The wiki is done. T12 is done. T1 needs an audit. T2 is done. {FINISHED_SENTENCE}"
+    said = f"The wiki is done. T12 is done. `T_1` is done. T1 needs an audit. T2 is done. {FINISHED_SENTENCE}"
     _transcript(tmp_path=tmp_path, lines=[("assistant", said)])
     store = _store(tasks=[_stopped()])
     writer = FakeWriter(note=replace(FINISHED, evidence=evidence))

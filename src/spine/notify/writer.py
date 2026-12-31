@@ -47,7 +47,8 @@ ANSWER_FIELDS = (
 # Where one sentence or line ends and the next begins.
 SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n+")
 SENTENCE_EDGES = " .!?。！？:-•#>"
-MARKUP = re.compile(r"[*_`]+")
+# Markup around words; a mark inside one, as in `a_b`, is part of it.
+MARKUP = re.compile(r"(?<!\w)[*_`]+|[*_`]+(?!\w)")
 SYSTEM_PROMPT = (
     "You write one task's entry in a short daily message to a person who runs many tasks at once "
     + "and does not remember the details of this one. You get the task file, the last messages "
@@ -126,8 +127,12 @@ def note_prompt(*, task: Task, tail: SessionTail | None, choices: Sequence[PlanC
     )
 
 
+def _whole(*, answer: Mapping[str, object], name: str) -> str:
+    return " ".join(str(answer.get(name) or "").split())
+
+
 def _line(*, answer: Mapping[str, object], name: str) -> str:
-    text = " ".join(str(answer.get(name) or "").split())
+    text = _whole(answer=answer, name=name)
     limit = NOTES_LINE_MAX_CHARS
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
@@ -186,7 +191,7 @@ def parse_note(*, payload: str, tail: SessionTail | None, choices: Sequence[Plan
         milestone=milestone if milestone in keys else "",
         question=_line(answer=answer, name="question") if is_asking else "",
         suggestion=_line(answer=answer, name="suggestion") if is_asking else "",
-        repeats=_line(answer=answer, name="repeats") if is_asking else "",
+        repeats=_whole(answer=answer, name="repeats") if is_asking else "",
         evidence=str(answer.get("evidence") or "") if state == STATE_FINISHED else "",
     )
 

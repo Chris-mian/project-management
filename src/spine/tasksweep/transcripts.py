@@ -22,8 +22,8 @@ from ..constants import (
 )
 from .constants import (
     DEFAULT_CLAUDE_PROJECTS_DIR,
-    DOCUMENT_BLOCK_PATTERN,
     DOCUMENT_SUFFIXES,
+    DOCUMENT_TYPE_PATTERN,
     DURATION_PATTERN,
     DURATION_UNIT_SECONDS,
     ESCAPED_WHITESPACE_PATTERN,
@@ -49,6 +49,7 @@ ASSISTANT_ENTRY_TYPE = "assistant"
 TEXT_BLOCK_TYPE = "text"
 TOOL_RESULT_BLOCK_TYPE = "tool_result"
 TOOL_USE_BLOCK_TYPE = "tool_use"
+DOCUMENT_BLOCK_TYPE = "document"
 ALREADY_CAPTURED_PREFIXES: tuple[str, ...] = (
     *TASK_PROMPT_CAPTURE_PREFIXES,
     TASK_PROMPT_FEEDBACK_PREFIX,
@@ -157,9 +158,38 @@ def _entries(*, path: Path) -> Iterator[dict[str, object]]:
         return
 
 
+def _has_document_block(*, value: object) -> bool:
+    """A document with its content, at any depth; data that is only labelled one is not."""
+    waiting = [value]
+    while waiting:
+        part = waiting.pop()
+        if isinstance(part, list):
+            waiting.extend(part)
+        elif isinstance(part, dict):
+            if part.get("type") == DOCUMENT_BLOCK_TYPE and isinstance(part.get("source"), dict):
+                return True
+            waiting.extend(part.values())
+    return False
+
+
+def _may_hold_document(*, text: str) -> bool:
+    """The text, read as JSON or as lines of it, holds a document, or cannot be read to tell."""
+    if DOCUMENT_TYPE_PATTERN.search(text) is None:
+        return False
+    try:
+        return _has_document_block(value=json.loads(text))
+    except json.JSONDecodeError:
+        pass
+    try:
+        values = [json.loads(line) for line in text.split("\n") if line.strip()]
+    except json.JSONDecodeError:
+        return True
+    return _has_document_block(value=values)
+
+
 def _check_unstamped(*, text: str, source: Path) -> None:
     is_stamped = has_privilege_stamp(text=ESCAPED_WHITESPACE_PATTERN.sub(" ", text))
-    if is_stamped or DOCUMENT_BLOCK_PATTERN.search(text):
+    if is_stamped or _may_hold_document(text=text):
         raise ClosedSessionError(source.name)
 
 

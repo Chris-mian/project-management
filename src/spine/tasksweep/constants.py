@@ -47,8 +47,8 @@ ESCAPED_WHITESPACE_PATTERN = re.compile(r"\\+[nrt]")
 # a document cannot be checked here. Everything else is read as text.
 PICTURE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 DOCUMENT_SUFFIXES = frozenset({".pdf", ".doc", ".docx"})
-# A document handed to the model inside a record, however the JSON is spaced.
-DOCUMENT_BLOCK_PATTERN = re.compile(r'"type"\s*:\s*"document"')
+# Text that may hold a document handed to the model; only the parsed record tells.
+DOCUMENT_TYPE_PATTERN = re.compile(r'"type"\s*:\s*"document"')
 
 # Entrypoints of sessions without a person at the keyboard (`claude -p`, SDK scripts).
 HEADLESS_ENTRYPOINT_PREFIX = "sdk"
