@@ -42,6 +42,7 @@ NO_PROJECT_NAMED_MESSAGE = "name a project"
 NO_PLAN_DOC_NAMED_MESSAGE = "name the document to read milestones from"
 NO_MILESTONE_NAMED_MESSAGE = "name a milestone, `none` for no milestone, or `auto` for its ticket"
 PROJECT_UNAVAILABLE = "the project page is unavailable"
+LEAD_PLANS_UNAVAILABLE = "the lead plans could not be read"
 TASK_MILESTONES_FIELD = "task_milestones"
 EMPTY_TASK_MESSAGE_TEXT = "type a message"
 
@@ -408,6 +409,16 @@ def task_state_payload(*, task_id: str, action: str) -> dict[str, object]:
     return _task_write(
         write=lambda: change_state(task_id=task_id.strip(), action=action), task_id=task_id
     )
+
+
+def lead_plans_payload() -> dict[str, object]:
+    """Every lead plan on file, or an error the page shows."""
+    try:
+        from ..lead.plans import plans_payload
+
+        return plans_payload()
+    except Exception as cause:  # noqa: BLE001 - the page renders the error
+        return {"plans": [], ERROR_FIELD: f"{LEAD_PLANS_UNAVAILABLE}: {cause}"}
 
 
 def project_page_payload(*, slug: str) -> dict[str, object]:
