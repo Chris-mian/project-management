@@ -397,8 +397,14 @@ def _handle_go(args: argparse.Namespace) -> int:
 
 def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
     was_rule_closed = bool(task.field(key="closed_by"))
-    # Any edit by hand, whatever it changes, takes the task out of the rule's hands for good.
-    task = task.with_fields(fields=_without_rule_close(task=task))
+    # Any edit by hand takes the task out of the rule's hands for good. A detail edit (ticket,
+    # priority, a note) on a task the rule closed keeps that close's record, so a reply still
+    # reopens it; a new step or result drops it.
+    is_detail_edit = args.step is None and args.result is None
+    if is_detail_edit and was_rule_closed:
+        task = task.with_fields(fields=owner_touched())
+    else:
+        task = task.with_fields(fields=_without_rule_close(task=task))
     if args.result is not None:
         from ..taskrun.constants import FIELD_RULE_RESULT
 

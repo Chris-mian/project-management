@@ -1175,3 +1175,14 @@ def test_a_blocker_recorded_by_hand_keeps_a_rule_result_open(tmp_path: Path) -> 
     assert main(["task", "step", "--id", task_id, "--missing", "Finance sign-off required."]) == 0
     _close_pass(tmp_path=tmp_path, launcher=launcher)
     assert _stored(task_id=task_id).step == "in_review"
+
+
+def test_a_detail_edit_on_a_rule_closed_task_still_lets_a_reply_reopen_it(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert main(["task", "step", "--id", task_id, "--ticket", "EX-42"]) == 0
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "done"
+    assert main(["task", "say", "--id", task_id, "--text", "The totals are wrong"]) == 0
+    assert _stored(task_id=task_id).step == "in_review"
