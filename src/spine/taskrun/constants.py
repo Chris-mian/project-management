@@ -151,7 +151,9 @@ FIELD_REOPENED_AT = "reopened_at"
 # The owner's close a reopen saw; one it did not see came later, and stands.
 FIELD_REOPEN_SAW = "reopen_saw"
 REOPEN_SAW_NONE = "none"
-OWNER_CLOSED_TEMPLATE = "{step} {at}"
+# With the session claim current when the owner closed it.
+OWNER_CLOSED_TEMPLATE = "{step} {at} claim={claim}"
+NO_CLAIM = "-"
 OWNER_DISPOSITION_EVENT = "the owner's own {step} kept over the close by rule"
 # Read by the board as a finish, like any other done.
 CLOSED_BY_RULE_EVENT = "done, closed by rule after {days} quiet days"

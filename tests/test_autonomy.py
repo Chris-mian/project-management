@@ -998,3 +998,25 @@ def test_a_session_result_merged_against_a_close_goes_to_review(tmp_path: Path, 
     _merge_into_store(task_id=task_id, base=base, ours=ours, theirs=theirs)
     _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
     assert _stored(task_id=task_id).step == "in_review"
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_a_done_after_the_owners_own_start_stands_against_a_reopen(
+    tmp_path: Path, order: int
+) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    base = add_message(
+        task=closed_by_rule(task=_stored(task_id=task_id), days=3), author=AUTHOR_YOU, text="hm"
+    )
+    started = _apply_start(task=base, updates={}, session_id="laptop")
+    owner_side = started.with_fields(
+        fields={
+            "step": "done",
+            **settled_fields(step="done", claim=started.field(key="session_claim")),
+        }
+    )
+    runner_side = reopened(task=base)
+    ours, theirs = (runner_side, owner_side) if order == 0 else (owner_side, runner_side)
+    _merge_into_store(task_id=task_id, base=base, ours=ours, theirs=theirs)
+    _close_pass(tmp_path=tmp_path, launcher=launcher, at=NOW)
+    assert _stored(task_id=task_id).step == "done"

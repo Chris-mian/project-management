@@ -26,6 +26,7 @@ from .autonomy import Autonomy, is_rule_started, rule_resume_refusal
 from .constants import (
     CLOSED_BY_RULE,
     CLOSED_BY_RULE_EVENT,
+    FIELD_CLAIM,
     FIELD_CLOSED_BY,
     FIELD_CLOSED_RESULT,
     FIELD_CLOSED_SEEN,
@@ -178,11 +179,20 @@ def owner_close_after_reopen(*, task: Task) -> str:
     saw = task.field(key=FIELD_REOPEN_SAW)
     owner_closed = task.field(key=FIELD_OWNER_CLOSED)
     step = owner_closed.partition(" ")[0]
-    if task.step in (TASK_STEP_DONE, TASK_STEP_DROPPED) or not saw or has_new_claim(task=task):
+    if task.step in (TASK_STEP_DONE, TASK_STEP_DROPPED) or not saw:
+        return ""
+    if has_new_claim(task=task) and not _claimed_before_close(task=task, owner_closed=owner_closed):
+        # A session started after the owner's close has the task now.
         return ""
     if step not in (TASK_STEP_DONE, TASK_STEP_DROPPED) or owner_closed == saw:
         return ""
     return step
+
+
+def _claimed_before_close(*, task: Task, owner_closed: str) -> bool:
+    """Whether the session claim on the task is the one current when the owner closed it."""
+    recorded = owner_closed.partition(" claim=")[2]
+    return bool(recorded) and recorded == task.field(key=FIELD_CLAIM).rpartition(" ")[2]
 
 
 def with_owner_close(*, task: Task) -> Task:

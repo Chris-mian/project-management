@@ -77,7 +77,7 @@ def _settler(
         if step == TASK_STEP_DONE:
             check_no_required_open(task=task, action="done")
         fields: dict[str, object] = {"step": step, "owner": ""} if clear_owner else {"step": step}
-        fields.update(settled_fields(step=step))
+        fields.update(settled_fields(step=step, claim=task.field(key=FIELD_CLAIM)))
         return task.with_fields(fields=fields).with_log_entry(event=f"{event} from dashboard")
 
     return apply
