@@ -411,6 +411,18 @@ def task_state_payload(*, task_id: str, action: str) -> dict[str, object]:
     )
 
 
+def lead_approve_payload(*, project: str, milestone: str, digest: str) -> dict[str, object]:
+    """Approve the lead plan shown with `digest`; the runner hands out its tasks."""
+    from ..lead.handout import HandOutError, approve_plan
+    from ..lead.plan_file import UnsafeNameError
+
+    try:
+        approve_plan(project=project, milestone=milestone, seen=digest, by="dashboard")
+    except (OSError, UnsafeNameError, HandOutError) as problem:
+        return {ERROR_FIELD: str(problem)}
+    return _kick_after(payload={"ok": True})
+
+
 def lead_plans_payload() -> dict[str, object]:
     """Every lead plan on file, or an error the page shows."""
     try:

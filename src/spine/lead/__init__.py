@@ -81,6 +81,38 @@ def _handle_manifest(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _handle_show(args: argparse.Namespace) -> int:
+    """Print the plan as it would be approved, and the digest that approves exactly it."""
+    from .handout import HandOutError, body_digest, split_front_matter
+    from .plan_file import UnsafeNameError, plan_path
+
+    try:
+        text = plan_path(project=args.project, milestone=args.milestone).read_text(encoding="utf-8")
+        _, body = split_front_matter(text=text)
+        digest = body_digest(text=text)
+    except (OSError, UnsafeNameError, HandOutError) as error:
+        print(f"no plan to show: {error}", file=sys.stderr)
+        return EXIT_ERROR
+    print(body)
+    print(f"To approve exactly this plan: spine lead approve --project {args.project} "
+          f"--milestone {args.milestone} --digest {digest}")
+    return EXIT_OK
+
+
+def _handle_approve(args: argparse.Namespace) -> int:
+    """Approve the plan shown with this digest; the runner then hands out its tasks."""
+    from .handout import HandOutError, approve_plan
+    from .plan_file import UnsafeNameError
+
+    try:
+        approve_plan(project=args.project, milestone=args.milestone, seen=args.digest, by="cli")
+    except (OSError, UnsafeNameError, HandOutError) as error:
+        print(f"not approved: {error}", file=sys.stderr)
+        return EXIT_ERROR
+    print("approved; the runner hands out its tasks on its next pass")
+    return EXIT_OK
+
+
 def _handle_briefing(args: argparse.Namespace) -> int:
     from .briefing import morning_briefing
 
@@ -106,6 +138,17 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     reader.add_argument("--project", required=True)
     reader.add_argument("--milestone", required=True)
     reader.set_defaults(handler=_handle_manifest)
+
+    shower = verbs.add_parser("show", help="Print a plan and the digest that approves it.")
+    shower.add_argument("--project", required=True)
+    shower.add_argument("--milestone", required=True)
+    shower.set_defaults(handler=_handle_show)
+
+    approver = verbs.add_parser("approve", help="Approve a plan; its tasks are handed out.")
+    approver.add_argument("--project", required=True)
+    approver.add_argument("--milestone", required=True)
+    approver.add_argument("--digest", required=True, help="As `spine lead show` prints it.")
+    approver.set_defaults(handler=_handle_approve)
 
     briefer = verbs.add_parser("briefing", help="The morning briefing, by project.")
     briefer.set_defaults(handler=_handle_briefing)

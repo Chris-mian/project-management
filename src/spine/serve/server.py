@@ -19,6 +19,7 @@ from .api import (
     collisions_payload,
     decide_payload,
     decisions_payload,
+    lead_approve_payload,
     lead_plans_payload,
     pick_payload,
     project_page_payload,
@@ -81,6 +82,7 @@ TASK_STATE_PATH = "/api/task/state"
 TASK_SAY_PATH = "/api/task/say"
 TASK_ANSWER_PATH = "/api/task/answer"
 TASK_DECIDED_PATH = "/api/task/decided"
+LEAD_APPROVE_PATH = "/api/lead/approve"
 TASK_SYNC_PATH = "/api/task/sync"
 TASK_KICK_PATH = "/api/task/kick"
 TASK_RESUME_PATH = "/api/task/resume"
@@ -126,6 +128,7 @@ MUTATING_PATHS = frozenset(
         TASK_SAY_PATH,
         TASK_ANSWER_PATH,
         TASK_DECIDED_PATH,
+        LEAD_APPROVE_PATH,
         TASK_SYNC_PATH,
         TASK_KICK_PATH,
         TASK_RESUME_PATH,
@@ -153,6 +156,7 @@ BRIEF_PARAM = "brief"
 REVISION_PARAM = "rev"
 SLUG_PARAM = "slug"
 MILESTONE_PARAM = "milestone"
+DIGEST_PARAM = "digest"
 PLAN_DOC_PARAM = "plan_doc"
 DECISION_PARAM = "decision"
 EVENT_PARAM = "event"
@@ -429,6 +433,12 @@ def _mutate(*, path: str, params: dict[str, list[str]]) -> dict[str, object]:
             brief_id=_first(params=params, name=BRIEF_PARAM),
             revision=_first(params=params, name=REVISION_PARAM),
             answer=_first(params=params, name=TEXT_PARAM),
+        )
+    if path == LEAD_APPROVE_PATH:
+        return lead_approve_payload(
+            project=_first(params=params, name=PROJECT_PARAM),
+            milestone=_first(params=params, name=MILESTONE_PARAM),
+            digest=_first(params=params, name=DIGEST_PARAM),
         )
     if path == TASK_DECIDED_PATH:
         return task_decided_payload(

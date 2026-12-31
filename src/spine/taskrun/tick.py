@@ -481,6 +481,7 @@ class Runner:
                 self._hand_over_leftovers(report=report)
                 self._ask_go_again(report=report)
                 self._reopen_objected(report=report)
+                self._hand_out_plans(report=report)
                 self._close_quiet(report=report)
                 self._start_waiting(report=report)
                 self._warm_guard()
@@ -735,6 +736,25 @@ class Runner:
             if _is_go_outdated(task=task):
                 self.store.edit(task_id=task.task_id, message=GO_OUTDATED_EVENT, change=change)
                 report.note(text=f"{task.task_id}: {GO_OUTDATED_EVENT}")
+
+    def _hand_out_plans(self, *, report: TickReport) -> None:
+        """Hand out the ready tasks of every approved lead plan. One plan that cannot be handed
+        out is reported and the pass goes on."""
+        from ..lead.handout import advance_plan, approved_plans
+
+        try:
+            paths = approved_plans()
+        except Exception as problem:  # noqa: BLE001
+            report.note(text=f"lead plans not read: {problem}")
+            return
+        for path in paths:
+            try:
+                result = advance_plan(path=path, store=self.store)
+            except Exception as problem:  # noqa: BLE001
+                report.note(text=f"{path.name}: not handed out: {problem}")
+                continue
+            for task_id in result.created:
+                report.note(text=f"{path.name}: handed out {task_id}")
 
     def _reopen_objected(self, *, report: TickReport) -> None:
         """A task the rule closed goes back to review when anything came after the close, and

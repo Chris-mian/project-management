@@ -257,6 +257,7 @@ class TaskStore:
         size: str = TASK_UNSET,
         wait_push_seconds: float = 0.0,
         extra: Mapping[str, str] | None = None,
+        finish: Callable[[Task], Task] | None = None,
     ) -> Task:
         """Mint the next id for this machine's prefix and write a new task file.
 
@@ -287,6 +288,9 @@ class TaskStore:
             ).with_section(name=TASK_SECTION_REQUEST, text=(request or title).strip())
             if extra_fields:
                 task = task.with_fields(fields=dict(extra_fields))
+            if finish is not None:
+                # The rest of the new task (a card, a go), in the same first write.
+                task = finish(task)
             path = self._write_file(task=task)
         self.last_sync = sync(
             paths=(path,),

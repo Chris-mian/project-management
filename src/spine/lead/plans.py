@@ -5,7 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..constants import LEAD_PLAN_FILE_SUFFIX, LEAD_PLAN_STATUS_DRAFT, LEAD_PLAN_STATUSES
+from ..constants import (
+    LEAD_FIELD_HANDED_OUT,
+    LEAD_HANDED_OUT_JOINER,
+    LEAD_PLAN_FILE_SUFFIX,
+    LEAD_PLAN_STATUS_DRAFT,
+    LEAD_PLAN_STATUSES,
+)
 from .manifest import ManifestError, read_manifest
 from .plan_file import front_matter, plans_dir
 
@@ -29,6 +35,10 @@ class PlanListing:
     task_count: int
     decision_count: int
     problem: str = ""
+    # The plan as it is approved, and the digest that approves exactly it; empty when unreadable.
+    body: str = ""
+    digest: str = ""
+    handed_out: int = 0
 
     @property
     def waits_for_approval(self) -> bool:
@@ -46,6 +56,9 @@ class PlanListing:
             "decisions": self.decision_count,
             "problem": self.problem,
             "waits_for_approval": self.waits_for_approval,
+            "body": self.body,
+            "digest": self.digest,
+            "handed_out": self.handed_out,
         }
 
 
@@ -61,6 +74,16 @@ def _decision_count(*, lines: list[str]) -> int:
     return count
 
 
+def _approvable(*, text: str) -> tuple[str, str]:
+    """The plan's body and the digest that approves it; empty when the front matter is bad."""
+    from .handout import HandOutError, body_digest, split_front_matter
+
+    try:
+        return split_front_matter(text=text)[1], body_digest(text=text)
+    except HandOutError:
+        return "", ""
+
+
 def listing_of(*, path: Path) -> PlanListing:
     """One plan file read for the list; a plan that does not read says why."""
     text = path.read_text(encoding="utf-8")
@@ -74,7 +97,11 @@ def listing_of(*, path: Path) -> PlanListing:
         task_count = len(read_manifest(text=text).tasks)
     except ManifestError as error:
         task_count, problem = 0, problem or str(error)
+    body, digest = _approvable(text=text)
     return PlanListing(
+        body=body,
+        digest=digest,
+        handed_out=len([pair for pair in fields.get(LEAD_FIELD_HANDED_OUT, "").split(LEAD_HANDED_OUT_JOINER) if pair]),
         path=str(path),
         project=fields.get("project", ""),
         milestone=fields.get("milestone", ""),

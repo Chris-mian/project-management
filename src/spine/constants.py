@@ -492,6 +492,7 @@ TASK_SOURCES: tuple[str, ...] = (
     "missed",
     "import",
     "slack",
+    "lead",
 )
 # Optional front matter keys, written only when set, so a task file without them stays valid.
 TASK_FIELD_PRIORITY = "priority"
@@ -529,7 +530,11 @@ TASK_AREA_PERSONAL = "personal"
 TASK_AREAS: tuple[str, ...] = (TASK_AREA_PLATFORM, TASK_AREA_WORKFLOW, TASK_AREA_PERSONAL)
 TASK_DEFAULT_CLI_SOURCE = "t"
 TASK_SESSION_SOURCE = "session"
-TASK_GO_BY_VALUES: tuple[str, ...] = ("hook", "dashboard", "cli")
+# Who gave a go. `lead` is the go an approved lead plan gives the tasks it hands out; it is never
+# typed on the command line.
+TASK_GO_BY_LEAD = "lead"
+TASK_GO_BY_TYPED: tuple[str, ...] = ("hook", "dashboard", "cli")
+TASK_GO_BY_VALUES: tuple[str, ...] = (*TASK_GO_BY_TYPED, TASK_GO_BY_LEAD)
 TASK_MAX_TITLE_CHARS = 200
 
 # Front matter keys, in the order a new task file writes them.
@@ -772,6 +777,17 @@ LEAD_EFFORT = "high"
 LEAD_MAX_TOKENS = 16000
 # How much of the milestone's own section of the plan document goes into the prompt.
 LEAD_SECTION_MAX_LINES = 120
+# Approving and handing out a plan (`lead/handout.py`).
+LEAD_TASK_SOURCE = "lead"
+LEAD_BODY_DIGEST_HEX = 16
+LEAD_FIELD_APPROVED_BODY = "approved_body"
+LEAD_FIELD_APPROVED_BY = "approved_by"
+LEAD_FIELD_HANDED_OUT = "handed_out"
+LEAD_HANDED_OUT_JOINER = ","
+LEAD_HANDED_OUT_PAIR = "="
+# On a handed-out task: which plan item it is, so a hand-out run again never makes it twice.
+TASK_FIELD_LEAD_ITEM = "lead_item"
+LEAD_ITEM_TEMPLATE = "{project}--{milestone}#{key}@{body}"
 
 # The morning briefing (`lead/briefing.py`): one message, by project, in this section order.
 BRIEFING_SECTION_STALLED = "stalled"

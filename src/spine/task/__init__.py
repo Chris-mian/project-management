@@ -22,7 +22,7 @@ from ..constants import (
     TASK_FIELD_DUE,
     TASK_FIELD_MILESTONE,
     TASK_FIELD_PRIORITY,
-    TASK_GO_BY_VALUES,
+    TASK_GO_BY_TYPED,
     TASK_KINDS,
     TASK_PRE_GO_STEPS,
     TASK_PRIORITIES,
@@ -859,7 +859,7 @@ def _register_capture(verbs: argparse._SubParsersAction) -> None:
 def _register_progress(verbs: argparse._SubParsersAction) -> None:
     goer = verbs.add_parser("go", help="Record Chris's go.")
     goer.add_argument("--id", required=True)
-    goer.add_argument("--by", required=True, choices=TASK_GO_BY_VALUES)
+    goer.add_argument("--by", required=True, choices=TASK_GO_BY_TYPED)
     goer.set_defaults(handler=_handle_go)
 
     stepper = verbs.add_parser("step", help="Record progress; with no flags, just marks activity.")
