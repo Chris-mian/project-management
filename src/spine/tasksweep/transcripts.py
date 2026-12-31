@@ -8,16 +8,25 @@ from __future__ import annotations
 
 import json
 import os
+from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from ..constants import TASK_PROMPT_CAPTURE_PREFIXES, TASK_PROMPT_FEEDBACK_PREFIX
+from ..constants import (
+    SESSION_TAIL_MESSAGE_MAX_CHARS,
+    SESSION_TAIL_MESSAGES,
+    TASK_PROMPT_CAPTURE_PREFIXES,
+    TASK_PROMPT_FEEDBACK_PREFIX,
+)
 from .constants import (
     DEFAULT_CLAUDE_PROJECTS_DIR,
+    DOCUMENT_SUFFIXES,
+    DOCUMENT_TYPE_PATTERN,
     DURATION_PATTERN,
     DURATION_UNIT_SECONDS,
+    ESCAPED_WHITESPACE_PATTERN,
     HEADLESS_ENTRYPOINT_PREFIX,
     HUMAN_ORIGIN_KIND,
     INTERACTIVE_ENTRYPOINTS,
@@ -25,6 +34,7 @@ from .constants import (
     MAX_MAIN_REQUEST_CHARS,
     MAX_MESSAGE_CHARS,
     PERSONAL_FOLDER_PREFIX,
+    PICTURE_SUFFIXES,
     PRIVILEGE_PATTERN,
     SCRATCH_FOLDER_MARKER,
     SPINE_CLAUDE_PROJECTS_DIR_ENV_VAR,
@@ -35,12 +45,18 @@ from .constants import (
 )
 
 USER_ENTRY_TYPE = "user"
+ASSISTANT_ENTRY_TYPE = "assistant"
 TEXT_BLOCK_TYPE = "text"
 TOOL_RESULT_BLOCK_TYPE = "tool_result"
+TOOL_USE_BLOCK_TYPE = "tool_use"
 ALREADY_CAPTURED_PREFIXES: tuple[str, ...] = (
     *TASK_PROMPT_CAPTURE_PREFIXES,
     TASK_PROMPT_FEEDBACK_PREFIX,
 )
+
+
+class ClosedSessionError(Exception):
+    """The session holds a privilege stamp, or something that cannot be checked for one."""
 
 
 class InvalidDurationError(ValueError):
@@ -65,6 +81,16 @@ class SessionMessages:
     session_id: str
     main_request: str
     messages: tuple[TypedMessage, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SessionTail:
+    """The last things a session's agent said, and whether anything happened after them: a
+    message to it, or a tool it ran."""
+
+    messages: tuple[str, ...]
+    said_at: datetime
+    is_last_word: bool
 
 
 def parse_duration(*, text: str) -> timedelta:
@@ -112,18 +138,38 @@ def transcript_files(*, root: Path, since: datetime) -> tuple[Path, ...]:
     return tuple(path for _, path in sorted(found))
 
 
+def _entry(*, line: str) -> dict[str, object] | None:
+    try:
+        entry = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
 def _entries(*, path: Path) -> Iterator[dict[str, object]]:
     try:
         with path.open(encoding="utf-8", errors="replace") as handle:
             for line in handle:
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(entry, dict):
+                entry = _entry(line=line)
+                if entry is not None:
                     yield entry
     except OSError:
         return
+
+
+def _check_unstamped(*, text: str, source: Path) -> None:
+    is_stamped = has_privilege_stamp(text=ESCAPED_WHITESPACE_PATTERN.sub(" ", text))
+    if is_stamped or DOCUMENT_TYPE_PATTERN.search(text):
+        raise ClosedSessionError(source.name)
+
+
+def _unstamped_lines(*, path: Path) -> Iterator[str]:
+    """The transcript's lines; raises ClosedSessionError at one that is stamped or cannot be
+    checked, and OSError when the file cannot be read to its end."""
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            _check_unstamped(text=line, source=path)
+            yield line
 
 
 def _raw_text(*, content: object) -> str | None:
@@ -225,3 +271,92 @@ def read_session(*, path: Path, since: datetime) -> SessionMessages | None:
         main_request=main_request,
         messages=tuple(in_window),
     )
+
+
+def _session_file(*, session_id: str) -> Path | None:
+    """The session's transcript on this machine, outside the folders that are never opened."""
+    if not session_id or Path(session_id).name != session_id:
+        return None
+    for path in projects_dir().glob(f"*/{session_id}.jsonl"):
+        if not is_excluded_folder(name=path.parent.name):
+            return path
+    return None
+
+
+def _spoken(*, entry: dict[str, object]) -> str:
+    """The text of a top-level message from either side; "" for anything else."""
+    if entry.get("isSidechain") or entry.get("type") not in (USER_ENTRY_TYPE, ASSISTANT_ENTRY_TYPE):
+        return ""
+    message = entry.get("message")
+    text = _raw_text(content=message.get("content") if isinstance(message, dict) else None)
+    return (text or "").strip()
+
+
+def _raise(problem: OSError) -> None:
+    raise problem
+
+
+def _check_side_records(*, path: Path) -> None:
+    """Check what the session keeps beside its transcript: subagent transcripts and long tool
+    output. Raises like `_unstamped_lines`, also for a folder that cannot be listed."""
+    beside = path.with_suffix("")
+    if not beside.exists():
+        return
+    for folder, _, names in os.walk(beside, onerror=_raise):
+        for record in (Path(folder) / name for name in names):
+            suffix = record.suffix.lower()
+            if suffix in DOCUMENT_SUFFIXES:
+                raise ClosedSessionError(record.name)
+            if suffix not in PICTURE_SUFFIXES:
+                _check_unstamped(
+                    text=record.read_text(encoding="utf-8", errors="replace"), source=record
+                )
+
+
+def _is_turn(*, entry: dict[str, object]) -> bool:
+    """A message or a tool step of the session itself, not of the harness or a subagent."""
+    is_aside = entry.get("isSidechain") or entry.get("isMeta")
+    return not is_aside and entry.get("type") in (USER_ENTRY_TYPE, ASSISTANT_ENTRY_TYPE)
+
+
+def _is_calling_a_tool(*, entry: dict[str, object]) -> bool:
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    blocks = content if isinstance(content, list) else []
+    return any(isinstance(b, dict) and b.get("type") == TOOL_USE_BLOCK_TYPE for b in blocks)
+
+
+def _read_tail(*, path: Path) -> SessionTail | None:
+    kept: deque[str] = deque(maxlen=SESSION_TAIL_MESSAGES)
+    said_at: datetime | None = None
+    is_last_word = False
+    for line in _unstamped_lines(path=path):
+        entry = _entry(line=line)
+        if entry is None:
+            # A cut line may be the start of the next turn.
+            is_last_word = is_last_word and not line.strip()
+            continue
+        if not _is_turn(entry=entry):
+            continue
+        text = _spoken(entry=entry) if entry.get("type") == ASSISTANT_ENTRY_TYPE else ""
+        is_last_word = bool(text) and not _is_calling_a_tool(entry=entry)
+        if text:
+            kept.append(text[-SESSION_TAIL_MESSAGE_MAX_CHARS:])
+            said_at = _said_at(entry=entry)
+    if not kept or said_at is None:
+        return None
+    return SessionTail(messages=tuple(kept), said_at=said_at, is_last_word=is_last_word)
+
+
+def session_tail(*, session_id: str) -> SessionTail | None:
+    """The agent's last messages in the session; None when the transcript is not here, cannot be
+    read whole, holds none, or any of the session's records (a message, a tool's output, a
+    subagent's transcript, a document) is stamped privileged or cannot be checked."""
+    path = _session_file(session_id=session_id)
+    if path is None:
+        return None
+    try:
+        _check_side_records(path=path)
+        return _read_tail(path=path)
+    except (OSError, ClosedSessionError):
+        return None

@@ -59,8 +59,6 @@ from .stalled import (
     can_resume,
     ended_sessions,
     last_line,
-    owner_session,
-    stall_key,
     stall_reason,
 )
 
@@ -188,10 +186,6 @@ class BoardRow:
     stalled: bool = False
     stall_reason: str = ""
     last_line: str = ""
-    # What this stall is known by, so a message reports it once.
-    stall_key: str = ""
-    # The session that holds the task is known to have ended (its stall record is kept).
-    owner_ended: bool = False
     # Home's Resume can hand this task to the runner (see `stalled.can_resume`).
     resumable: bool = False
     # When a done task was finished (its done log line, else its last change), else "".
@@ -247,7 +241,6 @@ class BoardRow:
             "stall_reason": self.stall_reason,
             "last_line": self.last_line,
             "finished_at": self.finished_at,
-            "stall_key": self.stall_key,
             "resumable": self.resumable,
             "decided": self.decided,
         }
@@ -794,8 +787,6 @@ def build_row(
         stall_reason=reason,
         last_line=last_line(task=task) if reason else "",
         finished_at=_finished_text(task=task),
-        stall_key=stall_key(task=task, reason=reason),
-        owner_ended=task.is_open and owner_session(task=task) in ended,
         resumable=bool(reason) and can_resume(task=task),
         decided=decided,
     )

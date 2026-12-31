@@ -8,6 +8,7 @@ flag narrowed to work that was approved; there is no second clock.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -38,7 +39,8 @@ SECTION_WAITS = "waits"
 LOG_LINE_PREFIX = "- "
 AGE_SUFFIX = " ago"
 OWNER_SEPARATOR = ":"
-STALL_KEY_SESSION_PREFIX = "session "
+# Log events that say a session opened the task and nothing about the work.
+BOOKKEEPING_EVENT = re.compile(r"^- \S+ (?:created from|started by session|card written)\b")
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,9 +106,14 @@ def _short(*, text: str) -> str:
 
 
 def last_line(*, task: Task) -> str:
-    """What the task was doing last: the last line of its Result, else its last Log event."""
+    """What the task was doing last: the last line of its Result, else its last Log event that
+    is about the work."""
     for name in (TASK_SECTION_RESULT, TASK_SECTION_LOG):
-        lines = [line.strip() for line in task.section(name=name).splitlines() if line.strip()]
+        lines = [
+            line.strip()
+            for line in task.section(name=name).splitlines()
+            if line.strip() and not BOOKKEEPING_EVENT.match(line.strip())
+        ]
         if not lines:
             continue
         line = lines[-1]
@@ -134,17 +141,26 @@ def ended_sessions(*, now: datetime) -> frozenset[str]:
     )
 
 
-def live_sessions(*, now: datetime) -> frozenset[str]:
-    """Session ids that reported to this machine within TASK_STALL_SESSION_GONE_HOURS: the same
-    window that calls a session ended, so no session is both."""
-    try:
-        from ..live.store import LiveStore
+def known_live_sessions(*, now: datetime) -> frozenset[str]:
+    """Session ids that reported to this machine within TASK_STALL_SESSION_GONE_HOURS, the same
+    window that calls a session ended, or at a time that does not read. Raises when the session
+    store cannot be read."""
+    from ..live.store import LiveStore
 
-        everyone = LiveStore().live_sessions(include_stale=True)
+    cutoff = now - timedelta(hours=TASK_STALL_SESSION_GONE_HOURS)
+    return frozenset(
+        session.session_id
+        for session in LiveStore().live_sessions(include_stale=True)
+        if (seen := _aware(text=session.updated_at)) is None or seen >= cutoff
+    )
+
+
+def live_sessions(*, now: datetime) -> frozenset[str]:
+    """`known_live_sessions`, or none when the session store cannot be read."""
+    try:
+        return known_live_sessions(now=now)
     except Exception:  # noqa: BLE001 - a broken session store must not break a write.
         return frozenset()
-    gone = ended_sessions(now=now)
-    return frozenset(session.session_id for session in everyone) - gone
 
 
 def _aware(*, text: str) -> datetime | None:
@@ -153,16 +169,6 @@ def _aware(*, text: str) -> datetime | None:
     except ValueError:
         return None
     return stamp if stamp.tzinfo is not None else stamp.astimezone()
-
-
-def stall_key(*, task: Task, reason: str) -> str:
-    """What one stall is known by, so it is reported once whatever its reason reads as: the
-    session that holds the task, else the last change before the quiet. A task that moves
-    again leaves the list, so its next stall is reported anew."""
-    if not reason:
-        return ""
-    session = owner_session(task=task)
-    return f"{STALL_KEY_SESSION_PREFIX}{session}" if session else task.updated_at
 
 
 def stall_line(*, row: BoardRow) -> str:
@@ -222,11 +228,11 @@ __all__ = [
     "briefing_lines",
     "can_resume",
     "ended_sessions",
+    "known_live_sessions",
     "last_line",
     "lines_from_rows",
     "live_sessions",
     "owner_session",
-    "stall_key",
     "stall_line",
     "stall_reason",
     "waits_line",
