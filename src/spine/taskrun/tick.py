@@ -74,6 +74,7 @@ from .constants import (
     FIELD_CLAIM,
     FIELD_CLAIM_SEEN,
     FIELD_GO_CARD,
+    FIELD_GRANT_MSGS,
     FIELD_GRANTED_BY,
     FIELD_GRANTED_CARD,
     FIELD_GRANTED_SEEN,
@@ -82,7 +83,6 @@ from .constants import (
     FIELD_REPO,
     FIELD_RULE_WAIT,
     FIELD_RUN,
-    FIELD_RUN_GIVEN,
     FIELD_SEEN_AT,
     FIELD_SEEN_GO,
     FIELD_SESSION,
@@ -1312,6 +1312,7 @@ def _granted(*, task: Task, started_at: str) -> dict[str, object]:
         FIELD_GRANTED_CARD: task.card_mark,
         FIELD_GRANTED_SEEN: "",
         FIELD_RULE_WAIT: "",
+        FIELD_GRANT_MSGS: str(owner_message_count(task=task)),
     }
 
 
@@ -1325,7 +1326,6 @@ def _mark_started(*, task: Task, plan: Plan, run: Run) -> Task:
         FIELD_MACHINE: machine_name(),
         FIELD_STARTED: run.started_at,
         MESSAGES_READ_FIELD: str(handed_over),
-        FIELD_RUN_GIVEN: str(handed_over),
         FIELD_START_FAILED_AT: "",
         FIELD_BACKLOG: BACKLOG_YES if plan.is_backlog else "",
         FIELD_CLAIM_SEEN: plan.task.field(key=FIELD_CLAIM),

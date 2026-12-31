@@ -29,9 +29,9 @@ from .constants import (
     FIELD_CLOSED_BY,
     FIELD_CLOSED_RESULT,
     FIELD_CLOSED_SEEN,
+    FIELD_GRANT_MSGS,
     FIELD_OWNER_CLOSED,
     FIELD_RULE_RESULT,
-    FIELD_RUN_GIVEN,
     OWNER_DISPOSITION_EVENT,
     REOPENED_BY_REPLY_EVENT,
     RULE_RESULT_DIGEST_HEX,
@@ -59,10 +59,11 @@ def with_rule_result(*, task: Task, has_result: bool) -> Task:
         and not task.pr
         and not open_briefs(task=task)
     )
-    given = task.field(key=FIELD_RUN_GIVEN)
+    count = owner_message_count(task=task)
+    is_untouched = task.field(key=FIELD_GRANT_MSGS) == str(count)
     evidence = (
-        RULE_RESULT_TEMPLATE.format(at=now_stamp(), digest=result_digest(task=task), count=given)
-        if is_closable and given.isdigit()
+        RULE_RESULT_TEMPLATE.format(at=now_stamp(), digest=result_digest(task=task), count=count)
+        if is_closable and is_untouched
         else ""
     )
     return task.with_fields(fields={FIELD_RULE_RESULT: evidence})

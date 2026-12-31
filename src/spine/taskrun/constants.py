@@ -154,5 +154,6 @@ OWNER_DISPOSITION_EVENT = "the owner's own {step} kept over the close by rule"
 # Read by the board as a finish, like any other done.
 CLOSED_BY_RULE_EVENT = "done, closed by rule after {days} quiet days"
 REOPENED_BY_REPLY_EVENT = "reopened: a reply came after the close by rule"
-# How many owner messages a work run was given when it started: a close by rule covers only those.
-FIELD_RUN_GIVEN = "runner_given"
+# How many owner messages the task had when the rule started it. A close by rule needs that
+# to be all of them: once the owner writes on the task, it is his to close.
+FIELD_GRANT_MSGS = "granted_msgs"

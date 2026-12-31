@@ -1040,3 +1040,21 @@ def test_a_reply_sent_while_the_run_worked_keeps_its_result_open(tmp_path: Path)
     _age_evidence(task_id=task_id, days=0)
     _close_pass(tmp_path=tmp_path, launcher=launcher)
     assert _stored(task_id=task_id).step != "done"
+
+
+def test_once_the_owner_writes_on_rule_work_the_rule_never_closes_it(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _say(task_id=task_id, text="Stop, this is the wrong account")
+    TaskStore().edit(
+        task_id=task_id, message="inbox taken", change=lambda task: mark_read(task=task)
+    )
+    _say(task_id=task_id, text="Use bullet points")
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "Bulleted.", "questions": []},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert task.step == "in_review" and not task.field(key=FIELD_RULE_RESULT)
