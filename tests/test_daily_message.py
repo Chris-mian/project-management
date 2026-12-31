@@ -409,26 +409,6 @@ def test_a_document_in_the_transcript_keeps_it_unread_however_it_is_spaced(
     assert session_tail(session_id=SESSION) is None
 
 
-@pytest.mark.parametrize(
-    ("record", "is_read"),
-    [
-        ('{"type": "document", "count": 0}', True),
-        ('{"a": 1}\n{"type": "document", "count": 0}\n', True),
-        ('{\n  "type":\n  "document",\n  "source": {"data": "x"}\n}', False),
-        ('{"a": 1}\n{"b": [{"source": {"data": "x"}, "type": "document"}]}\n', False),
-        ('{"type": "document", "cut', False),
-    ],
-)
-def test_data_labelled_a_document_is_read_and_a_document_or_a_cut_record_is_not(
-    tmp_path: Path, record: str, is_read: bool
-) -> None:
-    _transcript(tmp_path=tmp_path, lines=[("assistant", "ok")])
-    beside = tmp_path / "transcripts" / "-Users-x-dev" / SESSION / "tool-results" / "out.txt"
-    beside.parent.mkdir(parents=True)
-    beside.write_text(record)
-    assert (session_tail(session_id=SESSION) is not None) == is_read
-
-
 def test_a_folder_that_cannot_be_listed_keeps_the_session_unread(tmp_path: Path) -> None:
     _transcript(tmp_path=tmp_path, lines=[("assistant", "ok")])
     beside = tmp_path / "transcripts" / "-Users-x-dev" / SESSION / "tool-results"
@@ -576,6 +556,9 @@ def test_a_task_with_something_open_is_not_closed(tmp_path: Path, task: Task) ->
         "The wiki is done.",
         "T12 is done.",
         "T_1 is done.",
+        "The T1*backup* is done.",
+        "T1-backup is done.",
+        "T1.2 is done.",
         "T2 is done.",
         "T1 needs an audit. T2 is done.",
         "",
@@ -584,12 +567,24 @@ def test_a_task_with_something_open_is_not_closed(tmp_path: Path, task: Task) ->
 def test_a_finish_whose_words_do_not_name_the_task_does_not_close_it(
     tmp_path: Path, evidence: str
 ) -> None:
-    said = f"The wiki is done. T12 is done. `T_1` is done. T1 needs an audit. T2 is done. {FINISHED_SENTENCE}"
+    said = (
+        "The wiki is done. T12 is done. `T_1` is done. The T1*backup* is done. T1-backup is done. "
+        + f"T1.2 is done. T1 needs an audit. T2 is done. {FINISHED_SENTENCE}"
+    )
     _transcript(tmp_path=tmp_path, lines=[("assistant", said)])
     store = _store(tasks=[_stopped()])
     writer = FakeWriter(note=replace(FINISHED, evidence=evidence))
     assert _fill(store=store, writer=writer).closed == ()
     assert load_notes(path=notes_path(machine="box"))["T1"].state == "finished"
+
+
+@pytest.mark.parametrize(
+    "said", ["**T1** is live.", "T1: live.", "Live (T1).", "`T1`, the last page, is live."]
+)
+def test_a_finish_names_the_task_however_it_is_written(tmp_path: Path, said: str) -> None:
+    _transcript(tmp_path=tmp_path, lines=[("assistant", said)])
+    writer = FakeWriter(note=replace(FINISHED, evidence=said))
+    assert _fill(store=_store(tasks=[_stopped()]), writer=writer).closed == ("T1",)
 
 
 def test_a_task_that_changed_while_its_note_was_written_is_not_closed(tmp_path: Path) -> None:

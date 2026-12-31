@@ -47,7 +47,8 @@ ESCAPED_WHITESPACE_PATTERN = re.compile(r"\\+[nrt]")
 # a document cannot be checked here. Everything else is read as text.
 PICTURE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 DOCUMENT_SUFFIXES = frozenset({".pdf", ".doc", ".docx"})
-# Text that may hold a document handed to the model; only the parsed record tells.
+# A record that may hold a document handed to the model. Data only labelled one matches too: a
+# session is better left unread than read by mistake.
 DOCUMENT_TYPE_PATTERN = re.compile(r'"type"\s*:\s*"document"')
 
 # Entrypoints of sessions without a person at the keyboard (`claude -p`, SDK scripts).

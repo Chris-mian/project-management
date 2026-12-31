@@ -29,6 +29,10 @@ from ..tasksweep.transcripts import session_tail
 from .notes import STATE_FINISHED, Note
 from .writer import sentences
 
+# A task id stands alone: `T1-backup`, `T1.2` and `T1/T2` do not name T1.
+NAME_START = r"(?<![^\s(\[（，、：；])"
+NAME_END = r"(?![^\s)\],;:），、：；])"
+
 
 @dataclass(slots=True)
 class Closing:
@@ -46,7 +50,7 @@ def _single_task_sessions(*, tasks: Iterable[Task]) -> frozenset[str]:
 
 def _is_named(*, task: Task, note: Note) -> bool:
     """Every sentence that proves the finish names this task, so none is about another."""
-    name = re.compile(rf"(?<!\w){re.escape(task.task_id)}(?!\w)", re.IGNORECASE)
+    name = re.compile(NAME_START + re.escape(task.task_id) + NAME_END, re.IGNORECASE)
     proof = sentences(text=note.evidence)
     return bool(proof) and all(name.search(sentence) for sentence in proof)
 
