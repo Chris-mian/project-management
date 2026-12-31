@@ -1167,3 +1167,11 @@ def test_a_dropped_then_restarted_task_is_never_closed_by_rule(tmp_path: Path) -
     assert main(["task", "step", "--id", task_id, "--step", "card_ready"]) == 0
     task = _stored(task_id=task_id).with_fields(fields={"step": "in_review"})
     assert not with_rule_result(task=task, has_result=True).field(key=FIELD_RULE_RESULT)
+
+
+def test_a_blocker_recorded_by_hand_keeps_a_rule_result_open(tmp_path: Path) -> None:
+    task_id, launcher = _rule_started_in_review(tmp_path=tmp_path)
+    _age_evidence(task_id=task_id, days=0)
+    assert main(["task", "step", "--id", task_id, "--missing", "Finance sign-off required."]) == 0
+    _close_pass(tmp_path=tmp_path, launcher=launcher)
+    assert _stored(task_id=task_id).step == "in_review"

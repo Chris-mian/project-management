@@ -396,6 +396,9 @@ def _handle_go(args: argparse.Namespace) -> int:
 
 
 def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
+    was_rule_closed = bool(task.field(key="closed_by"))
+    # Any edit by hand, whatever it changes, takes the task out of the rule's hands for good.
+    task = task.with_fields(fields=_without_rule_close(task=task))
     if args.result is not None:
         from ..taskrun.constants import FIELD_RULE_RESULT
 
@@ -413,13 +416,11 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
         check_no_required_open(task=task, action=args.step)
     task = task.with_fields(fields=updates)
     if args.step == TASK_STEP_DROPPED or (
-        args.step == TASK_STEP_DONE and (not was_done or task.field(key="closed_by"))
+        args.step == TASK_STEP_DONE and (not was_done or was_rule_closed)
     ):
         task = task.with_fields(fields=settled_fields(step=args.step))
     if args.step == TASK_STEP_SAVED:
         task = task.with_fields(fields=back_to_saved(step=args.step))
-    if args.step is not None and args.step not in (TASK_STEP_DONE, TASK_STEP_DROPPED):
-        task = task.with_fields(fields=_without_rule_close(task=task))
     if args.step == TASK_STEP_NEEDS_YOU and task.open_question_count == 0:
         raise InvalidTaskValueError(NEEDS_YOU_WITHOUT_QUESTION.format(task_id=task.task_id))
     if was_done and task.step == TASK_STEP_DONE:
