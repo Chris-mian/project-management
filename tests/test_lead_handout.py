@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from spine.cli import main
-from spine.lead.handout import HandOutError, advance_plan, approve_plan, body_digest
+from spine.lead.handout import HandOutError, _card_survives, advance_plan, approve_plan, body_digest
 from spine.lead.plan_file import front_matter, plan_path
 from spine.lead.plans import all_plans
 from spine.serve.page_lead_plans import LEAD_PLANS
@@ -237,3 +237,84 @@ def test_show_prints_the_digest_and_approve_uses_it(capsys: pytest.CaptureFixtur
 def test_lead_is_not_a_go_anyone_can_type() -> None:
     with pytest.raises(SystemExit):
         main(["task", "go", "--id", "T1", "--by", "lead"])
+
+
+# --- review findings --------------------------------------------------------------------
+
+
+def test_a_card_a_task_file_cannot_hold_is_refused_at_approval() -> None:
+    card = "Example:\n```\n~~~\n```\nafter"
+    assert not _card_survives(card=card)
+    path = _write_plan(items=[_item("a", 1, card=card)])
+    with pytest.raises(HandOutError):
+        _approve(path)
+    assert _fields(path)["status"] == "draft"
+
+
+def test_a_prerequisite_reopened_while_the_task_is_written_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = _write_plan(items=[_item("a", 1), _item("b", 2, depends_on=["a"])])
+    _approve(path)
+    first = advance_plan(path=path, store=TaskStore()).created[0]
+    assert main(["task", "done", "--id", first]) == 0
+    real_add = TaskStore.add
+
+    def add_after_reopen(self: TaskStore, **kwargs: object):
+        assert main(["task", "reopen", "--id", first]) == 0
+        return real_add(self, **kwargs)
+
+    monkeypatch.setattr(TaskStore, "add", add_after_reopen)
+    result = advance_plan(path=path, store=TaskStore())
+    assert result.created == [] and result.waiting == ["b"]
+    assert len(TaskStore().all()) == 1
+
+
+def test_a_task_that_appears_while_it_is_written_is_not_made_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = _write_plan(items=[_item("a", 1)])
+    _approve(path)
+    real_add = TaskStore.add
+    calls: list[int] = []
+
+    def add_twice(self: TaskStore, **kwargs: object):
+        if not calls:
+            calls.append(1)
+            # As if a sync brought in the same task from the other machine meanwhile.
+            real_add(self, **kwargs)
+        return real_add(self, **kwargs)
+
+    monkeypatch.setattr(TaskStore, "add", add_twice)
+    advance_plan(path=path, store=TaskStore())
+    assert len(TaskStore().all()) == 1
+
+
+def test_an_unreadable_plans_folder_does_not_stop_the_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken() -> tuple[Path, ...]:
+        raise PermissionError("lead-plans")
+
+    monkeypatch.setattr("spine.lead.handout.approved_plans", broken)
+    config = parse_config(text=json.dumps({"enabled_on": [machine_name()]}))
+
+    class Idle:
+        def is_alive(self, **_: object) -> bool:
+            return False
+
+    report = Runner(
+        config=config,
+        store=TaskStore(),
+        runs=RunStore(),
+        launcher=Idle(),
+        now=NOW,
+        projects_dir=tmp_path / "projects",
+    ).tick()
+    assert any("lead plans not read" in line for line in report.lines)
+
+
+def test_review_keeps_the_text_it_opened_and_closes_on_a_change() -> None:
+    script = LEAD_PLANS.script
+    assert "leadPlanOpen.set(p.path,{body:p.body,digest:p.digest})" in script
+    assert "digest:shown.digest" in script and "changed since you opened it" in script

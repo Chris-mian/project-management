@@ -28,18 +28,25 @@ loadLeadPlans();
 
 // The whole plan, as it is approved: its digest goes with the approval, so a plan that changed
 // since it was shown is refused and shown again.
-const leadPlanOpen=new Set();
-function leadPlanReview(p){
+// What Review opened is kept as it was: a plan rewritten meanwhile closes the review rather
+// than swapping its text under the Approve button.
+const leadPlanOpen=new Map();
+function leadPlanReview(p,shown){
   const box=el('div');
-  const text=el('pre',null,p.body);
+  if(shown.digest!==p.digest){
+    leadPlanOpen.delete(p.path);
+    box.append(el('p','err','This plan changed since you opened it. Review it again.'));
+    return box;
+  }
   const approve=el('button','main','Approve and hand out');approve.type='button';
   approve.addEventListener('click',async()=>{
     approve.disabled=true;
-    const ok=await taskAct('/api/lead/approve',{project:p.project,milestone:p.milestone,digest:p.digest});
+    const ok=await taskAct('/api/lead/approve',
+      {project:p.project,milestone:p.milestone,digest:shown.digest});
     if(!ok)approve.disabled=false;
     leadPlanOpen.delete(p.path);loadLeadPlans();
   });
-  box.append(text,approve);
+  box.append(el('pre',null,shown.body),approve);
   return box;
 }
 
@@ -51,12 +58,13 @@ function leadPlanItem(p){
     p.tasks+' tasks · '+p.decisions+' need your decision';
   item.append(line,el('span','meta',p.problem||asks),el('code',null,p.path));
   if(p.waits_for_approval&&p.digest){
-    const isOpen=leadPlanOpen.has(p.path);
-    const toggle=el('button','link',isOpen?'Hide plan':'Review');toggle.type='button';
+    const shown=leadPlanOpen.get(p.path);
+    const toggle=el('button','link',shown?'Hide plan':'Review');toggle.type='button';
     toggle.addEventListener('click',()=>{
-      isOpen?leadPlanOpen.delete(p.path):leadPlanOpen.add(p.path);renderHome()});
+      shown?leadPlanOpen.delete(p.path):leadPlanOpen.set(p.path,{body:p.body,digest:p.digest});
+      renderHome()});
     item.append(toggle);
-    if(isOpen)item.append(leadPlanReview(p));
+    if(shown)item.append(leadPlanReview(p,shown));
   }
   return item;
 }

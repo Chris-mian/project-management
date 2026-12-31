@@ -19,7 +19,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ..constants import (
-    LEAD_TASK_SOURCE,
     TASK_CLOSED_STEPS,
     TASK_FEEDBACK_GENERAL_LINE,
     TASK_SECTION_FEEDBACK,
@@ -743,7 +742,12 @@ class Runner:
         out is reported and the pass goes on."""
         from ..lead.handout import advance_plan, approved_plans
 
-        for path in approved_plans():
+        try:
+            paths = approved_plans()
+        except Exception as problem:  # noqa: BLE001
+            report.note(text=f"lead plans not read: {problem}")
+            return
+        for path in paths:
             try:
                 result = advance_plan(path=path, store=self.store)
             except Exception as problem:  # noqa: BLE001
@@ -1075,9 +1079,7 @@ class Runner:
         is_known = self.config.repo(key=task.field(key=FIELD_REPO)) is not None
         if task.kind != CODE_KIND or is_known:
             return plan
-        # A task an approved lead plan handed out names its repository in its card.
-        texts = plan.messages or ((task.card,) if task.source == LEAD_TASK_SOURCE else ())
-        key = _repo_named_in(texts=texts, config=self.config)
+        key = _repo_named_in(texts=plan.messages, config=self.config)
         return replace(plan, task=task.with_fields(fields={FIELD_REPO: key})) if key else plan
 
     def _default_cwd(self) -> Path:

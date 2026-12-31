@@ -32,7 +32,7 @@ from ..constants import (
     TASK_STEP_DONE,
     TASK_STEP_GO,
 )
-from ..task.model import Task, now_stamp
+from ..task.model import Task, new_task, now_stamp, parse_task, render_task
 from ..task.store import TaskStore
 from ..taskrun.constants import FIELD_PREPARED_BY, FIELD_RUN, PREPARED_BY_RUNNER, RUN_BACKGROUND
 from .manifest import Manifest, ManifestError, ManifestTask, read_manifest
@@ -102,9 +102,18 @@ def _checked(*, text: str, project: str, milestone: str) -> tuple[dict[str, str]
     names = {fields.get("project"), manifest.project}, {fields.get("milestone"), manifest.milestone}
     if names != ({project}, {milestone}):
         raise HandOutError("the plan names another project or milestone than its file")
-    if any(not item.card.strip() for item in manifest.tasks):
-        raise HandOutError("a task in the plan has no card")
+    if any(not _card_survives(card=item.card) for item in manifest.tasks):
+        raise HandOutError("a task in the plan has no card, or one a task file cannot hold")
     return fields, manifest
+
+
+def _card_survives(*, card: str) -> bool:
+    """Whether the card reads back whole from a task file, as the runner will read it."""
+    if not card.strip():
+        return False
+    task = new_task(task_id="T1", title="check", request="", source=LEAD_TASK_SOURCE)
+    written = task.with_section(name=TASK_SECTION_CARD, text=card.strip())
+    return parse_task(text=render_task(task=written)).card == written.card
 
 
 def approve_plan(*, project: str, milestone: str, seen: str, by: str) -> None:
@@ -141,10 +150,18 @@ def _handed_text(*, handed: dict[str, str]) -> str:
     return LEAD_HANDED_OUT_JOINER.join(f"{k}{LEAD_HANDED_OUT_PAIR}{v}" for k, v in handed.items())
 
 
-def ready_task(*, item: ManifestTask, ident: str, milestone: str) -> Callable[[Task], Task]:
-    """The rest of a handed-out task, written with it: its card, its plan item and a go."""
+class NotHandedOut(Exception):
+    """Found under the task-store lock: the task exists already, or is not ready after all."""
+
+
+def ready_task(
+    *, item: ManifestTask, ident: str, milestone: str, recheck: Callable[[], None]
+) -> Callable[[Task], Task]:
+    """The rest of a handed-out task, written with it: its card, its plan item and a go.
+    `recheck` runs first, under the task-store lock, and raises NotHandedOut to write nothing."""
 
     def finish(task: Task) -> Task:
+        recheck()
         task = task.with_section(name=TASK_SECTION_CARD, text=item.card.strip())
         fields = {
             FIELD_RUN: RUN_BACKGROUND,
@@ -190,6 +207,30 @@ def _hand_out_items(
         if not _is_ready(item=item, handed=handed, store=store):
             result.waiting.append(item.key)
             continue
+        _create(
+            item=item, ident=ident, manifest=manifest, handed=handed, store=store, result=result
+        )
+
+
+def _create(
+    *,
+    item: ManifestTask,
+    ident: str,
+    manifest: Manifest,
+    handed: dict[str, str],
+    store: TaskStore,
+    result: HandOut,
+) -> None:
+    """Write the item's task, checking again under the task-store lock that it is ready and
+    not there yet: a reopened prerequisite or a sync that brought the task in writes nothing."""
+
+    def recheck() -> None:
+        if any(task.field(key=TASK_FIELD_LEAD_ITEM) == ident for task in store.all()):
+            raise NotHandedOut(f"{item.key} is on file already")
+        if not _is_ready(item=item, handed=handed, store=store):
+            raise NotHandedOut(f"{item.key} is not ready")
+
+    try:
         task = store.add(
             title=item.title,
             request=item.card,
@@ -197,10 +238,15 @@ def _hand_out_items(
             kind=item.kind,
             size=item.size,
             goal=manifest.project,
-            finish=ready_task(item=item, ident=ident, milestone=manifest.milestone),
+            finish=ready_task(
+                item=item, ident=ident, milestone=manifest.milestone, recheck=recheck
+            ),
         )
-        handed[item.key] = task.task_id
-        result.created.append(task.task_id)
+    except NotHandedOut:
+        result.waiting.append(item.key)
+        return
+    handed[item.key] = task.task_id
+    result.created.append(task.task_id)
 
 
 def advance_plan(*, path: Path, store: TaskStore) -> HandOut:
