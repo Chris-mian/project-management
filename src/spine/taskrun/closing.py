@@ -30,6 +30,7 @@ from .constants import (
     FIELD_CLOSED_RESULT,
     FIELD_CLOSED_SEEN,
     FIELD_OWNER_CLOSED,
+    FIELD_OWNER_TOUCHED,
     FIELD_RULE_RESULT,
     OWNER_DISPOSITION_EVENT,
     REOPENED_BY_REPLY_EVENT,
@@ -59,8 +60,8 @@ def with_rule_result(*, task: Task, has_result: bool) -> Task:
         and not open_briefs(task=task)
     )
     count = owner_message_count(task=task)
-    # A task the owner has ever written on is his to close.
-    is_untouched = count == 0
+    # A task the owner has ever written on or moved by hand is his to close.
+    is_untouched = count == 0 and not task.field(key=FIELD_OWNER_TOUCHED)
     evidence = (
         RULE_RESULT_TEMPLATE.format(at=now_stamp(), digest=result_digest(task=task), count=count)
         if is_closable and is_untouched
@@ -89,6 +90,8 @@ def close_refusal(*, task: Task, autonomy: Autonomy, now: datetime) -> str:
         return "it is not a quiet result with nothing open"
     if has_new_claim(task=task) or task.owner:
         return "a session has taken the task"
+    if task.field(key=FIELD_OWNER_TOUCHED) or owner_message_count(task=task):
+        return "the owner has worked on the task by hand"
     refusal = rule_resume_refusal(task=task, autonomy=autonomy, now=now)
     if refusal or autonomy.rule is None:
         return refusal or "autonomy is off"

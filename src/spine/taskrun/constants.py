@@ -154,3 +154,7 @@ OWNER_DISPOSITION_EVENT = "the owner's own {step} kept over the close by rule"
 # Read by the board as a finish, like any other done.
 CLOSED_BY_RULE_EVENT = "done, closed by rule after {days} quiet days"
 REOPENED_BY_REPLY_EVENT = "reopened: a reply came after the close by rule"
+# Set for good once the owner or a session moves the task by hand (a step, a result, Done, Drop,
+# Reopen or a session start): the rule never closes such a task.
+FIELD_OWNER_TOUCHED = "owner_touched"
+OWNER_TOUCHED_YES = "yes"

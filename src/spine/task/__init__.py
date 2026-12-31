@@ -251,7 +251,7 @@ def _apply_start(*, task: Task, updates: dict[str, str], session_id: str) -> Tas
     starting a task drops any earlier owner close, so it is not restored over the session."""
     from ..taskrun.constants import FIELD_OWNER_CLOSED
 
-    task = _claimed(task=task).with_fields(fields=updates)
+    task = _claimed(task=task).with_fields(fields={**updates, **owner_touched()})
     if task.field(key=FIELD_OWNER_CLOSED):
         task = task.with_fields(fields={FIELD_OWNER_CLOSED: ""})
     if not (task.size == TASK_SIZE_BIG and not task.go_by):
@@ -321,7 +321,14 @@ def _without_rule_close(*, task: Task) -> dict[str, object]:
     from ..taskrun.constants import FIELD_CLOSED_BY, FIELD_CLOSED_RESULT, FIELD_RULE_RESULT
 
     keys = (FIELD_RULE_RESULT, FIELD_CLOSED_BY, FIELD_CLOSED_RESULT)
-    return {key: "" for key in keys if task.field(key=key)}
+    return {key: "" for key in keys if task.field(key=key)} | owner_touched()
+
+
+def owner_touched() -> dict[str, object]:
+    """The mark a hand-made move leaves for good: the rule never closes the task after it."""
+    from ..taskrun.constants import FIELD_OWNER_TOUCHED, OWNER_TOUCHED_YES
+
+    return {FIELD_OWNER_TOUCHED: OWNER_TOUCHED_YES}
 
 
 def settled_fields(*, step: str) -> dict[str, object]:
@@ -333,8 +340,9 @@ def settled_fields(*, step: str) -> dict[str, object]:
         return {
             FIELD_OWNER_CLOSED: OWNER_CLOSED_TEMPLATE.format(step=step, at=now_stamp()),
             FIELD_CLOSED_BY: "",
+            **owner_touched(),
         }
-    return back_to_saved(step=step)
+    return back_to_saved(step=step) | owner_touched()
 
 
 def back_to_saved(*, step: str) -> dict[str, object]:
@@ -393,7 +401,7 @@ def _apply_step(*, task: Task, args: argparse.Namespace) -> Task:
 
         # A result written by hand is not the one the rule's work produced.
         task = task.with_section(name=TASK_SECTION_RESULT, text=args.result).with_fields(
-            fields={FIELD_RULE_RESULT: ""}
+            fields={FIELD_RULE_RESULT: "", **owner_touched()}
         )
     if args.missing is not None:
         task = task.with_section(name=TASK_SECTION_MISSING, text=args.missing)

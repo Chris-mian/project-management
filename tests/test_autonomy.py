@@ -1132,3 +1132,38 @@ def test_a_task_moved_back_to_review_by_hand_is_not_closed_again(tmp_path: Path)
     )
     _close_pass(tmp_path=tmp_path, launcher=launcher)
     assert _stored(task_id=task_id).step == "in_review"
+
+
+def test_a_task_moved_by_hand_while_the_run_worked_is_never_closed_by_rule(
+    tmp_path: Path,
+) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    step = [
+        "task",
+        "step",
+        "--id",
+        task_id,
+        "--step",
+        "in_review",
+        "--missing",
+        "Finance sign-off.",
+    ]
+    assert main(step) == 0
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "Found it.", "questions": []},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    task = _stored(task_id=task_id)
+    assert not task.field(key=FIELD_RULE_RESULT)
+    assert close_refusal(task=task, autonomy=_config().autonomy, now=QUIET)
+
+
+def test_a_dropped_then_restarted_task_is_never_closed_by_rule(tmp_path: Path) -> None:
+    task_id, _ = _rule_started_in_review(tmp_path=tmp_path)
+    assert main(["task", "drop", "--id", task_id]) == 0
+    assert main(["task", "step", "--id", task_id, "--step", "card_ready"]) == 0
+    task = _stored(task_id=task_id).with_fields(fields={"step": "in_review"})
+    assert not with_rule_result(task=task, has_result=True).field(key=FIELD_RULE_RESULT)
