@@ -391,3 +391,9 @@ def test_a_source_line_for_an_unregistered_project_lands_under_no_project(stalle
     text = _briefing(tasks=(unfiled,), sources=("fake_stalled:briefing_lines",))
     assert text.count("no project") == 1
     assert "retired" not in text.splitlines()[0]
+
+
+def test_a_progress_update_that_logs_step_go_is_not_a_new_go() -> None:
+    since = NOW - timedelta(hours=24)
+    task = _task(task_id="T16", step="go", log=(f"- {RECENT} step go",))
+    assert moved_line(task=task, since=since, now=NOW) == "T16 now go: title T16"

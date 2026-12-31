@@ -43,7 +43,8 @@ LOG_STEP = re.compile(
     r"|(?P<go>go) from \S+)\s*$"
 )
 ELLIPSIS = "…"
-GO_EVENT = "go"
+# What a `go from <who>` entry reads as; distinct from a logged `step go`.
+GO_EVENT = "<go given>"
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +76,7 @@ def _last_step_since(*, task: Task, since: datetime, now: datetime) -> str:
         match = LOG_STEP.match(line.strip())
         stamp = parse_stamp(text=match.group(1)) if match is not None else None
         if stamp is not None:
-            step = match.group("step") or match.group("dropped") or match.group("go")
+            step = match.group("step") or match.group("dropped") or (GO_EVENT if match.group("go") else "")
             return step if _within(stamp=stamp, since=since, now=now) else ""
     return ""
 
