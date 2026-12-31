@@ -36,6 +36,9 @@ class Note:
     milestone: str = ""
     question: str = ""
     suggestion: str = ""
+    # The settled question this one asks again, and the session's own words that prove a finish.
+    repeats: str = ""
+    evidence: str = ""
     # The task's `updated_at`, and when its session last spoke, as the note saw them.
     task_updated_at: str = ""
     session_said_at: str = ""
@@ -50,8 +53,9 @@ def is_asking(*, note: Note | None, task: Task) -> bool:
     """The note asks something the task file does not already hold an answer to."""
     if note is None or note.state != STATE_NEEDS_ANSWER:
         return False
+    asked, repeated = _words(text=note.question), f" {_words(text=note.repeats)} "
     answered = {_words(text=brief.question) for brief in briefs_of(task=task) if brief.answered}
-    return _words(text=note.question) not in answered
+    return not any(asked == known or f" {known} " in repeated for known in answered if known)
 
 
 def notes_path(*, machine: str) -> Path:

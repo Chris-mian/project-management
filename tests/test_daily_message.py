@@ -23,7 +23,7 @@ from spine.model import Doc, DocKind, Project, ReadWhen
 from spine.notify import notify_pass
 from spine.notify.fill import FillReport, fill_notes
 from spine.notify.message import daily_message
-from spine.notify.notes import Note, all_notes, load_notes, notes_path, save_notes
+from spine.notify.notes import Note, all_notes, is_asking, load_notes, notes_path, save_notes
 from spine.notify.places import Atlas, progress_bar
 from spine.notify.run import is_digest_near, run_notify
 from spine.notify.select import Selection, select
@@ -282,12 +282,19 @@ def test_the_proof_is_a_whole_sentence_of_the_last_message(
     assert parse_note(payload=payload, tail=tail, choices=CHOICES).state == state
 
 
-def test_a_settled_question_in_other_words_is_not_a_question() -> None:
-    asks = {"state": "needs_answer", "question": "Should we ship today?"}
-    assert parse_note(payload=_payload(**asks), tail=None, choices=CHOICES).state == "needs_answer"
-    again = _payload(**asks, repeats="Ship today?")
-    note = parse_note(payload=again, tail=None, choices=CHOICES)
-    assert (note.state, note.question) == ("unfinished", "")
+@pytest.mark.parametrize(
+    ("repeats", "is_asked"),
+    [("", True), ("none", True), ("Ship today?", False), ("- [x] Ship today? — answer: yes", False)],
+)
+def test_only_a_question_settled_on_the_task_is_left_out(repeats: str, is_asked: bool) -> None:
+    payload = _payload(state="needs_answer", question="Should it go out now?", repeats=repeats)
+    note = parse_note(payload=payload, tail=None, choices=CHOICES)
+    task = _task(task_id="T1", step="working")
+    assert is_asking(note=note, task=task)
+    settled = task.with_section(
+        name=TASK_SECTION_NEEDS_YOU, text="- [x] Ship today? ¦ id: b1a2b3c4d — answer: yes"
+    )
+    assert is_asking(note=note, task=settled) == is_asked
 
 
 def test_a_place_that_was_not_offered_is_dropped() -> None:
@@ -378,6 +385,19 @@ def test_a_stamp_in_what_the_session_read_keeps_it_unread(
     beside.write_text("nothing special")
     assert (session_tail(session_id=SESSION) is None) == (beside.suffix == ".pdf")
     beside.write_text(text)
+    assert session_tail(session_id=SESSION) is None
+
+
+@pytest.mark.parametrize("separators", [(",", ":"), (", ", ": "), (" , ", " : ")])
+def test_a_document_in_the_transcript_keeps_it_unread_however_it_is_spaced(
+    tmp_path: Path, separators: tuple[str, str]
+) -> None:
+    _transcript(tmp_path=tmp_path, lines=[("user", "memo"), ("assistant", "It says yes.")])
+    path = tmp_path / "transcripts" / "-Users-x-dev" / f"{SESSION}.jsonl"
+    first, last = (json.loads(line) for line in path.read_text().splitlines())
+    assert session_tail(session_id=SESSION) is not None
+    first["message"]["content"].append({"type": "document", "source": {"data": "JVBERi0="}})
+    path.write_text("\n".join(json.dumps(entry, separators=separators) for entry in (first, last)))
     assert session_tail(session_id=SESSION) is None
 
 
@@ -488,7 +508,7 @@ def _stopped(**fields: str) -> Task:
     )
 
 
-FINISHED = Note(where="Pages are live.", state="finished")
+FINISHED = Note(where="Pages are live.", state="finished", evidence=FINISHED_SENTENCE)
 
 
 def test_a_stopped_task_its_session_finished_is_closed_with_what_it_delivered(tmp_path: Path) -> None:
@@ -522,11 +542,19 @@ def test_a_task_with_something_open_is_not_closed(tmp_path: Path, task: Task) ->
     assert closed == () and kept is not None and kept.step == "working"
 
 
-def test_a_finish_that_does_not_name_the_task_does_not_close_it(tmp_path: Path) -> None:
-    for said in ("The wiki cleanup is complete.", "T12 is complete."):
-        _transcript(tmp_path=tmp_path, lines=[("assistant", said)])
-        store = _store(tasks=[_stopped()])
-        assert _fill(store=store, writer=FakeWriter(note=FINISHED)).closed == ()
+@pytest.mark.parametrize(
+    "evidence",
+    ["The wiki is done.", "T12 is done.", "T2 is done.", "T1 needs an audit. T2 is done.", ""],
+)
+def test_a_finish_whose_words_do_not_name_the_task_does_not_close_it(
+    tmp_path: Path, evidence: str
+) -> None:
+    said = f"The wiki is done. T12 is done. T1 needs an audit. T2 is done. {FINISHED_SENTENCE}"
+    _transcript(tmp_path=tmp_path, lines=[("assistant", said)])
+    store = _store(tasks=[_stopped()])
+    writer = FakeWriter(note=replace(FINISHED, evidence=evidence))
+    assert _fill(store=store, writer=writer).closed == ()
+    assert load_notes(path=notes_path(machine="box"))["T1"].state == "finished"
 
 
 def test_a_task_that_changed_while_its_note_was_written_is_not_closed(tmp_path: Path) -> None:
@@ -646,6 +674,27 @@ def test_a_note_that_holds_is_kept_past_the_number_shown() -> None:
     writer = FakeWriter(note=Note(where="New."))
     _fill(store=_store(tasks=tasks), writer=writer)
     assert writer.asked == [] and load_notes(path=notes_path(machine="box")) == held
+
+
+def test_a_note_past_the_number_shown_is_gone_once_its_session_moved(tmp_path: Path) -> None:
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "half way")])
+    tasks = [_task(task_id=f"T{n}", step="working", hours_ago=n) for n in range(1, 7)]
+    tasks[-1] = tasks[-1].with_fields(
+        fields={"owner": f"box:{SESSION}", "updated_at": tasks[-1].updated_at}
+    )
+    tail = session_tail(session_id=SESSION)
+    assert tail is not None
+    old = Note(
+        where="Old.", task_updated_at=tasks[-1].updated_at, session_said_at=tail.said_at.isoformat()
+    )
+    store, path = _store(tasks=tasks), notes_path(machine="box")
+    save_notes(path=path, notes={"T6": old})
+    _fill(store=store, writer=FakeWriter())
+    assert load_notes(path=path) == {"T6": old}
+    _transcript(tmp_path=tmp_path, lines=[("assistant", "half way"), ("assistant", "further")])
+    writer = FakeWriter()
+    _fill(store=store, writer=writer)
+    assert load_notes(path=path) == {} and "T6" not in [task_id for task_id, _ in writer.asked]
 
 
 def test_only_the_sender_describes_another_machines_task_and_only_without_a_note() -> None:

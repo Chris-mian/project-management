@@ -22,7 +22,7 @@ from ..constants import (
 )
 from .constants import (
     DEFAULT_CLAUDE_PROJECTS_DIR,
-    DOCUMENT_BLOCK_MARK,
+    DOCUMENT_BLOCK_PATTERN,
     DOCUMENT_SUFFIXES,
     DURATION_PATTERN,
     DURATION_UNIT_SECONDS,
@@ -159,7 +159,7 @@ def _entries(*, path: Path) -> Iterator[dict[str, object]]:
 
 def _check_unstamped(*, text: str, source: Path) -> None:
     is_stamped = has_privilege_stamp(text=ESCAPED_WHITESPACE_PATTERN.sub(" ", text))
-    if is_stamped or DOCUMENT_BLOCK_MARK in text:
+    if is_stamped or DOCUMENT_BLOCK_PATTERN.search(text):
         raise ClosedSessionError(source.name)
 
 

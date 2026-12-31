@@ -66,13 +66,14 @@ SYSTEM_PROMPT = (
     + "left: everything the session or the task file says is still missing, unchecked, "
     + "blocked or waiting, 15 words at most. Empty only when nothing is.\n"
     + "evidence: for 'finished', the whole sentence from the session's last message that says "
-    + "this task is delivered, copied exactly; else empty.\n"
+    + "this task is delivered, copied exactly; the one that names the task's id when there is "
+    + "one; else empty.\n"
     + "question: for 'needs_answer', the one thing to decide, as a question someone with no "
     + "context can answer, 25 words at most. Keep the meaning of a question still open "
     + "('- [ ]') in the task file. One marked '- [x]' is settled: never ask it again. Else "
     + "empty.\n"
     + "repeats: the '- [x]' question in the task file that your question asks again, even in "
-    + "other words; else empty.\n"
+    + "other words, copied exactly; else empty.\n"
     + "suggestion: the answer you recommend, 10 words at most; keep the task file's own "
     + "recommendation when it has one. Empty when question is empty.\n"
     + "project and milestone: the keys from the list whose work this is. Sharing a word is not "
@@ -131,7 +132,7 @@ def _line(*, answer: Mapping[str, object], name: str) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _sentences(*, text: str) -> list[str]:
+def sentences(*, text: str) -> list[str]:
     """The text's sentences and lines, without markup, end punctuation or case."""
     parts = (part.strip(SENTENCE_EDGES) for part in SENTENCE_BREAK.split(MARKUP.sub("", text)))
     return [" ".join(part.split()).casefold() for part in parts if part]
@@ -143,11 +144,11 @@ def _is_last_word(*, evidence: str, tail: SessionTail | None) -> bool:
     if tail is None or not tail.is_last_word:
         return False
     last = tail.messages[-1]
-    said = _sentences(text=last)
+    said = sentences(text=last)
     if len(last) >= SESSION_TAIL_MESSAGE_MAX_CHARS:
         # The message was cut at its start, so its first sentence may be half of one.
         said = said[1:]
-    quoted = _sentences(text=evidence)
+    quoted = sentences(text=evidence)
     return bool(quoted) and all(sentence in said for sentence in quoted)
 
 
@@ -160,10 +161,7 @@ def _state(*, answer: Mapping[str, object], tail: SessionTail | None) -> str:
         is_proved = _is_last_word(evidence=evidence, tail=tail)
         is_all_done = not _line(answer=answer, name="left")
         return STATE_FINISHED if is_proved and is_all_done else STATE_UNFINISHED
-    is_new_question = _line(answer=answer, name="question") and not _line(
-        answer=answer, name="repeats"
-    )
-    if state == STATE_NEEDS_ANSWER and is_new_question:
+    if state == STATE_NEEDS_ANSWER and _line(answer=answer, name="question"):
         return STATE_NEEDS_ANSWER
     return STATE_UNFINISHED
 
@@ -188,6 +186,8 @@ def parse_note(*, payload: str, tail: SessionTail | None, choices: Sequence[Plan
         milestone=milestone if milestone in keys else "",
         question=_line(answer=answer, name="question") if is_asking else "",
         suggestion=_line(answer=answer, name="suggestion") if is_asking else "",
+        repeats=_line(answer=answer, name="repeats") if is_asking else "",
+        evidence=str(answer.get("evidence") or "") if state == STATE_FINISHED else "",
     )
 
 

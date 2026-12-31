@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -73,28 +73,55 @@ def _own_tail(*, task: Task, machine: str) -> SessionTail | None:
     return session_tail(session_id=owner_session(task=task))
 
 
-def _is_current(*, note: Note | None, task: Task, tail: SessionTail) -> bool:
+def _is_current(*, note: Note, task: Task, tail: SessionTail) -> bool:
     """The note was written from this state of the task and these last words, and a finish it
     reports is still the session's last word."""
     return (
-        note is not None
-        and note.task_updated_at == task.updated_at
+        note.task_updated_at == task.updated_at
         and note.session_said_at == _said_at(tail=tail)
         and (tail.is_last_word or note.state != STATE_FINISHED)
     )
 
 
-def _without_unheard(*, notes: Mapping[str, Note], unheard: Collection[str]) -> dict[str, Note]:
-    """The notes, less those written from a session that may no longer be read."""
+def _tails(
+    *, rows: Sequence[BoardRow], tasks: Mapping[str, Task], machine: str, is_message_near: bool
+) -> dict[str, SessionTail | None]:
+    """The last words behind each stopped task and, near the message, behind every one listed: a
+    note past the number shown can still move into view."""
+    return {
+        row.task_id: _own_tail(task=tasks[row.task_id], machine=machine)
+        for row in rows
+        if is_message_near or row.stalled
+    }
+
+
+def _holding(
+    *,
+    notes: Mapping[str, Note],
+    tasks: Mapping[str, Task],
+    tails: Mapping[str, SessionTail | None],
+    machine: str,
+) -> dict[str, Note]:
+    """The notes, less those whose task or session moved, or whose session may no longer be
+    read."""
+
+    def is_holding(*, task_id: str, note: Note) -> bool:
+        if task_id not in tails:
+            return True
+        task, tail = tasks[task_id], tails[task_id]
+        if tail is None:
+            return not (note.session_said_at and _is_owned_here(task=task, machine=machine))
+        return _is_current(note=note, task=task, tail=tail)
+
     return {
         task_id: note
         for task_id, note in notes.items()
-        if not note.session_said_at or task_id not in unheard
+        if is_holding(task_id=task_id, note=note)
     }
 
 
 def _job(
-    *, task: Task, tail: SessionTail | None, is_sender: bool, mine: Note | None, has_note: bool
+    *, task: Task, tail: SessionTail | None, is_sender: bool, is_held: bool, has_note: bool
 ) -> Job | None:
     """The call this machine owes the task: for its own sessions when the task or the session
     moved; for the rest only on the sender, when no machine's note holds."""
@@ -102,7 +129,7 @@ def _job(
         return None
     if tail is None:
         return Job(task=task, tail=None) if is_sender and not has_note else None
-    return None if _is_current(note=mine, task=task, tail=tail) else Job(task=task, tail=tail)
+    return None if is_held else Job(task=task, tail=tail)
 
 
 def _jobs(
@@ -119,7 +146,7 @@ def _jobs(
             task=tasks[task_id],
             tail=tail,
             is_sender=is_sender,
-            mine=mine.get(task_id),
+            is_held=task_id in mine,
             has_note=task_id in known,
         )
         for task_id, tail in tails.items()
@@ -170,26 +197,18 @@ def fill_notes(
     every pass."""
     path = notes_path(machine=machine)
     tasks = {task.task_id: task for task in store.all()}
+    listed = (*selection.needs, *selection.moving, *selection.closed)
+    known = [row for row in listed if row.task_id in tasks]
+    tails = _tails(rows=known, tasks=tasks, machine=machine, is_message_near=is_message_near)
+    # A note whose task or session moved is gone even when nothing replaces it.
+    mine = _holding(notes=load_notes(path=path), tasks=tasks, tails=tails, machine=machine)
     rows = [row for row in _wanted(selection=selection) if row.task_id in tasks]
-    tails = {
-        row.task_id: _own_tail(task=tasks[row.task_id], machine=machine)
-        for row in rows
-        if is_message_near or row.stalled
-    }
-    unheard = [
-        task_id
-        for task_id, tail in tails.items()
-        if tail is None and _is_owned_here(task=tasks[task_id], machine=machine)
-    ]
-    mine = _without_unheard(notes=load_notes(path=path), unheard=unheard)
-    jobs = _jobs(tasks=tasks, tails=tails, is_sender=is_sender, mine=mine)
+    wanted = {row.task_id: tails[row.task_id] for row in rows if row.task_id in tails}
+    jobs = _jobs(tasks=tasks, tails=wanted, is_sender=is_sender, mine=mine)
     fresh = _write_all(
         jobs=jobs[:NOTES_PER_PASS_MAX], writer=writer, choices=choices, now=now
     )
-    # A note whose task or session moved is gone even when its replacement failed.
-    outdated = {job.task.task_id for job in jobs}
-    listed = (*selection.needs, *selection.moving, *selection.closed)
-    held = {row.task_id for row in listed} - outdated
+    held = {row.task_id for row in listed}
     notes = {task_id: note for task_id, note in mine.items() if task_id in held} | fresh
     closing = close_finished(store=store, rows=rows, tasks=tasks, notes=notes, now=now)
     return FillReport(

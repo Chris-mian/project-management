@@ -225,8 +225,8 @@ it does the same for the tasks being worked on. A session is left unread when a 
 stands anywhere in its records, tool output and subagent transcripts included, or when a record
 cannot be checked for one.
 
-A stopped task is closed when its session's last message names it and says in a whole sentence that
-it is delivered, nothing happened in that session since, and nobody is in it. It stays open when the
+A stopped task is closed when its session's last message says it is delivered in a whole sentence
+that names the task, nothing happened in that session since, and nobody is in it. It stays open when the
 session owns another open task, or when a pull request, a required question or text under Missing is
 on file. A finish that falls short of this is asked about instead: "This looks finished. Close it?"
 `spine taskfresh run` closes a task whose pull request merged.

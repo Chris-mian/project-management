@@ -27,6 +27,7 @@ from ..taskboard.board import BoardRow
 from ..taskboard.stalled import known_live_sessions, owner_session
 from ..tasksweep.transcripts import session_tail
 from .notes import STATE_FINISHED, Note
+from .writer import sentences
 
 
 @dataclass(slots=True)
@@ -43,16 +44,21 @@ def _single_task_sessions(*, tasks: Iterable[Task]) -> frozenset[str]:
     return frozenset(session for session, count in owners.items() if session and count == 1)
 
 
+def _is_named(*, task: Task, note: Note) -> bool:
+    """Every sentence that proves the finish names this task, so none is about another."""
+    name = re.compile(rf"(?<!\w){re.escape(task.task_id)}(?!\w)", re.IGNORECASE)
+    proof = sentences(text=note.evidence)
+    return bool(proof) and all(name.search(sentence) for sentence in proof)
+
+
 def _still_ends_there(*, task: Task, note: Note, now: datetime) -> bool:
-    """The session's last word is the one the note read and names the task, and the session has
-    been quiet since."""
+    """The session's last word is the one the note read, and it has been quiet since."""
     session = owner_session(task=task)
     tail = session_tail(session_id=session)
     return (
         tail is not None
         and session not in known_live_sessions(now=now)
         and tail.is_last_word
-        and re.search(rf"(?<!\w){re.escape(task.task_id)}(?!\w)", tail.messages[-1]) is not None
         and tail.said_at.isoformat() == note.session_said_at
         and now - tail.said_at >= timedelta(hours=TASK_STALL_SESSION_GONE_HOURS)
     )
@@ -66,6 +72,8 @@ def _closed(*, task: Task, row: BoardRow, note: Note, now: datetime) -> Task:
     if task.pr or not task.is_open or task.section(name=TASK_SECTION_MISSING).strip():
         raise InvalidTaskValueError(f"{task.task_id} has work on file that is not finished")
     check_no_required_open(task=task, action="done")
+    if not _is_named(task=task, note=note):
+        raise InvalidTaskValueError(f"{task.task_id}: the finish does not name it")
     if not _still_ends_there(task=task, note=note, now=now):
         raise InvalidTaskValueError(f"{task.task_id}: its session does not end on this finish")
     done = (
