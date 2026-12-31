@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ..constants import (
+    LEAD_TASK_SOURCE,
     TASK_CLOSED_STEPS,
     TASK_FEEDBACK_GENERAL_LINE,
     TASK_SECTION_FEEDBACK,
@@ -481,6 +482,7 @@ class Runner:
                 self._hand_over_leftovers(report=report)
                 self._ask_go_again(report=report)
                 self._reopen_objected(report=report)
+                self._hand_out_plans(report=report)
                 self._close_quiet(report=report)
                 self._start_waiting(report=report)
                 self._warm_guard()
@@ -735,6 +737,20 @@ class Runner:
             if _is_go_outdated(task=task):
                 self.store.edit(task_id=task.task_id, message=GO_OUTDATED_EVENT, change=change)
                 report.note(text=f"{task.task_id}: {GO_OUTDATED_EVENT}")
+
+    def _hand_out_plans(self, *, report: TickReport) -> None:
+        """Hand out the ready tasks of every approved lead plan. One plan that cannot be handed
+        out is reported and the pass goes on."""
+        from ..lead.handout import advance_plan, approved_plans
+
+        for path in approved_plans():
+            try:
+                result = advance_plan(path=path, store=self.store)
+            except Exception as problem:  # noqa: BLE001
+                report.note(text=f"{path.name}: not handed out: {problem}")
+                continue
+            for task_id in result.created:
+                report.note(text=f"{path.name}: handed out {task_id}")
 
     def _reopen_objected(self, *, report: TickReport) -> None:
         """A task the rule closed goes back to review when anything came after the close, and
@@ -1059,7 +1075,9 @@ class Runner:
         is_known = self.config.repo(key=task.field(key=FIELD_REPO)) is not None
         if task.kind != CODE_KIND or is_known:
             return plan
-        key = _repo_named_in(texts=plan.messages, config=self.config)
+        # A task an approved lead plan handed out names its repository in its card.
+        texts = plan.messages or ((task.card,) if task.source == LEAD_TASK_SOURCE else ())
+        key = _repo_named_in(texts=texts, config=self.config)
         return replace(plan, task=task.with_fields(fields={FIELD_REPO: key})) if key else plan
 
     def _default_cwd(self) -> Path:
