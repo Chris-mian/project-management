@@ -1095,3 +1095,16 @@ def test_a_result_written_by_hand_clears_the_rules_evidence(tmp_path: Path) -> N
     assert _stored(task_id=task_id).field(key=FIELD_RULE_RESULT)
     assert main(["task", "step", "--id", task_id, "--result", "Totals do not reconcile"]) == 0
     assert not _stored(task_id=task_id).field(key=FIELD_RULE_RESULT)
+
+
+def test_a_question_the_parser_drops_still_keeps_the_result_open(tmp_path: Path) -> None:
+    task_id, launcher = _carded(tmp_path=tmp_path)
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    unreadable = {"question": "", "required": True, "details": "Which cutoff should I use?"}
+    launcher.finish(
+        runs=RunStore(),
+        task_id=task_id,
+        structured={"outcome": "done", "result": "Found it.", "questions": [unreadable]},
+    )
+    _runner(launcher=launcher, tmp_path=tmp_path).tick()
+    assert not _stored(task_id=task_id).field(key=FIELD_RULE_RESULT)

@@ -351,8 +351,9 @@ def settle_work(*, store: TaskStore, task_id: str, output: RunOutput) -> Task:
                 )
             )
         # A result that came with any question, required or not, is not one to close quietly.
-        has_result = bool(_text(structured=output.structured, key="result").strip()) and not (
-            asked_questions(raw=output.structured.get("questions"))
+        has_result = (
+            bool(_text(structured=output.structured, key="result").strip())
+            and output.structured.get("questions") == []
         )
         return with_rule_result(task=_with_result(task=task, output=output), has_result=has_result)
 
